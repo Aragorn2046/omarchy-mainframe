@@ -1,46 +1,74 @@
 #!/usr/bin/env python3
-"""Record one account log line per Claude session start/resume and prompt.
-
-Each line contains the session ID, account UUID and email from the active
-configuration folder's identity file, host, and harness. The default log is
-${XDG_STATE_HOME:-$HOME/.local/state}/mainframe/account-log.jsonl; an absolute
-MAINFRAME_ACCOUNT_LOG overrides it. Prompts, tokens, and credentials are never
-stored. Errors fail open. Register this script for both SessionStart and
-UserPromptSubmit in Claude Code settings.
-"""
+"""Record one account log line per Claude session start/resume and prompt."""
 import os
 import signal
 
 if __name__ == '__main__':
     signal.signal(signal.SIGALRM, lambda _signum, _frame: os._exit(0))
-    signal.setitimer(signal.ITIMER_REAL, 0.1)
+    signal.setitimer(signal.ITIMER_REAL, 0.06)
 
 import fcntl
-import json
-import re
 import stat
 import sys
 import time
 
-SID = re.compile(r'^[A-Za-z0-9._-]{1,128}$')
-ACCOUNT_ID = re.compile(r'^[A-Za-z0-9._@:+-]{1,128}$')
 NOFOLLOW = getattr(os, 'O_NOFOLLOW', 0)
 LIMIT = 8 * 1024 * 1024
-OAUTH_KEY = re.compile(rb'"oauthAccount"\s*:')
-IDENTITY_FIELD = re.compile(rb'"(accountUuid|emailAddress)"\s*:\s*"((?:[^"\\\x00-\x1f]|\\["\\])*)"\s*(?=,|})')
-JSON_TOKEN = re.compile(rb'\s*("(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null|[{}\[\],:])')
+SID_CHARS = frozenset(b'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-')
+ID_CHARS = SID_CHARS | frozenset(b'@:+')
 
 
-class IdentityScanLimit(ValueError):
-    pass
+def valid_sid(value):
+    return isinstance(value, str) and 1 <= len(value) <= 128 and all(ord(c) in SID_CHARS for c in value)
 
 
 def valid_id(value):
-    return value if isinstance(value, str) and ACCOUNT_ID.fullmatch(value) else None
+    return value if isinstance(value, str) and 1 <= len(value) <= 128 and all(ord(c) in ID_CHARS for c in value) else None
 
 
 def valid_account(value):
-    return value if isinstance(value, str) and 1 <= len(value) <= 160 and all(ord(c) >= 32 and ord(c) != 127 and not 0x80 <= ord(c) <= 0x9f for c in value) else None
+    return value if isinstance(value, str) and 1 <= len(value) <= 160 and all(32 <= ord(c) <= 126 and c not in '\\"' for c in value) else None
+
+
+def field(data, key, escapes=False):
+    pos = data.find(key)
+    if pos < 0:
+        return None
+    if data.find(key, pos + len(key)) >= 0:
+        raise ValueError('duplicate key')
+    pos += len(key)
+    while pos < len(data) and data[pos] in b' \t\r\n':
+        pos += 1
+    if data[pos:pos + 1] != b':':
+        raise ValueError('missing colon')
+    pos += 1
+    while pos < len(data) and data[pos] in b' \t\r\n':
+        pos += 1
+    if data[pos:pos + 1] != b'"':
+        raise ValueError('not a string')
+    pos += 1
+    out = bytearray()
+    while pos < len(data):
+        char = data[pos]
+        pos += 1
+        if char == 34:
+            end = pos
+            while end < len(data) and data[end] in b' \t\r\n':
+                end += 1
+            if end == len(data) or data[end] not in (44, 125):
+                raise ValueError('invalid string terminator')
+            return bytes(out)
+        if char == 92:
+            if not escapes or pos == len(data) or data[pos] not in (34, 92):
+                raise ValueError('invalid escape')
+            char = data[pos]
+            pos += 1
+        if char < 32:
+            raise ValueError('control character')
+        out.append(char)
+        if len(out) > 4096:
+            raise ValueError('oversized string')
+    raise ValueError('unterminated string')
 
 
 def log_path():
@@ -111,84 +139,25 @@ def read_regular(path, limit, follow=False, truncate=False):
             os.close(fd)
 
 
-def json_object_keys(data):
-    """Validate bounded JSON syntax and return offsets of direct object keys."""
-    stack, root, keys = [], False, []
-    pos, tokens = 0, 0
-    while pos < len(data):
-        tokens += 1
-        if tokens > 4096:
-            raise IdentityScanLimit('too many JSON tokens')
-        match = JSON_TOKEN.match(data, pos)
-        if not match:
-            if data[pos:].strip():
-                raise ValueError('invalid JSON')
-            break
-        token, pos = match.group(1), match.end()
-        if stack and stack[-1][0] == 'object' and stack[-1][1] in ('key', 'first_key'):
-            if token == b'}' and stack[-1][1] == 'first_key':
-                stack.pop()
-                continue
-            if not token.startswith(b'"'):
-                raise ValueError('invalid object key')
-            if len(stack) == 1:
-                keys.append((token, match.start(1)))
-            stack[-1][1] = 'colon'
-            continue
-        if stack and stack[-1][1] == 'colon':
-            if token != b':':
-                raise ValueError('missing colon')
-            stack[-1][1] = 'value'
-            continue
-        if stack and stack[-1][1] == 'after':
-            kind = stack[-1][0]
-            if token == (b'}' if kind == 'object' else b']'):
-                stack.pop()
-            elif token == b',':
-                stack[-1][1] = 'key' if kind == 'object' else 'value'
-            else:
-                raise ValueError('invalid separator')
-            continue
-        if stack and stack[-1] == ['array', 'first_value'] and token == b']':
-            stack.pop()
-            continue
-        if stack:
-            if stack[-1][1] not in ('value', 'first_value'):
-                raise ValueError('unexpected value')
-            stack[-1][1] = 'after'
-        elif root:
-            raise ValueError('extra JSON value')
-        else:
-            root = True
-            if token != b'{':
-                raise ValueError('not an object')
-        if token == b'{':
-            stack.append(['object', 'first_key'])
-        elif token == b'[':
-            stack.append(['array', 'first_value'])
-        elif token in (b'}', b']', b',', b':'):
-            raise ValueError('unexpected token')
-    if not root or stack:
-        raise ValueError('incomplete JSON')
-    return keys
-
-
 def extract_identity(data, truncated):
-    match = OAUTH_KEY.search(data)
-    if not match:
-        if truncated:
-            raise ValueError('identity incomplete')
-        try:
-            json_object_keys(data)
-        except IdentityScanLimit:
-            return None, None
+    key = b'"oauthAccount"'
+    pos = data.find(key)
+    if pos < 0:
+        if not truncated and (not data.strip().startswith(b'{') or not data.strip().endswith(b'}')):
+            raise ValueError('incomplete identity')
         return None, None
-    start = match.end()
-    while start < len(data) and data[start] in b' \t\r\n':
-        start += 1
-    if start == len(data) or data[start:start + 1] != b'{':
+    pos += len(key)
+    while pos < len(data) and data[pos] in b' \t\r\n':
+        pos += 1
+    if data[pos:pos + 1] != b':':
+        raise ValueError('missing colon')
+    pos += 1
+    end = min(len(data), pos + 8192)
+    while pos < end and data[pos] in b' \t\r\n':
+        pos += 1
+    if pos >= end or data[pos:pos + 1] != b'{':
         raise ValueError('invalid account')
-    end = min(len(data), start + 8192)
+    start = pos
     depth, quoted, escaped = 0, False, False
     for pos in range(start, end):
         char = data[pos]
@@ -210,30 +179,29 @@ def extract_identity(data, truncated):
                 break
     else:
         raise ValueError('incomplete account')
-    values = {}
-    for key_token, offset in json_object_keys(account):
-        if key_token not in (b'"accountUuid"', b'"emailAddress"'):
-            continue
-        field = IDENTITY_FIELD.match(account, offset)
-        if field is None:
-            raise ValueError('malformed identity')
-        key = field.group(1)
-        if key in values:
-            raise ValueError('duplicate identity')
-        raw = re.sub(rb'\\(["\\])', rb'\1', field.group(2))
-        values[key] = raw.decode('utf-8')
-    return valid_id(values.get(b'accountUuid')), valid_account(values.get(b'emailAddress'))
+    uuid = field(account, b'"accountUuid"', True)
+    email = field(account, b'"emailAddress"', True)
+    try:
+        uuid = uuid.decode('ascii') if uuid is not None else None
+    except UnicodeDecodeError:
+        uuid = None
+    try:
+        email = email.decode('ascii') if email is not None else None
+    except UnicodeDecodeError:
+        email = None
+    return valid_id(uuid), valid_account(email)
 
 
 def identity(state):
     directory = os.environ.get('CLAUDE_CONFIG_DIR')
     path = os.path.join(directory, '.claude.json') if directory else os.path.expanduser('~/.claude.json')
     cached = state['identity'].get(path)
+    st = None
     try:
         st = os.stat(path)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError('unsafe identity')
-        if isinstance(cached, list) and len(cached) == 4 and cached[:2] == [st.st_size, st.st_mtime_ns]:
+        if cached and cached[:2] == [st.st_size, st.st_mtime_ns]:
             return (valid_id(cached[2]), valid_account(cached[3])), False
         data, actual = read_regular(path, LIMIT, follow=True, truncate=True)
         uuid, email = extract_identity(data, actual.st_size > LIMIT)
@@ -243,9 +211,9 @@ def identity(state):
         return (uuid, email), True
     except FileNotFoundError:
         return (None, None), False
-    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
-        if 'st' in locals() and 0 <= time.time_ns() - st.st_mtime_ns < 2_000_000_000 and isinstance(cached, list) and len(cached) == 4:
-            return (valid_id(cached[2]), valid_account(cached[3])), False
+    except (OSError, ValueError, TypeError, AttributeError):
+        if st is not None and time.time_ns() - st.st_mtime_ns < 2_000_000_000:
+            return None, False
         return (None, None), False
 
 
@@ -267,24 +235,45 @@ def clean_state_temps(directory):
 
 
 def load_state(path):
+    state = {'v': 1, 'identity': {}}
     try:
-        data, _ = read_regular(path, 1024 * 1024)
-        state = json.loads(data)
-        if state.get('v') != 1 or not isinstance(state.get('identity'), dict):
-            raise ValueError('invalid state')
-        return {'v': 1, 'identity': state['identity']}
-    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
-        return {'v': 1, 'identity': {}}
+        data, _ = read_regular(path, 65536)
+        lines = data.splitlines()
+        if len(lines) > 16:
+            return state
+        for line in lines:
+            parts = line.split(b'\t')
+            if len(parts) != 6 or parts[0] != b'v1':
+                continue
+            try:
+                name = os.fsdecode(bytes.fromhex(parts[1].decode('ascii')))
+                size, mtime = int(parts[2]), int(parts[3])
+                uuid = None if parts[4] == b'-' else parts[4].decode('ascii')
+                email = None if parts[5] == b'-' else bytes.fromhex(parts[5].decode('ascii')).decode('ascii')
+                if not name or size < 0 or mtime < 0 or (uuid is not None and valid_id(uuid) is None) or (email is not None and valid_account(email) is None):
+                    continue
+                state['identity'][name] = [size, mtime, uuid, email]
+            except (ValueError, UnicodeError, OverflowError):
+                continue
+    except (OSError, ValueError):
+        pass
+    return state
 
 
 def write_state(path, state):
+    lines = []
+    for name, (size, mtime, uuid, email) in list(state['identity'].items())[-16:]:
+        if uuid == '-':
+            continue
+        lines.append('v1\t{}\t{}\t{}\t{}\t{}'.format(os.fsencode(name).hex(), size, mtime,
+                     uuid or '-', email.encode('ascii').hex() if email else '-'))
     temp = os.path.join(os.path.dirname(path), '.account-log-state-' + os.urandom(12).hex())
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW, 0o600)
     try:
         os.fchmod(fd, 0o600)
-        with os.fdopen(fd, 'w', encoding='utf-8') as out:
-            fd = -1
-            json.dump(state, out, separators=(',', ':'))
+        os.write(fd, ('\n'.join(lines) + '\n').encode('ascii'))
+        os.close(fd)
+        fd = -1
         if safe_paths([path]):
             os.replace(temp, path)
     finally:
@@ -297,25 +286,27 @@ def write_state(path, state):
 def input_event():
     raw = sys.stdin.buffer.read(4 * 1024 * 1024 + 1)
     if len(raw) > 4 * 1024 * 1024:
-        prefix = raw[:65536]
         remaining = 60 * 1024 * 1024
         while remaining:
             chunk = sys.stdin.buffer.read(min(65536, remaining))
             if not chunk:
                 break
             remaining -= len(chunk)
-        sid = re.search(rb'"session_id"\s*:\s*"([A-Za-z0-9._-]{1,128})"', prefix)
-        event = re.search(rb'"hook_event_name"\s*:\s*"(SessionStart|UserPromptSubmit)"', prefix)
-        return (sid.group(1).decode(), event.group(1).decode()) if sid and event else (None, None)
-    obj = json.loads(raw)
-    return obj.get('session_id'), obj.get('hook_event_name')
+    prefix = raw[:65536]
+    try:
+        sid = field(prefix, b'"session_id"')
+        event = field(prefix, b'"hook_event_name"')
+        return (sid.decode('ascii') if sid is not None else None,
+                event.decode('ascii') if event is not None else None)
+    except (ValueError, UnicodeError):
+        return None, None
 
 
 def run():
     now_ns = time.time_ns()
     sid, event_name = input_event()
     event = {'SessionStart': 'start', 'UserPromptSubmit': 'prompt'}.get(event_name)
-    if not isinstance(sid, str) or not SID.fullmatch(sid) or not event:
+    if not valid_sid(sid) or not event:
         return
     path = log_path()
     directory = os.path.dirname(path)
@@ -338,9 +329,14 @@ def run():
             pass
     uuid, email = account
     stamp = time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(now_ns // 1000000000)) + '.{:03d}Z'.format(now_ns // 1000000 % 1000)
-    line = {'v': 1, 'ts': stamp, 'event': event, 'provider': 'claude', 'session_id': sid,
-            'account_id': uuid, 'account': email, 'host': os.uname().nodename.split('.')[0], 'harness': 'claude-code'}
-    encoded = (json.dumps(line, ensure_ascii=True, separators=(',', ':')) + '\n').encode()
+    host = os.uname().nodename.split('.')[0]
+    if not valid_sid(host):
+        host = 'unknown'
+    def quoted(value):
+        return 'null' if value is None else '"' + value + '"'
+    encoded = ('{"v":1,"ts":' + quoted(stamp) + ',"event":' + quoted(event) +
+               ',"provider":"claude","session_id":' + quoted(sid) + ',"account_id":' + quoted(uuid) +
+               ',"account":' + quoted(email) + ',"host":' + quoted(host) + ',"harness":"claude-code"}\n').encode('ascii')
     if len(encoded) > 4096:
         return
     lock = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_NONBLOCK | NOFOLLOW, 0o600)
