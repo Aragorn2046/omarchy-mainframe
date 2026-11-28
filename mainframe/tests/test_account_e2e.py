@@ -42,7 +42,7 @@ class AccountEndToEnd(unittest.TestCase):
         (self.b_dir / 'projects').symlink_to(self.projects, target_is_directory=True)
         self.identity(self.home / '.claude.json', self.a, self.a_email)
         self.identity(self.b_dir / '.claude.json', self.b, self.b_email)
-        self.env = {'HOME': str(self.home), 'XDG_STATE_HOME': str(self.state)}
+        self.env = {'HOME': str(self.home), 'PATH': os.defpath, 'XDG_STATE_HOME': str(self.state)}
 
     def identity(self, path, uuid, email):
         path.write_text(json.dumps({'oauthAccount': {'accountUuid': uuid, 'emailAddress': email}}))

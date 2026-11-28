@@ -148,3 +148,35 @@ test('scope distinguishes missing reports and missing account logs', () => {
   const result=A.build([{host:'No log',usage:{accounts:{},accounts_meta:{log:'absent'}}},{host:'OK',usage:{accounts:{},accounts_meta:{log:'ok'}}},{host:'Old',usage:{days:{}}}],[],now);
   assert.deepEqual(result.scope.untracked,['No log']); assert.deepEqual(result.scope.missing,['Old']);
 });
+
+
+test('provider axes trim independently across cards, unknown and other', () => {
+  const rows=[{name:'Claude',provider:'claude',accountKeys:[c]}, {name:'Codex',provider:'codex',accountKeys:[x]}];
+  const r=A.build([entry({'2026-11-23T10':{[c]:{input:3},'claude:unknown':{input:1}},'2026-11-27T10':{[x]:{input:2},'codex:unknown':{input:1},'codex:id:aaaaaaaaaaaaaaaa':{input:4}}})],rows,now);
+  assert.equal(r.providerDates.claude.length,6); assert.equal(r.providerDates.codex.length,2);
+  assert.deepEqual(r.cards[0].days.map(d=>d.tokens),[3,0,0,0,0,0]);
+  assert.deepEqual(r.cards[1].days.map(d=>d.tokens),[2,0]);
+  assert.equal(r.unknown.claude.days.length,6); assert.equal(r.unknown.codex.days.length,2);
+  assert.equal(r.other.codex[0].days.length,2);
+  assert.deepEqual(A.build([entry({'2026-11-28T12':{[c]:{input:1}}})],rows,now).providerDates.codex,[]);
+});
+test('log state and UTC log start produce provider-specific notes', () => {
+  const usage=(meta,accounts={})=>({accounts,accounts_meta:meta,scanned_at:new Date(now).toISOString()});
+  const r=A.build([
+    {host:'Absent',usage:usage({log:'absent'},{'2026-11-23T10':{[c]:{input:1}},'2026-11-27T10':{[x]:{input:1}}})},
+    {host:'Unsafe',usage:usage({log:'unsafe'})}, {host:'Error',usage:usage({log:'error'})},
+    {host:'Started',usage:usage({log:'ok',log_since:'2026-11-25T23:30:00-02:00'})},
+    {host:'Early',usage:usage({log:'ok',log_since:'2026-11-23T00:00:00Z'})},
+    {host:'Invalid',usage:usage({log:'ok',log_since:'invalid'})}
+  ],cards,now);
+  const base='Account switches not tracked on: Absent (no account log), Unsafe (account log ignored: unsafe permissions), Error (account log unreadable).';
+  assert.equal(r.scope.untrackedText.claude,base+' Account switches not tracked before 2026-11-26 on: Started.');
+  assert.equal(r.scope.untrackedText.codex,base);
+});
+test('remote partial reasons are limited to 60 characters including ellipsis', () => {
+  const reason='x'.repeat(61);
+  const r=A.build([{host:'Remote',usage:{accounts:{},partial:true,reason}}],[],now);
+  assert.equal(r.scope.partialText,'Some machines report incomplete data; totals may be low. (Remote: '+ 'x'.repeat(59)+'…)');
+  const exact=A.build([{host:'Remote',usage:{accounts:{},partial:true,reason:'x'.repeat(60)}}],[],now);
+  assert.ok(exact.scope.partialText.endsWith('x'.repeat(60)+')'));
+});

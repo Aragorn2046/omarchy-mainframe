@@ -188,8 +188,9 @@ Item {
                   readonly property var fleetSeries: rowIndex >= 0 && root.accountActivity.cards ? root.accountActivity.cards[rowIndex] : null
                   readonly property var fleetAlias: rowIndex >= 0 && root.accountActivity.aliases ? root.accountActivity.aliases[rowIndex] : null
                   readonly property bool fleetEligible: !!(modelData.accountKeys && modelData.accountKeys.length) && !!(root.accountActivity.scope.reported || []).length
-                  readonly property bool hasFleet: fleetEligible && (root.accountActivity.dates || []).length > 0
-                  readonly property var activity: fleetEligible ? (fleetSeries ? fleetSeries.days : (root.accountActivity.dates || []).map(function(date) { return {date:date, tokens:0} })) : (modelData.activity || [])
+                  readonly property var providerDates: (root.accountActivity.providerDates || {})[modelData.provider] || []
+                  readonly property bool hasFleet: fleetEligible && providerDates.length > 0
+                  readonly property var activity: fleetEligible ? (fleetSeries ? fleetSeries.days : providerDates.map(function(date) { return {date:date, tokens:0} })) : (modelData.activity || [])
                   readonly property bool showActivity: !modelData.summary && (!fleetAlias || !fleetEligible) && activity.length > 0 && (hasFleet || (!modelData.broken && !modelData.sharedStatsWith && !!modelData.showLocalStats))
                   readonly property var models: modelData.models || []
                   readonly property real contentHeight: content.implicitHeight + 24
@@ -233,7 +234,7 @@ Item {
                     Text { textFormat: Text.PlainText; visible: !card.modelData.broken && !card.modelData.sharedStatsWith && !!card.modelData.showLocalStats; Layout.fillWidth: true; text: 'Today  ' + Agents.units(card.modelData.prompts) + ' prompts · ' + Agents.units(card.modelData.sessions) + ' sessions · ' + Agents.units(card.modelData.tokens) + ' tokens'; color: root.ink; font.family: 'monospace'; font.pixelSize: 11; elide: Text.ElideRight }
                     Text { objectName: 'agents-fleet-scope'; textFormat: Text.PlainText; visible: !!card.modelData.summary; Layout.fillWidth: true; text: root.accountActivity.scope.label || ''; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
                     Text { objectName: 'agents-fleet-footer'; textFormat: Text.PlainText; visible: !!card.modelData.summary; Layout.fillWidth: true; text: card.modelData.summary ? root.fleetFooter(card.modelData.provider) : ''; color: root.ink; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
-                    Text { objectName: 'agents-fleet-untracked'; textFormat: Text.PlainText; visible: !!card.modelData.summary && !!(root.accountActivity.scope.untracked || []).length; Layout.fillWidth: true; text: 'Account switches not tracked on: ' + (root.accountActivity.scope.untracked || []).join(', ') + ' (no account log).'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; wrapMode: Text.Wrap }
+                    Text { objectName: 'agents-fleet-untracked'; textFormat: Text.PlainText; visible: !!card.modelData.summary && !!((root.accountActivity.scope.untrackedText || {})[card.modelData.provider]); Layout.fillWidth: true; text: (root.accountActivity.scope.untrackedText || {})[card.modelData.provider] || ''; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; wrapMode: Text.Wrap }
                     Text { objectName: 'agents-codex-scope'; textFormat: Text.PlainText; visible: !!card.modelData.summary && card.modelData.provider === 'codex'; Layout.fillWidth: true; text: 'Codex is counted per Codex home folder.'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; wrapMode: Text.Wrap }
                     Repeater {
                       model: card.modelData.summary ? 1 + (root.accountActivity.other[card.modelData.provider] || []).length : 0
