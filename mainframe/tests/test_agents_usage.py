@@ -451,6 +451,33 @@ class SharedHistoryTest(unittest.TestCase):
             self.assertNotIn('sharedStatsWith', data[1])
 
 class AccountKeysTest(unittest.TestCase):
+    def test_account_keys_file_boundaries_and_realpaths(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            root = Path(tmp); cache = root / 'cache/mainframe/agents'; cache.mkdir(parents=True)
+            default = root / '.claude'; default.mkdir()
+            (root / '.claude.json').write_text(json.dumps({'oauthAccount':{'accountUuid':'Fallback'}}))
+            slot = root / 'slot'; slot.mkdir()
+            (slot / '.claude.json').write_text(json.dumps({'oauthAccount':{'accountUuid':'Slot-ID','emailAddress':'Slot@Example.com'}}))
+            alias = root / 'alias'; alias.symlink_to(slot, target_is_directory=True)
+            default_alias = root / 'default-alias'; default_alias.symlink_to(default, target_is_directory=True)
+            fifo = root / 'fifo'; fifo.mkdir(); os.mkfifo(fifo / '.claude.json')
+            large = root / 'large'; large.mkdir(); (large / '.claude.json').write_bytes(b' ' * (8 * 1024 * 1024 + 1))
+            deep = root / 'deep'; deep.mkdir(); (deep / '.claude.json').write_text('[' * 1500 + '0' + ']' * 1500)
+            missing = root / 'missing'; missing.mkdir()
+            records = [('alias','claude',alias), ('default','claude',default_alias), ('fifo','claude',fifo),
+                       ('large','claude',large), ('deep','claude',deep), ('missing','claude',missing), ('external','codex',Path(outside) / 'codex')]
+            for name, provider, directory in records:
+                (cache / (name + '.json')).write_text(json.dumps({'id':name,'name':name,'provider':provider,'dir':str(directory)}))
+            env = dict(os.environ, HOME=str(root), XDG_STATE_HOME=str(root / 'state'), XDG_CACHE_HOME=str(root / 'cache'))
+            result = subprocess.run(['python3', str(SCRIPT)], env=env, capture_output=True, text=True, check=True, timeout=10)
+            output = {r['id']:r for r in (json.loads(item['raw']) for item in json.loads(result.stdout))}
+            def key(provider, kind, value): return provider + ':' + kind + ':' + hashlib.sha256((kind + '\0' + value.strip().lower()).encode()).hexdigest()[:16]
+            self.assertEqual(output['alias']['accountKeys'], [key('claude','id','Slot-ID'), key('claude','email','Slot@Example.com')])
+            self.assertEqual(output['default']['accountKeys'], [key('claude','id','Fallback')])
+            self.assertEqual(output['external']['accountKeys'], [key('codex','dir',str((Path(outside) / 'codex').resolve()))])
+            for name in ('fifo','large','deep','missing'): self.assertNotIn('accountKeys', output[name])
+
     def test_account_key_exception_preserves_all_limits(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); cache = root / 'cache/mainframe/agents'; cache.mkdir(parents=True)

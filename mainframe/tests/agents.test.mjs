@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 const require = createRequire(import.meta.url);
 const A = require('../lib/agents.js');
 const H = require('../lib/hosts.js');
@@ -14,6 +15,23 @@ test('account activity refresh uses a minute clock and clears hidden status', ()
   assert.match(shell, /interval: 60000; repeat: true; running: !shell\.quitting; onTriggered: shell\.fleetAccountClock = Date\.now\(\)/);
   assert.match(shell, /onAgentsVisibleChanged: \{ if \(agentsVisible\) agentStatus = ""; else \{ agentStatus = ""/);
   assert.match(shell, /onExited: function\(code, status\) \{ if \(shell\.agentsVisible && !shell\.quitting\)/);
+  assert.match(block, /\(fleet && fleet\.sessions\) \|\| \{\}/);
+});
+test('background refresh cannot consume a foreground force', () => {
+  const source = readFileSync(new URL('../shell.qml', import.meta.url), 'utf8');
+  const refresh = source.match(/  function refreshAgents\(force, background\) \{[^\n]+/)[0];
+  const exit = source.split('id: agentRefresh\n')[1].match(/    onExited: (function\(code, status\) \{[^\n]+)/)[1];
+  const context = {agentsVisible:true, quitting:false, agentRefresh:{running:false}, agentRefreshPending:false, agentRefreshForce:false, agentRefreshPendingBackground:false, Quickshell:{shellDir:'/app'}, Qt:{callLater(fn) { fn(); }}, loadAgents() {}};
+  context.shell = context; vm.createContext(context); vm.runInContext(refresh + '\nvar exited = ' + exit, context);
+  context.refreshAgents(true, true);
+  assert.equal(context.agentRefresh.command.includes('--force'), false);
+  context.refreshAgents(true, false);
+  context.refreshAgents(false, true);
+  context.agentRefresh.running = false; context.exited(0, 0);
+  assert.equal(context.agentRefresh.command.includes('--force'), true);
+  context.refreshAgents(true, false); context.refreshAgents(false, true);
+  context.agentsVisible = false; context.agentRefresh.running = false; context.exited(0, 0);
+  assert.equal(context.agentRefresh.command.includes('--force'), false);
 });
 test('empty, malformed and unknown schema files are independent', () => {
   const empty = A.parse('{}', 'empty.json', now);
@@ -177,6 +195,8 @@ test('sections group providers and sort the exact cards', () => {
   assert.equal(A.category({provider:'Claude', category:'VOICE'}), 'voice');
   assert.equal(A.category({name:'notclaude'}), 'other');
   assert.deepEqual(A.sections([]), []);
+  const original = {name:'Identity', category:'llm', provider:'claude'};
+  assert.strictEqual(A.sections([original])[0].cards[0], original);
 });
 
 test('local statistics are hidden only when explicitly absent and empty', () => {

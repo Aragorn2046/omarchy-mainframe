@@ -32,13 +32,20 @@ test('scope reports absent, stale, missing, partial and local hosts', () => {
   assert.equal(r.scope.short,'2 OF 3 MACHINES'); assert.deepEqual(r.scope.stale,['Dawn']); assert.equal(r.scope.partial,true); assert.match(r.scope.label,/missing Dusk · stale Dawn/);
   r=A.build([base,{host:'Dawn',usage:{accounts:{},scanned_at:new Date(now).toISOString()}}],[],now); assert.equal(r.scope.short,'ALL MACHINES');
 });
-test('input bounds ignore excess hours, account keys and invalid values', () => {
+test('validation precedes caps and overflow is conserved', () => {
   const accountKeys={}; for(let i=0;i<65;i++) accountKeys['claude:id:'+i.toString(16).padStart(16,'0')]={input:1};
   accountKeys[Object.keys(accountKeys)[0]]={input:1e13+1,output:-1,cache_read:Infinity,cache_write_5m:4};
-  let r=A.build([entry({'2026-11-28T12':accountKeys})],[],now); assert.equal(r.footer.claude.total,67); assert.equal(r.peak.claude,60);
+  let r=A.build([entry({'2026-11-28T12':accountKeys})],[],now); assert.equal(r.footer.claude.total,68); assert.equal(r.peak.claude,61); assert.equal(r.scope.partial,true); assert.equal(r.scope.ignored,4);
+  assert.equal(r.other.claude.at(-1).label, 'Other accounts (rest)');
   const hours={}; for(let i=0;i<401;i++) hours['z'+String(i).padStart(3,'0')]={}; hours['2026-11-28T12']={[c]:{input:10}};
-  r=A.build([entry(hours)],cards,now); assert.deepEqual(r.dates,[]); assert.equal(r.footer.claude.total,0);
+  r=A.build([entry(hours)],cards,now); assert.deepEqual(r.dates,['2026-11-28']); assert.equal(r.footer.claude.total,10); assert.equal(r.scope.ignored,401); assert.equal(r.scope.partial,true);
+  r=A.build([entry({'2026-11-28T12':{[c]:{input:-1}}})],cards,now); assert.equal(r.scope.partial,true); assert.equal(r.scope.ignored,1);
   r=A.build([entry({'2026-11-15T12':{[c]:{input:1}}})],cards,now); assert.equal(r.dates.length,14);
+});
+test('connected cards have one owner for all keys', () => {
+  const group = [{name:'Zulu',provider:'claude',accountKeys:[c,d]}, {name:'Alpha',provider:'claude',accountKeys:[c]}];
+  const r = A.build([entry({'2026-11-28T12':{[c]:{input:10},[d]:{input:20}}})],group,now);
+  assert.equal(r.cards[0].total,30); assert.equal(r.cards[1],undefined); assert.equal(r.aliases[1].sameAccountAs,'Zulu'); assert.equal(r.footer.claude.total,30);
 });
 test('UTC dates are invariant across time zones', () => {
   const source = readFileSync(new URL('../lib/account_activity.js', import.meta.url), 'utf8');
