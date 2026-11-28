@@ -324,15 +324,34 @@ TestCase {
     var repeater = findChild(view, 'agents-cards-repeater')
     compare(repeater.count, 3)
     var small = repeater.itemAt(0), large = repeater.itemAt(1), summary = repeater.itemAt(2)
-    compare(findChild(small, 'agents-activity-label').text, 'TOKENS · 2 DAYS · THIS MACHINE ONLY')
+    compare(findChild(small, 'agents-activity-label').text, 'TOKENS · 2 DAYS (UTC) · THIS MACHINE ONLY')
     var smallBars = findChild(small, 'agents-activity-repeater'), largeBars = findChild(large, 'agents-activity-repeater')
     compare(smallBars.count, 2)
+    compare(findChild(smallBars.itemAt(0), 'agents-activity-tooltip').text, '2026-11-27 UTC: 10 tokens')
     verify(findChild(smallBars.itemAt(0), 'agents-activity-bar').height < findChild(largeBars.itemAt(0), 'agents-activity-bar').height)
     compare(summary.objectName, 'agents-fleet-summary')
     verify(findChild(summary, 'agents-fleet-footer').text.indexOf('unknown 5 = 35 tokens') >= 0)
     verify(findChild(summary, 'agents-unknown-bar') !== null)
     view.accountActivity = AccountActivity.build([], [], now)
     compare(findChild(repeater.itemAt(1), 'agents-activity-label').text, 'MESSAGES · 1 DAYS · THIS MACHINE')
+  }
+  function test_fleet_alias_and_other_strips() {
+    var now = Date.parse('2026-11-28T12:00:00Z')
+    var key = 'claude:id:0123456789abcdef'
+    var rows = [{name:'Z',category:'llm',provider:'claude',accountKeys:[key],showLocalStats:true,activity:[{count:1}]}, {name:'A',category:'llm',provider:'claude',accountKeys:[key]}]
+    var accounts = {}; accounts[key] = {input:10}
+    for (var i = 1; i <= 5; i++) accounts['claude:id:' + String(i).padStart(16, '0')] = {input:i}
+    view.rows = rows
+    view.accountActivity = AccountActivity.build([{host:'Day',local:true,usage:{accounts:{'2026-11-28T12':accounts},scanned_at:new Date(now).toISOString()}}], rows, now)
+    var repeater = findChild(view, 'agents-cards-repeater'), alias = repeater.itemAt(1), summary = repeater.itemAt(2)
+    compare(findChild(alias, 'agents-same-account').text, 'Same account as A')
+    verify(findChild(alias, 'agents-same-account').visible)
+    verify(!findChild(alias, 'agents-activity-label').visible)
+    verify(findChild(summary, 'agents-other-bar') !== null)
+    compare(view.accountActivity.other.claude.length, 5)
+    compare(view.accountActivity.other.claude[4].label, 'Other accounts (rest)')
+    verify(findChild(summary, 'agents-fleet-footer').text.indexOf('other 15 = 25 tokens') >= 0)
+    tryVerify(function() { return view.checkLayout() === 0 })
   }
   function test_missing_arrays_and_removing_delegates() {
     var value = valueData(1, [])

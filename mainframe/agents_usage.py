@@ -323,7 +323,10 @@ for item, raw in merged:
     if isinstance(raw, dict):
         had_keys = 'accountKeys' in raw
         raw.pop('accountKeys', None)
-        keys = account_keys(raw)
+        try:
+            keys = account_keys(raw)
+        except Exception:
+            keys = []
         if keys:
             raw['accountKeys'] = keys
         if keys or had_keys:
