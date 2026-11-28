@@ -128,8 +128,10 @@ class AccountScanTest(unittest.TestCase):
         path.chmod(0o666)
         self.assertEqual(self.scan()['accounts_meta']['log'], 'unsafe')
         path.unlink()
-        path.symlink_to(self.path('target'))
-        self.assertIn(self.scan()['accounts_meta']['log'], ('unsafe', 'absent'))
+        target = self.path('target')
+        target.touch()
+        path.symlink_to(target)
+        self.assertEqual(self.scan()['accounts_meta']['log'], 'unsafe')
         override = self.path('override.jsonl')
         self.write(override, [self.event('s', -50, 'a')])
         override.chmod(0o600)
@@ -326,7 +328,7 @@ class AccountScanTest(unittest.TestCase):
         data = index.read_bytes()
         with (self.cache / 'usage-index-v9.lock').open('r+') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            with patch.object(c.time, 'monotonic', side_effect=[0, 61]): result = self.scan()
+            with patch.object(c, '_USAGE_LOCK_WAIT', 0): result = self.scan()
         self.assertTrue(result['partial'])
         self.assertEqual(result['reason'], 'index busy')
         self.assertEqual(result['days'], before['days'])
@@ -448,15 +450,15 @@ class AccountScanTest(unittest.TestCase):
         self.assertEqual(self.total(result, self.key('b')), 10)
         self.assertIsNone(result['accounts_meta']['log_since'])
 
-    def test_folder_check_ignores_unrelated_home_entries(self):
+    def test_folder_check_counts_unrelated_home_entries(self):
         self.identity('.claude', 'a')
         path = self.path('.claude/projects/a.jsonl')
         self.write(path, [])
         for n in range(2001): (self.home / ('unrelated%d' % n)).touch()
-        self.assertEqual(self.scan()['accounts_meta']['folder_check'], 'complete')
+        self.assertEqual(self.scan()['accounts_meta']['folder_check'], 'incomplete')
         self.now += datetime.timedelta(minutes=1)
         self.write(path, [self.line('a', 's', 0)])
-        self.assertEqual(self.total(self.scan(), self.key('a')), 10)
+        self.assertEqual(self.total(self.scan(), 'claude:unknown'), 10)
 
     def test_folder_check_unreadable_directory(self):
         self.identity('.claude', 'a')
@@ -573,16 +575,54 @@ class AccountScanTest(unittest.TestCase):
         self.assertTrue(c._usage_owner_valid(index['owner_spans']))
         self.assertLess(len(json.dumps(index, separators=(',', ':')).encode()), c._USAGE_INDEX_LIMIT)
 
+    def test_maximum_file_owners_force_documented_reset(self):
+        # Count the exact compact JSON size without allocating a multi-gigabyte string.
+        index = c._usage_empty()
+        stamp = self.now.timestamp()
+        owners = {'s%d' % n: 'claude:id:0123456789abcdef' for n in range(64)}
+        state = {'owners': owners, 'offset': 123, 'pending': '', 'head': 'a' * 64, 'model': 'model'}
+        spans = [[stamp, 'claude:id:0123456789abcdef'] for _ in range(4)]
+        index['owner_spans'] = {'claude|' + str(n): {'spans': spans, 'last_used': stamp} for n in range(50000)}
+        index['log_last'] = {'claude|' + str(n): [stamp, 'claude:id:0123456789abcdef'] for n in range(c._USAGE_LOG_LAST_LIMIT)}
+        index['folder_seen'] = {'claude|%016x' % n: ['claude:id:0123456789abcdef', stamp] for n in range(64)}
+        index['hours'] = {(self.now - datetime.timedelta(minutes=15*n)).strftime('%Y-%m-%dT%H:%M'):
+                          {'claude/model%d' % m: {'input': 10, 'output': 5} for m in range(4)} for n in range(35 * 96)}
+        index['acct'] = {(self.now - datetime.timedelta(hours=n)).strftime('%Y-%m-%dT%H'):
+                         {'claude:id:%016x' % m: {'input': 10, 'output': 5} for m in range(4)} for n in range(16 * 24)}
+        self.assertTrue(c._usage_owner_valid(index['owner_spans']))
+        self.assertTrue(c._usage_log_last_valid(index['log_last']))
+        self.assertTrue(c._usage_folder_seen_valid(index['folder_seen']))
+        fixed_size = len(json.dumps(index, separators=(',', ':')).encode())
+        value_size = len(json.dumps(state, separators=(',', ':')).encode())
+        files_size = sum(len(json.dumps('/home/user/session%d.jsonl' % n).encode()) + 1 + value_size
+                         for n in range(c._USAGE_FILE_LIMIT)) + c._USAGE_FILE_LIMIT - 1
+        self.assertGreater(fixed_size + files_size, c._USAGE_INDEX_LIMIT)
+        # This prefix already exceeds the real limit after optional entries are evicted.
+        index['files'] = {'/home/user/session%d.jsonl' % n: state for n in range(30000)}
+        self.cache.mkdir(exist_ok=True)
+        self.assertEqual(c._usage_write(str(self.cache / 'max-index.json'), index), 'reset')
+        self.assertEqual(json.loads((self.cache / 'max-index.json').read_text()), c._usage_empty())
+
+    def test_index_reset_is_reported_by_scan(self):
+        self.write(self.path('.claude/projects/a.jsonl'), [self.line('a', 's', -5)])
+        with patch.object(c, '_USAGE_INDEX_LIMIT', 512):
+            result = self.scan()
+        self.assertTrue(result['partial'])
+        self.assertEqual(result['reason'], 'index too large')
+
     def test_multiday_per_hour_invariant_and_privacy(self):
-        records = [self.owner('private-uuid', 'private-session')]
+        records = []
         for n, minutes in enumerate((-2*1440, -1440, -60, -10)):
-            records.append(self.line('msg%d' % n, 'private-session', minutes, n + 1))
+            row = self.line('msg%d' % n, 'private-session', minutes, n + 1)
+            row['message']['usage'].update(output_tokens=2*(n+1), cache_read_input_tokens=3*(n+1),
+                cache_creation={'ephemeral_5m_input_tokens': 4*(n+1), 'ephemeral_1h_input_tokens': 5*(n+1)})
+            records.append(row)
         self.write(self.path('.claude/projects/a.jsonl'), records)
-        self.log([self.event('private-session', -3000, 'private-uuid')])
+        self.log([self.event('private-session', -3000, 'private-uuid'), self.event('private-session', -30, 'second-private')])
         self.write(self.path('.codex/sessions/a.jsonl'), [
             {'type': 'session_meta', 'payload': {'id': 'codex-private-session'}},
-            {'type': 'event_msg', 'timestamp': self.stamp(-1440), 'payload': {'type': 'token_count', 'info': {'total_token_usage': {'input_tokens': 8, 'cached_input_tokens': 3}}}},
-            {'type': 'event_msg', 'timestamp': self.stamp(-10), 'payload': {'type': 'token_count', 'info': {'total_token_usage': {'input_tokens': 20, 'cached_input_tokens': 7}}}}])
+            {'type': 'event_msg', 'timestamp': self.stamp(-1440), 'payload': {'type': 'token_count', 'info': {'total_token_usage': {'input_tokens': 8, 'output_tokens': 2, 'cached_input_tokens': 3}}}},
+            {'type': 'event_msg', 'timestamp': self.stamp(-10), 'payload': {'type': 'token_count', 'info': {'total_token_usage': {'input_tokens': 20, 'output_tokens': 6, 'cached_input_tokens': 7}}}}])
         result = self.scan()
         expected, actual = {}, {}
         for bucket, models in result['days'].items():
@@ -594,6 +634,18 @@ class AccountScanTest(unittest.TestCase):
             for key, counts in accounts.items():
                 for field, count in counts.items(): actual[(hour, key.split(':')[0], field)] = actual.get((hour, key.split(':')[0], field), 0) + count
         self.assertEqual(expected, actual)
+        def claude_counts(n):
+            return {'input': n, 'output': 2*n, 'cache_read': 3*n, 'cache_write_5m': 4*n, 'cache_write_1h': 5*n}
+        codex = c._usage_account_key('codex', 'dir', '~/.codex')
+        expected_accounts = {}
+        for n, minutes in enumerate((-2*1440, -1440, -60, -10)):
+            hour = self.stamp(minutes)[:13]
+            key = self.key('second-private' if n == 3 else 'private-uuid')
+            expected_accounts.setdefault(hour, {})[key] = claude_counts(n + 1)
+        expected_accounts[self.stamp(-1440)[:13]][codex] = {'input': 8, 'output': 2, 'cached_input': 3}
+        expected_accounts[self.stamp(-10)[:13]][codex] = {'input': 12, 'output': 4, 'cached_input': 4}
+        self.assertEqual(result['accounts'], expected_accounts)
+        self.assertEqual(result['accounts_meta']['reconciled'], 0)
         for secret in ('private-uuid', 'private-session', 'codex-private-session', str(self.home), '@'):
             self.assertNotIn(secret, json.dumps(result))
         self.assertFalse(result['accounts_meta']['truncated'])
@@ -604,6 +656,150 @@ class AccountScanTest(unittest.TestCase):
                       {'2026-11-28T12': {'claude:unknown': {'input': -1}}},
                       {'2026-11-28T12': {'claude:unknown': {'input': True}}}):
             self.assertFalse(c._usage_account_valid(value))
+
+    def test_invalid_accounts_discard_index(self):
+        self.write(self.path('.claude/projects/a.jsonl'), [self.line('a', 's', -5)])
+        self.scan()
+        index_path = self.cache / 'usage-index-v9.json'
+        baseline = json.loads(index_path.read_text())
+        invalid = ['claude:id:' + 'g' * 16, 'claude:id:abcd',
+                   'other:id:' + 'a' * 16]
+        cases = [{key: {'input': 999}} for key in invalid]
+        cases += [{'claude:unknown': {'unexpected': 999}},
+                  {'claude:id:%016x' % n: {'input': 1}
+                   for n in range(c._USAGE_ACCOUNT_KEYS_LIMIT + 1)}]
+        for accounts in cases:
+            with self.subTest(example=next(iter(accounts))):
+                index = dict(baseline)
+                index['acct'] = {self.now.strftime('%Y-%m-%dT%H'): accounts}
+                index_path.write_text(json.dumps(index))
+                result = self.scan()
+                self.assertEqual(self.total(result, 'claude:unknown'), 10)
+                self.assertEqual(result['accounts_meta']['reconciled'], 0)
+                self.assertNotEqual(json.loads(index_path.read_text())['acct'], index['acct'])
+
+    def test_snapshot_bounded_skew_and_other_file(self):
+        snapshot = self.now - datetime.timedelta(minutes=10)
+        first = self.path('.claude/projects/a.jsonl')
+        second = self.path('.claude/projects/b.jsonl')
+        deferred = self.line('deferred', 's', -9)
+        self.write(first, [deferred])
+        self.write(second, [self.line('skew', 's', -4)])
+        self.log([self.event('s', -20, 'a')])
+        with patch.object(c.time, 'time', return_value=snapshot.timestamp()):
+            result = self.scan()
+        self.assertEqual(self.total(result, self.key('a')), 10)
+        index = json.loads((self.cache / 'usage-index-v9.json').read_text())
+        self.assertEqual(index['files'][str(first)]['offset'], 0)
+        self.assertEqual(index['files'][str(second)]['offset'], second.stat().st_size)
+        with patch.object(c.time, 'time', return_value=self.now.timestamp()):
+            result = self.scan()
+        self.assertEqual(self.total(result, self.key('a')), 20)
+        self.assertEqual(result['accounts_meta']['reconciled'], 0)
+
+    def test_snapshot_boundary_is_inclusive(self):
+        path = self.path('.claude/projects/a.jsonl')
+        self.write(path, [self.line('boundary', 's', -5)])
+        with patch.object(c.time, 'time', return_value=(self.now - datetime.timedelta(minutes=10)).timestamp()):
+            self.assertEqual(self.total(self.scan(), 'claude:unknown'), 0)
+
+    def test_folder_discovery_stops_consuming_entries_at_cap(self):
+        original = c.os.scandir
+        consumed = []
+        class Entries:
+            def __enter__(self):
+                self.iterator = original(self.home).__enter__()
+                return self
+            def __exit__(self, *args):
+                self.iterator.close()
+            def __iter__(self): return self
+            def __next__(self):
+                entry = next(self.iterator)
+                consumed.append(entry.name)
+                return entry
+        for number in range(12): self.path('unused%d' % number).touch()
+        wrapper = Entries()
+        wrapper.home = self.home
+        with patch.object(c.os, 'scandir', return_value=wrapper), patch.object(c, '_USAGE_FOLDER_LIMIT', 5):
+            _, status, _ = c._usage_folder_keys([], str(self.home))
+        self.assertEqual(status, 'incomplete')
+        self.assertEqual(len(consumed), 5)
+
+    def test_folder_first_seen_applies_only_to_new_tokens(self):
+        self.identity('.claude', 'folder')
+        path = self.path('.claude/projects/a.jsonl')
+        self.write(path, [self.line('old', 's', -5)])
+        first = self.scan()
+        self.assertEqual(self.total(first, 'claude:unknown'), 10)
+        self.now += datetime.timedelta(minutes=1)
+        with path.open('a') as out:
+            out.write(json.dumps(self.line('new', 's', 0, 7)) + '\n')
+        result = self.scan()
+        self.assertEqual(self.total(result, 'claude:unknown'), 10)
+        self.assertEqual(self.total(result, self.key('folder')), 7)
+        self.assertEqual(result['accounts_meta']['reconciled'], 0)
+
+    def test_backfill_appended_and_replaced_rotation(self):
+        transcript = self.path('.claude/projects/a.jsonl')
+        self.write(transcript, [self.line('old', 's', -50), self.line('middle', 's', -30), self.line('new', 's', -10)])
+        log = self.log([self.event('s', -20, 'live')])
+        with log.open('a') as out:
+            out.write(json.dumps(dict(self.event('s', -40, 'backfill'), source='backfill')) + '\n')
+        rotated = Path(str(log) + '.1')
+        self.write(rotated, [self.event('s', -100, 'stale')])
+        older = self.path('older-history')
+        self.write(older, [self.event('s', -60, 'older')])
+        os.replace(older, rotated)
+        result = self.scan()
+        self.assertEqual([self.total(result, self.key(k)) for k in ('older', 'backfill', 'live', 'stale')], [10, 10, 10, 0])
+        self.assertEqual(result['accounts_meta']['reconciled'], 0)
+
+    def test_window_edge_and_email_privacy(self):
+        since = (self.now.date() - datetime.timedelta(days=14))
+        boundary = datetime.datetime.combine(since, datetime.time(), tzinfo=datetime.timezone.utc)
+        rows = [self.line('before', 's', -1, 3), self.line('edge', 's', -1, 7)]
+        rows[0]['timestamp'] = (boundary - datetime.timedelta(seconds=1)).isoformat().replace('+00:00', 'Z')
+        rows[1]['timestamp'] = boundary.isoformat().replace('+00:00', 'Z')
+        self.path('.claude/.claude.json').write_text(json.dumps({'oauthAccount': {'emailAddress': 'folder.private@example.test'}}))
+        self.write(self.path('.claude/projects/a.jsonl'), rows)
+        event = self.event('s', -1)
+        event.update(ts=(boundary - datetime.timedelta(days=1)).isoformat().replace('+00:00', 'Z'), account='log.private@example.test')
+        self.log([event])
+        result = self.scan()
+        key = c._usage_account_key('claude', 'email', 'log.private@example.test')
+        self.assertEqual(result['accounts'], {boundary.strftime('%Y-%m-%dT%H'): {key: {'input': 7}}})
+        self.assertEqual(result['accounts_meta']['reconciled'], 0)
+        output = json.dumps(result)
+        for private in ('@', 'folder.private', 'log.private'):
+            self.assertNotIn(private, output)
+
+    def test_no_lock_interleaved_old_index_catches_up(self):
+        first = self.path('.claude/projects/a.jsonl')
+        self.write(first, [self.line('a', 's', -20, 10)])
+        self.log([self.event('s', -30, 'a'), self.event('t', -30, 'b')])
+        self.scan()
+        with first.open('a') as out:
+            out.write(json.dumps(self.line('b', 's', -10, 7)) + '\n')
+        second = self.home / '.claude/projects/b.jsonl'
+        write = c._usage_write
+        injected = []
+        def interleave(path, index):
+            if not injected:
+                injected.append(True)
+                self.write(second, [self.line('c', 't', -5, 11)])
+                self.scan()
+            return write(path, index)
+        with patch.object(c.fcntl, 'flock', side_effect=OSError(errno.ENOLCK, 'no locks')):
+            with patch.object(c, '_usage_write', side_effect=interleave):
+                self.scan()
+            result = self.scan()
+            self.assertEqual(result['reason'], 'lock unsupported')
+            self.cache = self.home / 'clean-cache'
+            clean = self.scan()
+        self.assertEqual(result['days'], clean['days'])
+        self.assertEqual(result['accounts'], clean['accounts'])
+        self.assertEqual([self.total(result, self.key(k)) for k in ('a', 'b')], [17, 11])
+        self.assertEqual(result['accounts_meta']['reconciled'], 0)
 
     def test_old_v9_segment_index_is_rebuilt(self):
         self.write(self.path('.claude/projects/a.jsonl'), [self.owner('a'), self.line('a', 's', -5)])
