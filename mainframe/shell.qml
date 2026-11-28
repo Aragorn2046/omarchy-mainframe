@@ -193,14 +193,7 @@ ShellRoot {
   Timer { interval: 60000; repeat: true; running: !shell.quitting; onTriggered: shell.fleetAccountClock = Date.now() }
   readonly property var fleetAccountActivity: {
     var dependency = fleetAccountClock
-    var entries = [{host:fleet && fleet.localName || "this machine", usage:localUsage, local:true}]
-    var all = fleet && fleet.hosts ? fleet.hosts : [], sessions = (fleet && fleet.sessions) || {}
-    for (var i = 0; i < all.length; i++) {
-      var session = sessions[all[i].ssh]
-      var offline = session && (session.phase === "unreachable" || session.phase === "error")
-      var report = remoteUsage[all[i].ssh]
-      entries.push({host:all[i].name, usage:report ? report.usage : null, status:offline ? "offline" : "", local:false})
-    }
+    var entries = AccountActivity.entriesFor(fleet && fleet.localName, localUsage, fleet && fleet.hosts, remoteUsage, fleet && fleet.sessions)
     return AccountActivity.build(entries, shell.agentRows, fleetAccountClock)
   }
   property var remoteBuckets: ({})

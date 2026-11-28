@@ -15,7 +15,7 @@ test('account activity refresh uses a minute clock and clears hidden status', ()
   assert.match(shell, /interval: 60000; repeat: true; running: !shell\.quitting; onTriggered: shell\.fleetAccountClock = Date\.now\(\)/);
   assert.match(shell, /onAgentsVisibleChanged: \{ if \(agentsVisible\) agentStatus = ""; else \{ agentStatus = ""/);
   assert.match(shell, /onExited: function\(code, status\) \{ if \(shell\.agentsVisible && !shell\.quitting\)/);
-  assert.match(block, /\(fleet && fleet\.sessions\) \|\| \{\}/);
+  assert.match(block, /AccountActivity\.entriesFor\(fleet && fleet\.localName, localUsage, fleet && fleet\.hosts, remoteUsage, fleet && fleet\.sessions\)/);
 });
 test('background refresh cannot consume a foreground force', () => {
   const source = readFileSync(new URL('../shell.qml', import.meta.url), 'utf8');
@@ -456,6 +456,7 @@ test('account keys are validated and local activity starts at first day', () => 
   const card = A.parse(JSON.stringify({accountKeys:[key, 'claude:unknown', 2, ...Array(10).fill(key)]}), 'x', now);
   assert.deepEqual(card.accountKeys, Array(8).fill(key));
   assert.deepEqual(A.activity([{date:'2026-10-30', messageCount:4}], now).map(x => x.count), [4, 0, 0]);
-  assert.equal(A.activity([{date:'2026-01-01', messageCount:1}], now).length, 14);
+  assert.deepEqual(A.activity([{date:'2026-01-01', messageCount:1}], now), []);
+  assert.deepEqual(A.activity([{date:'2026-01-01', messageCount:1}, {date:'2026-10-31', messageCount:3}], now).map(x => x.count), [3, 0]);
   assert.equal(A.sections([{name:'A',category:'llm',provider:'claude',summary:true},{name:'Z',category:'llm',provider:'claude'}])[0].cards[1].summary, true);
 });
