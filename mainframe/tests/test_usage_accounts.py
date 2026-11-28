@@ -1,4 +1,5 @@
 import datetime
+import errno
 import fcntl
 import importlib.util
 import json
@@ -22,6 +23,9 @@ class AccountScanTest(unittest.TestCase):
         self.now = datetime.datetime.now(datetime.timezone.utc).replace(minute=45, second=0, microsecond=0)
         self.env = patch.dict(os.environ, {'HOME': str(self.home)}, clear=True)
         self.env.start()
+        clock = patch.object(c.time, 'time', return_value=(self.now + datetime.timedelta(hours=2)).timestamp())
+        clock.start()
+        self.addCleanup(clock.stop)
         self.addCleanup(self.env.stop)
 
     def path(self, name):
@@ -384,16 +388,145 @@ class AccountScanTest(unittest.TestCase):
         self.write(path, [self.line('a', 's', 0)])
         self.assertEqual(self.total(self.scan(), self.key('a')), 10)
 
-    def test_enolck_scans_without_index_write(self):
-        import errno
-        self.write(self.path('.claude/projects/a.jsonl'), [self.line('a', 's', -5)])
-        with patch.object(c.fcntl, 'flock', side_effect=OSError(errno.ENOLCK, 'no locks')), \
-                patch.object(c, '_USAGE_CHECKPOINT_BYTES', 40):
-            result = self.scan()
-        self.assertTrue(result['partial'])
-        self.assertEqual(result['reason'], 'lock unavailable')
-        self.assertEqual(sum(v['claude/test']['input'] for v in result['days'].values()), 10)
-        self.assertFalse((self.cache / 'usage-index-v9.json').exists())
+    def test_enolck_saves_progress_across_scans(self):
+        path = self.path('.claude/projects/a.jsonl')
+        self.write(path, [])
+        for number in range(3):
+            with path.open('a') as out:
+                out.write(json.dumps(self.line(str(number), 's', -5, 10)) + '\n')
+            with patch.object(c.fcntl, 'flock', side_effect=OSError(errno.ENOLCK, 'no locks')):
+                result = self.scan()
+            self.assertFalse(result['partial'])
+            self.assertEqual(result['reason'], 'lock unsupported')
+            self.assertEqual(self.total(result, 'claude:unknown'), (number + 1) * 10)
+            self.assertTrue((self.cache / 'usage-index-v9.json').exists())
+
+    def test_snapshot_defers_new_log_and_usage_until_next_scan(self):
+        for provider in ('claude', 'codex'):
+            with self.subTest(provider=provider):
+                self.cache = self.home / ('cache-' + provider)
+                path = self.path(('.claude/projects/' if provider == 'claude' else '.codex/sessions/') + 'snapshot.jsonl')
+                if provider == 'claude':
+                    old, new = self.line('old', 's', -10), self.line('new', 's', -1)
+                else:
+                    old = {'type': 'event_msg', 'timestamp': self.stamp(-10), 'payload': {'type': 'token_count', 'info': {'total_token_usage': {'input_tokens': 10}}}}
+                    new = {'type': 'event_msg', 'timestamp': self.stamp(-1), 'payload': {'type': 'token_count', 'info': {'total_token_usage': {'input_tokens': 20}}}}
+                initial = [old] if provider == 'claude' else [{'type': 'session_meta', 'payload': {'id': 's'}}, old]
+                self.write(path, initial)
+                log = self.log([self.event('s', -20, 'a', provider)])
+                read_log = c._usage_account_log
+                def inject(home):
+                    result = read_log(home)
+                    with log.open('a') as out: out.write(json.dumps(self.event('s', -2, 'b', provider)) + '\n')
+                    with path.open('a') as out: out.write(json.dumps(new) + '\n')
+                    return result
+                with patch.object(c.time, 'time', return_value=(self.now - datetime.timedelta(minutes=3)).timestamp()), patch.object(c, '_usage_account_log', side_effect=inject):
+                    first = self.scan()
+                key = lambda account: c._usage_account_key(provider, 'id', account)
+                self.assertEqual(self.total(first, key('a')), 10)
+                self.assertEqual(self.total(first, key('b')), 0)
+                index = json.loads((self.cache / 'usage-index-v9.json').read_text())
+                self.assertEqual(index['files'][str(path)]['offset'], len(''.join(json.dumps(row) + '\n' for row in initial).encode()))
+                with patch.object(c.time, 'time', return_value=self.now.timestamp()):
+                    second = self.scan()
+                self.assertEqual(self.total(second, key('a')), 10)
+                self.assertEqual(self.total(second, key('b')), 10)
+                for result, expected in ((first, 10), (second, 20)):
+                    self.assertEqual(sum(counts.get('input', 0) for accounts in result['accounts'].values() for name, counts in accounts.items() if name.startswith(provider + ':')), expected)
+                    self.assertEqual(sum(counts.get('input', 0) for models in result['days'].values() for name, counts in models.items() if name.startswith(provider + '/')), expected)
+                path.unlink()
+
+    def test_latest_log_survives_rotation(self):
+        path = self.path('.claude/projects/a.jsonl')
+        self.write(path, [self.line('a', 's', -20)])
+        log = self.log([self.event('s', -30, 'a'), self.event('s', -15, 'b')])
+        self.scan()
+        log.unlink()
+        with path.open('a') as out: out.write(json.dumps(self.line('b', 's', -5)) + '\n')
+        result = self.scan()
+        self.assertEqual(self.total(result, self.key('a')), 10)
+        self.assertEqual(self.total(result, self.key('b')), 10)
+        self.assertIsNone(result['accounts_meta']['log_since'])
+
+    def test_folder_check_ignores_unrelated_home_entries(self):
+        self.identity('.claude', 'a')
+        path = self.path('.claude/projects/a.jsonl')
+        self.write(path, [])
+        for n in range(2001): (self.home / ('unrelated%d' % n)).touch()
+        self.assertEqual(self.scan()['accounts_meta']['folder_check'], 'complete')
+        self.now += datetime.timedelta(minutes=1)
+        self.write(path, [self.line('a', 's', 0)])
+        self.assertEqual(self.total(self.scan(), self.key('a')), 10)
+
+    def test_folder_check_unreadable_directory(self):
+        self.identity('.claude', 'a')
+        path = self.path('.claude/projects/a.jsonl')
+        self.write(path, [self.line('a', 's', -5)])
+        self.path('.config/unused').mkdir()
+        original = c.os.scandir
+        def denied(directory):
+            if str(directory) == str(self.home / '.config'): raise PermissionError('denied')
+            return original(directory)
+        with patch.object(c.os, 'scandir', side_effect=denied): result = self.scan()
+        self.assertEqual(result['accounts_meta']['folder_check'], 'incomplete')
+        self.assertEqual(result['accounts_meta']['folder_skipped'], 1)
+        self.assertEqual(self.total(result, 'claude:unknown'), 10)
+
+    def test_log_metadata_and_eviction_caps(self):
+        self.log([self.event('s', -20, 'a'), self.event('t', -10, 'b')])
+        with patch.object(c, '_USAGE_LOG_LAST_LIMIT', 1): result = self.scan()
+        self.assertTrue(result['accounts_meta']['truncated'])
+        self.assertEqual(result['accounts_meta']['log_since'], (self.now - datetime.timedelta(minutes=20)).isoformat())
+        index = json.loads((self.cache / 'usage-index-v9.json').read_text())
+        self.assertEqual(list(index['log_last']), ['claude|t'])
+
+    def test_log_event_and_tail_caps_report_truncation(self):
+        events = [self.event('s', -30, 'a'), self.event('s', -20, 'b'), self.event('s', -10, 'c')]
+        self.log(events)
+        with patch.object(c, '_USAGE_LOG_EVENT_LIMIT', 2): result = self.scan()
+        self.assertTrue(result['accounts_meta']['truncated'])
+        self.assertEqual(result['accounts_meta']['log_events'], 2)
+        self.assertEqual(result['accounts_meta']['log_since'], (self.now - datetime.timedelta(minutes=30)).isoformat())
+        with patch.object(c, '_USAGE_LOG_TAIL_LIMIT', len(json.dumps(events[-1])) + 2): result = self.scan()
+        self.assertTrue(result['accounts_meta']['truncated'])
+        self.assertEqual(result['accounts_meta']['log_events'], 1)
+
+    def test_log_last_keeps_active_session_and_prunes_inactive(self):
+        path = self.path('.claude/projects/a.jsonl')
+        self.write(path, [self.line('a', 's', -5)])
+        log = self.log([self.event('s', -10, 'a'), self.event('inactive', -10, 'b')])
+        self.scan()
+        log.unlink()
+        self.now += datetime.timedelta(days=15)
+        with path.open('a') as out: out.write(json.dumps(self.line('b', 's', -5)) + '\n')
+        with patch.object(c.time, 'time', return_value=self.now.timestamp()): self.scan()
+        self.now += datetime.timedelta(days=2)
+        with path.open('a') as out: out.write(json.dumps(self.line('c', 's', -5)) + '\n')
+        with patch.object(c.time, 'time', return_value=self.now.timestamp()): result = self.scan()
+        self.assertEqual(self.total(result, self.key('a')), 20)
+        index = json.loads((self.cache / 'usage-index-v9.json').read_text())
+        self.assertIn('claude|s', index['log_last'])
+        self.assertNotIn('claude|inactive', index['log_last'])
+
+    def test_folder_candidate_cap_disables_attribution(self):
+        self.identity('.claude', 'a')
+        path = self.path('.claude/projects/a.jsonl')
+        self.write(path, [self.line('a', 's', -5)])
+        self.path('other/projects').mkdir()
+        with patch.object(c, '_USAGE_FOLDER_LIMIT', 2): result = self.scan()
+        self.assertEqual(result['accounts_meta']['folder_check'], 'incomplete')
+        self.assertEqual(self.total(result, 'claude:unknown'), 10)
+
+    def test_owner_map_bounded_and_truncated(self):
+        path = self.path('.claude/projects/a.jsonl')
+        self.write(path, [self.owner('a', 's%d' % n) for n in range(65)])
+        result = self.scan()
+        self.assertTrue(result['accounts_meta']['truncated'])
+        index = json.loads((self.cache / 'usage-index-v9.json').read_text())
+        owners = index['files'][str(path)]['owners']
+        self.assertEqual(len(owners), 64)
+        self.assertNotIn('s0', owners)
+        self.assertIn('s64', owners)
 
     def test_fractional_timestamp_helpers_and_attribution(self):
         for fraction in ('12', '12345'):
