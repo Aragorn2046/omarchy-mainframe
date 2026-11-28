@@ -59,7 +59,7 @@ function activity(days, now) {
   var map = {}, out = [], i; if (!Array.isArray(days)) days = [];
   for (i = 0; i < days.length; i++) if (days[i] && typeof days[i].date === 'string') map[days[i].date.slice(0,10)] = number(days[i].messageCount);
   var date = new Date(now); var start = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
-  for (i = 13; i >= 0; i--) { var key = new Date(start - i * 86400000).toISOString().slice(0,10); out.push({date:key, count:map[key] || 0}); }
+  var found = false; for (i = 13; i >= 0; i--) { var key = new Date(start - i * 86400000).toISOString().slice(0,10); if (Object.prototype.hasOwnProperty.call(map, key)) found = true; if (found) out.push({date:key, count:map[key] || 0}); }
   return out;
 }
 function parse(text, filename, now) {
@@ -78,7 +78,7 @@ function parse(text, filename, now) {
   models.sort(function(a,b) { return a.name.localeCompare(b.name); });
   var unavailable = d.ready === false || /unavailable|sign[ -]?in|not configured/i.test(String(d.usageStatusText || '')) || (!(Array.isArray(d.limits) && d.limits.length) && !d.modelUsage && !d.todayTokensByModel && !d.todayTotalTokens && !d.todayPrompts && !d.todaySessions && !(Array.isArray(d.recentDays) && d.recentDays.length));
   var hasToday = number(d.todayPrompts) || number(d.todaySessions) || number(d.todayTotalTokens) || (Array.isArray(d.recentDays) && d.recentDays.some(function(day) { return day && number(day.messageCount); }));
-  return {category:category(d), showLocalStats:d.hasLocalStats !== false || !!hasToday, id:safeHelp(d.id), provider:safeHelp(d.provider), dir:safeHelp(d.dir), updatedAt:d.updatedAt || '', unavailable:unavailable, name:safeHelp(d.name) || safeHelp(d.id) || safeHelp(filename) || 'Agent', tier:safeHelp(d.tierLabel), broken:false, age:updated.text, stale:updated.stale, limits:limits, models:models, activity:activity(d.recentDays, now), prompts:number(d.todayPrompts), sessions:number(d.todaySessions), tokens:number(d.todayTotalTokens), status:safeHelp(d.usageStatusText), help:(d.usageStatusText || unavailable || !limits.length) ? safeHelp(d.authHelpText) : '', sharedStatsWith:safeHelp(d.sharedStatsWith), sharedProjectsFolder:d.sharedProjectsFolder === true};
+  return {accountKeys:Array.isArray(d.accountKeys) ? d.accountKeys.filter(function(key) { return typeof key === 'string' && /^(claude|codex):(id|email|dir):[0-9a-f]{16}$/.test(key); }).slice(0, 8) : [], accountKeysStatus:['ok', 'no-identity', 'identity-too-large', 'identity-unreadable'].indexOf(d.accountKeysStatus) >= 0 ? d.accountKeysStatus : '', category:category(d), showLocalStats:d.hasLocalStats !== false || !!hasToday, id:safeHelp(d.id), provider:safeHelp(d.provider), dir:safeHelp(d.dir), updatedAt:d.updatedAt || '', unavailable:unavailable, name:safeHelp(d.name) || safeHelp(d.id) || safeHelp(filename) || 'Agent', tier:safeHelp(d.tierLabel), broken:false, age:updated.text, stale:updated.stale, limits:limits, models:models, activity:activity(d.recentDays, now), prompts:number(d.todayPrompts), sessions:number(d.todaySessions), tokens:number(d.todayTotalTokens), status:safeHelp(d.usageStatusText), help:(d.usageStatusText || unavailable || !limits.length) ? safeHelp(d.authHelpText) : '', sharedStatsWith:safeHelp(d.sharedStatsWith), sharedProjectsFolder:d.sharedProjectsFolder === true};
 }
 function percent(n) { if (n == null || !isFinite(n)) return '—'; return (n > 0 && n < 1 ? Math.max(0.1, Math.round(n * 10) / 10).toFixed(1) : Math.round(n)) + '%'; }
 function visible(items, show) {
@@ -116,6 +116,7 @@ function sections(items) {
         var difference = rank(x) - rank(y) || x.localeCompare(y);
         if (difference) return difference;
       }
+      if (!!a.summary !== !!b.summary && provider(a) === provider(b)) return a.summary ? 1 : -1;
       return a.name.localeCompare(b.name, undefined, {sensitivity:'base'});
     });
     return {key:pair[0], heading:pair[1], cards:cards};

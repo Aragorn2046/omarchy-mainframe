@@ -286,7 +286,7 @@ runpy.run_path(sys.argv[1], run_name="__main__")
                 (cache / (record['id'] + '.json')).write_text(json.dumps(record))
             env = dict(os.environ, HOME=str(root), XDG_STATE_HOME=str(root / 'state'), XDG_CACHE_HOME=str(root / 'cache'))
             result = subprocess.run(['python3', str(SCRIPT)], env=env, capture_output=True, text=True, check=True)
-            self.assertEqual(sorted((json.loads(item['raw']) for item in json.loads(result.stdout)), key=lambda d: d['id']), expected)
+            self.assertEqual(sorted((json.loads(item['raw']) for item in json.loads(result.stdout)), key=lambda d: d['id']), [dict(record, accountKeysStatus='no-identity') for record in expected])
 
     def test_shared_projects_are_marked_only_for_matching_realpaths(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -449,6 +449,90 @@ class SharedHistoryTest(unittest.TestCase):
             result = subprocess.run(['python3', str(SCRIPT)], env=env, capture_output=True, text=True, check=True)
             data = [json.loads(item['raw']) for item in json.loads(result.stdout)]
             self.assertNotIn('sharedStatsWith', data[1])
+
+class AccountKeysTest(unittest.TestCase):
+    def test_codex_home_equal_to_home_matches_collector_formula(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / 'cache/mainframe/agents'
+            cache.mkdir(parents=True)
+            (cache / 'home.json').write_text(json.dumps({'id':'home','name':'Home','provider':'codex','dir':str(root)}))
+            env = dict(os.environ, HOME=str(root), XDG_STATE_HOME=str(root / 'state'), XDG_CACHE_HOME=str(root / 'cache'))
+            result = subprocess.run(['python3', str(SCRIPT)], env=env, capture_output=True, text=True, check=True)
+            records = [json.loads(item['raw']) for item in json.loads(result.stdout)]
+            value = '~/' + os.path.relpath(root.resolve(), root.resolve())
+            self.assertEqual(value, '~/.')
+            digest = hashlib.sha256(('dir\0' + value.strip().lower()).encode('utf-8')).hexdigest()[:16]
+            self.assertEqual(records[0]['accountKeys'], ['codex:dir:' + digest])
+
+    def test_account_keys_file_boundaries_and_realpaths(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            root = Path(tmp); cache = root / 'cache/mainframe/agents'; cache.mkdir(parents=True)
+            default = root / '.claude'; default.mkdir()
+            (root / '.claude.json').write_text(json.dumps({'oauthAccount':{'accountUuid':'Fallback'}}))
+            slot = root / 'slot'; slot.mkdir()
+            (slot / '.claude.json').write_text(json.dumps({'oauthAccount':{'accountUuid':'Slot-ID','emailAddress':'Slot@Example.com'}}))
+            alias = root / 'alias'; alias.symlink_to(slot, target_is_directory=True)
+            default_alias = root / 'default-alias'; default_alias.symlink_to(default, target_is_directory=True)
+            fifo = root / 'fifo'; fifo.mkdir(); os.mkfifo(fifo / '.claude.json')
+            large = root / 'large'; large.mkdir(); (large / '.claude.json').write_bytes(b' ' * (8 * 1024 * 1024 + 1))
+            deep = root / 'deep'; deep.mkdir(); (deep / '.claude.json').write_text('[' * 1500 + '0' + ']' * 1500)
+            missing = root / 'missing'; missing.mkdir()
+            records = [('alias','claude',alias), ('default','claude',default_alias), ('fifo','claude',fifo),
+                       ('large','claude',large), ('deep','claude',deep), ('missing','claude',missing), ('external','codex',Path(outside) / 'codex')]
+            for name, provider, directory in records:
+                (cache / (name + '.json')).write_text(json.dumps({'id':name,'name':name,'provider':provider,'dir':str(directory)}))
+            env = dict(os.environ, HOME=str(root), XDG_STATE_HOME=str(root / 'state'), XDG_CACHE_HOME=str(root / 'cache'))
+            result = subprocess.run(['python3', str(SCRIPT)], env=env, capture_output=True, text=True, check=True, timeout=10)
+            output = {r['id']:r for r in (json.loads(item['raw']) for item in json.loads(result.stdout))}
+            def key(provider, kind, value): return provider + ':' + kind + ':' + hashlib.sha256((kind + '\0' + value.strip().lower()).encode()).hexdigest()[:16]
+            self.assertEqual(output['alias']['accountKeys'], [key('claude','id','Slot-ID'), key('claude','email','Slot@Example.com')])
+            self.assertEqual(output['default']['accountKeys'], [key('claude','id','Fallback')])
+            self.assertEqual(output['external']['accountKeys'], [key('codex','dir',str((Path(outside) / 'codex').resolve()))])
+            for name in ('fifo','large','deep','missing'): self.assertNotIn('accountKeys', output[name])
+            self.assertIn(output['deep']['accountKeysStatus'], ('no-identity', 'identity-unreadable'))
+            self.assertEqual({name: output[name]['accountKeysStatus'] for name in ('fifo','large','missing','alias','external')}, {'fifo':'identity-unreadable','large':'identity-too-large','missing':'no-identity','alias':'ok','external':'ok'})
+
+    def test_account_key_exception_preserves_all_limits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); cache = root / 'cache/mainframe/agents'; cache.mkdir(parents=True)
+            state = root / 'state'; state.mkdir(); (state / 'mainframe').write_text('disable history for this test')
+            limits = [{'label': 'Weekly', 'percent': 73, 'reset': 'tomorrow'}, {'label': 'Daily', 'percent': 12}]
+            for ident in ('a', 'b'):
+                (cache / (ident + '.json')).write_text(json.dumps({'id':ident, 'name':ident, 'provider':'codex', 'dir':str(root / ident), 'limits':limits}))
+            env = dict(os.environ, HOME=str(root), XDG_STATE_HOME=str(root / 'state'), XDG_CACHE_HOME=str(root / 'cache'))
+            output = io.StringIO()
+            with patch.dict(os.environ, env, clear=True), patch('hashlib.sha256', side_effect=RuntimeError('injected')), patch('sys.stdout', output):
+                runpy.run_path(str(SCRIPT), run_name='__main__')
+            records = [json.loads(item['raw']) for item in json.loads(output.getvalue())]
+            self.assertEqual(len(records), 2)
+            for record in records:
+                self.assertEqual(json.dumps(record['limits']).encode(), json.dumps(limits).encode())
+                self.assertNotIn('accountKeys', record)
+
+    def test_keys_are_emitted_without_modifying_records(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); cache = root / 'cache/mainframe/agents'; cache.mkdir(parents=True)
+            default = root / '.claude'; default.mkdir()
+            slot = root / 'slot'; slot.mkdir()
+            missing = root / 'missing'; missing.mkdir()
+            (root / '.claude.json').write_text(json.dumps({'oauthAccount':{'accountUuid':' ID ONE ', 'emailAddress':'One@Example.com'}}))
+            (slot / '.claude.json').write_text(json.dumps({'oauthAccount':{'emailAddress':'slot@example.com'}}))
+            records = [{'id':'a','name':'A','provider':'claude','dir':str(default)}, {'id':'b','name':'B','provider':'claude','dir':str(slot)}, {'id':'c','name':'C','provider':'claude','dir':str(missing)}, {'id':'d','name':'D','provider':'codex','dir':str(root / '.codex')}]
+            for record in records: (cache / (record['id'] + '.json')).write_text(json.dumps(record))
+            before = {p.name:p.read_bytes() for p in cache.iterdir()}
+            env = dict(os.environ, HOME=str(root), XDG_STATE_HOME=str(root / 'state'), XDG_CACHE_HOME=str(root / 'cache'))
+            result = subprocess.run(['python3', str(SCRIPT)], env=env, capture_output=True, text=True, check=True)
+            output = {r['id']:r for r in (json.loads(item['raw']) for item in json.loads(result.stdout))}
+            def key(provider, kind, value): return provider + ':' + kind + ':' + hashlib.sha256((kind + '\0' + value.strip().lower()).encode()).hexdigest()[:16]
+            self.assertEqual(output['a']['accountKeys'], [key('claude','id','ID ONE'),key('claude','email','One@Example.com')])
+            self.assertEqual(output['b']['accountKeys'], [key('claude','email','slot@example.com')])
+            self.assertNotIn('accountKeys', output['c'])
+            self.assertEqual(output['d']['accountKeys'], [key('codex','dir','~/.codex')])
+            self.assertEqual(before, {p.name:p.read_bytes() for p in cache.iterdir()})
 
 if __name__ == '__main__':
     unittest.main()
