@@ -3636,6 +3636,8 @@ _USAGE_FILE_LIMIT = 200000
 _USAGE_OWNER_SPAN_LIMIT = 200000
 _USAGE_LOG_LAST_LIMIT = 50000
 _USAGE_FOLDER_LIMIT = 2000
+_USAGE_ACCOUNT_KEYS_LIMIT = 2000
+_USAGE_LOCK_WAIT = 60
 _USAGE_LOG_EVENT_LIMIT = 500000
 _USAGE_LOG_TAIL_LIMIT = 16 * 1024 * 1024
 _USAGE_SESSION_RE = re.compile(r'^[A-Za-z0-9._-]{1,128}$')
@@ -3915,14 +3917,10 @@ def _usage_epoch(timestamp):
 
 def _usage_folder_keys(roots, home):
     groups, keys = {}, {}
-    for provider, root in roots:
-        if os.path.exists(root):
-            groups.setdefault((provider, os.path.realpath(root)), set()).add(os.path.abspath(os.path.dirname(root)))
-    discovered = {os.path.abspath(root) for provider, root in roots if provider == 'claude'}
     aliases, count, skipped, complete = set(), 0, 0, True
 
     def candidate(path):
-        nonlocal count, skipped, complete
+        nonlocal skipped, complete
         try:
             os.lstat(path)
         except (FileNotFoundError, NotADirectoryError):
@@ -3931,33 +3929,37 @@ def _usage_folder_keys(roots, home):
             skipped += 1
             complete = False
             return
-        count += 1
-        if count >= _USAGE_FOLDER_LIMIT:
-            complete = False
         if os.path.abspath(path) not in discovered:
             aliases.add(os.path.realpath(path))
 
     def children(directory):
-        nonlocal skipped, complete
+        nonlocal count, skipped, complete
         try:
             with os.scandir(directory) as entries:
-                return [entry.path for entry in entries]
+                for entry in entries:
+                    count += 1
+                    yield entry.path
+                    if count >= _USAGE_FOLDER_LIMIT:
+                        complete = False
+                        return
         except FileNotFoundError:
-            return []
+            return
         except OSError:
             skipped += 1
             complete = False
-            return []
 
-    for config in children(home):
-        candidate(os.path.join(config, 'projects'))
-        if not complete and count >= _USAGE_FOLDER_LIMIT: break
-    if count < _USAGE_FOLDER_LIMIT:
-        for parent in (os.path.join(home, '.claude-accounts'), os.path.join(home, '.config')):
-            for config in children(parent):
-                candidate(os.path.join(config, 'projects'))
-                if not complete and count >= _USAGE_FOLDER_LIMIT: break
-            if not complete and count >= _USAGE_FOLDER_LIMIT: break
+    # Discover account roots using the same bounded iterator as alias checks.
+    for config in children(os.path.join(home, '.claude-accounts')):
+        root = os.path.join(config, 'projects')
+        if os.path.exists(root): roots.append(('claude', root))
+    discovered = {os.path.abspath(root) for provider, root in roots if provider == 'claude'}
+    for provider, root in roots:
+        if os.path.exists(root):
+            groups.setdefault((provider, os.path.realpath(root)), set()).add(os.path.abspath(os.path.dirname(root)))
+    for parent in (home, os.path.join(home, '.config')):
+        if count >= _USAGE_FOLDER_LIMIT: break
+        for config in children(parent):
+            candidate(os.path.join(config, 'projects'))
     for (provider, root), configs in groups.items():
         if len(configs) != 1: continue
         config = next(iter(configs))
@@ -3999,7 +4001,7 @@ def _usage_folder_keys(roots, home):
 def _usage_account_valid(acct):
     if not isinstance(acct, dict): return False
     for hour, accounts in acct.items():
-        if not isinstance(hour, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}', hour) or not isinstance(accounts, dict): return False
+        if not isinstance(hour, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}', hour) or not isinstance(accounts, dict) or len(accounts) > _USAGE_ACCOUNT_KEYS_LIMIT: return False
         try: datetime.datetime.strptime(hour, '%Y-%m-%dT%H')
         except ValueError: return False
         for key, counts in accounts.items():
@@ -4078,7 +4080,7 @@ def usage_scan(home=None, cache=None, limit=_USAGE_LIMIT, now=None):
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     break
                 except BlockingIOError:
-                    if deadline is None: deadline = time.monotonic() + 60
+                    if deadline is None: deadline = time.monotonic() + _USAGE_LOCK_WAIT
                     if time.monotonic() >= deadline: return _usage_scan_locked(home, cache, limit, now, busy='index busy')
                     time.sleep(0.5)
                 except OSError as exc:
@@ -4228,7 +4230,6 @@ def _usage_scan_locked(home=None, cache=None, limit=_USAGE_LIMIT, now=None, busy
             dirty = True
     skipped = 0
     roots = [('claude', os.path.join(home, '.claude', 'projects'))]
-    roots += [('claude', p) for p in sorted(glob.glob(os.path.join(home, '.claude-accounts', '*', 'projects')))]
     if os.environ.get('CLAUDE_CONFIG_DIR'):
         roots.append(('claude', os.path.join(os.environ['CLAUDE_CONFIG_DIR'], 'projects')))
     roots.append(('claude', os.path.join(home, '.config', 'claude', 'projects')))
@@ -4558,7 +4559,7 @@ def _usage_scan_locked(home=None, cache=None, limit=_USAGE_LIMIT, now=None, busy
                                         payload = data.get('payload')
                                         usage_line = (provider == 'claude' and data.get('type') == 'assistant' and isinstance(message, dict) and isinstance(message.get('usage'), dict)) or (provider == 'codex' and data.get('type') == 'event_msg' and isinstance(payload, dict) and payload.get('type') == 'token_count')
                                         line_epoch = _usage_epoch(data.get('timestamp')) if usage_line else None
-                                        if line_epoch is not None and line_epoch > log_snapshot:
+                                        if line_epoch is not None and log_snapshot < line_epoch <= log_snapshot + 300:
                                             stream.seek(stream.tell() - len(pending))
                                             pending = b''
                                             break
