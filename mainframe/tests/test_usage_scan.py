@@ -768,7 +768,7 @@ c.usage_scan(sys.argv[2], sys.argv[3])
     def test_index_exceeding_limit_is_reset_for_rebuild(self):
         from unittest.mock import patch
         self.lines(self.file('.claude/projects/a.jsonl'), [self.claude('one')])
-        with patch.object(c, '_USAGE_INDEX_LIMIT', 200):
+        with patch.object(c, '_USAGE_INDEX_LIMIT', 300):
             result = self.scan()
         self.assertTrue(result['partial']); self.assertEqual(result['reason'], 'index too large')
         self.assertEqual(json.loads((self.cache / 'usage-index-v9.json').read_text())['files'], {})

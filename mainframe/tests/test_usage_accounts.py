@@ -82,7 +82,8 @@ class AccountScanTest(unittest.TestCase):
         self.write(self.path('.claude-accounts/b/projects/b.jsonl'), [self.line('c', 't', -5)])
         self.log([self.event('s', -10, 'c')])
         result = self.scan()
-        self.assertEqual([self.total(result, self.key(k)) for k in ('a', 'b', 'c')], [10, 10, 10])
+        self.assertEqual([self.total(result, self.key(k)) for k in ('a', 'b', 'c')], [0, 0, 10])
+        self.assertEqual(self.total(result, 'claude:unknown'), 20)
         self.assertEqual(result['accounts_meta']['log'], 'ok')
 
     def test_late_log_without_transcript_change(self):
@@ -175,9 +176,9 @@ class AccountScanTest(unittest.TestCase):
         result = self.scan()
         self.assertEqual(self.total(result, self.key('first')), 20)
         self.assertEqual(self.total(result, self.key('second')), 10)
-        self.assertEqual(result['accounts_meta']['sources']['owner'], 30)
+        self.assertEqual(result['accounts_meta']['sources_at_scan']['owner'], 30)
         self.assertEqual(result['accounts_meta']['disagreements'], 30)
-        self.assertEqual(self.scan()['accounts_meta']['sources']['owner'], 30)
+        self.assertEqual(self.scan()['accounts_meta']['sources_at_scan']['owner'], 30)
         index = json.loads((self.cache / 'usage-index-v9.json').read_text())
         self.assertEqual(index['files'][str(path)]['owner'], self.key('second'))
         self.assertEqual(len(index['owner_spans']['claude|s']), 2)
@@ -191,7 +192,7 @@ class AccountScanTest(unittest.TestCase):
         self.write(self.path('.claude/projects/p/s/subagents/agent-a.jsonl'), [self.line('sub', 's', -10)])
         result = self.scan()
         self.assertEqual(self.total(result, self.key('a')), 10)
-        self.assertEqual(result['accounts_meta']['sources']['span'], 10)
+        self.assertEqual(result['accounts_meta']['sources_at_scan']['span'], 10)
 
     def test_late_evidence_uses_token_bounds(self):
         path = self.path('.claude/projects/a.jsonl')
@@ -227,7 +228,7 @@ class AccountScanTest(unittest.TestCase):
         (self.home / '.claude-accounts/b').symlink_to(self.home / '.claude', target_is_directory=True)
         # Rebuild the index because existing segments preserve their original folder evidence.
         (self.cache / 'usage-index-v9.json').unlink()
-        self.assertEqual(self.total(self.scan(), self.key('a')), 10)
+        self.assertEqual(self.total(self.scan(), 'claude:unknown'), 10)
 
     def test_fractional_log_timestamps_and_separate_v8_index(self):
         path = self.path('.claude/projects/a.jsonl')
@@ -244,22 +245,37 @@ class AccountScanTest(unittest.TestCase):
         self.assertEqual(self.total(result, self.key('a')), 10)
         self.assertEqual(old.read_text(), '{"version":8,"sentinel":true}')
 
-    def test_lock_open_failures_fall_back_and_write_failure_is_partial(self):
-        self.write(self.path('.claude/projects/a.jsonl'), [self.line('a', 's', -5)])
-        self.cache.mkdir()
-        (self.cache / 'usage-index-v9.lock').symlink_to(self.home / 'elsewhere')
-        self.assertEqual(self.total(self.scan(), 'claude:unknown'), 10)
-        original_open = c.os.open
-        def denied(path, flags, *args, **kwargs):
-            if str(path).endswith('usage-index-v9.lock'): raise PermissionError('read only')
-            return original_open(path, flags, *args, **kwargs)
-        with patch.object(c.os, 'open', side_effect=denied), patch.object(c, '_usage_write', side_effect=PermissionError('read only')):
-            with self.path('.claude/projects/a.jsonl').open('a') as out:
-                out.write(json.dumps(self.line('b', 's', -4)) + '\n')
-            result = self.scan()
-        self.assertEqual(self.total(result, 'claude:unknown'), 20)
+    def test_lock_failures_are_read_only(self):
+        path = self.path('.claude/projects/a.jsonl')
+        self.write(path, [self.line('a', 's', -5)])
+        before = self.scan()
+        index = self.cache / 'usage-index-v9.json'
+        original = index.read_bytes()
+        with path.open('a') as out: out.write(json.dumps(self.line('b', 's', -4)) + '\n')
+        lock = self.cache / 'usage-index-v9.lock'
+        lock.unlink()
+        lock.symlink_to(self.home / 'elsewhere')
+        result = self.scan()
+        self.assertEqual(result['days'], before['days'])
         self.assertTrue(result['partial'])
-        self.assertEqual(result['reason'], 'index write failed')
+        self.assertEqual(result['reason'], 'lock unavailable')
+        self.assertEqual(index.read_bytes(), original)
+        lock.unlink()
+        lock.mkdir()
+        result = self.scan()
+        self.assertEqual(result['reason'], 'lock unavailable')
+        self.assertEqual(index.read_bytes(), original)
+        lock.rmdir()
+        for error in (OSError('failure'), RuntimeError('failure')):
+            with patch.object(c.fcntl, 'flock', side_effect=error):
+                result = self.scan()
+            self.assertEqual(result['reason'], 'lock unavailable')
+            self.assertEqual(result['days'], before['days'])
+            self.assertEqual(index.read_bytes(), original)
+        lock.unlink()
+        os.mkfifo(lock)
+        self.assertEqual(self.scan()['reason'], 'lock unavailable')
+        self.assertEqual(index.read_bytes(), original)
 
     def test_collapse_is_bounded_and_truncation_recovers(self):
         rows = [self.line(str(n), 's' + str(n), -5) for n in range(10)]
@@ -271,7 +287,101 @@ class AccountScanTest(unittest.TestCase):
             segments = next(iter(index['acct'].values()))
             self.assertLessEqual(len(segments), 3)
             self.assertEqual(self.total(result, 'claude:unknown'), 100)
-        self.assertFalse(self.scan()['accounts_meta']['truncated'])
+        self.assertTrue(self.scan()['accounts_meta']['truncated'])
+        later = self.now + datetime.timedelta(days=15)
+        self.assertFalse(c.usage_scan(self.home, str(self.cache), now=later)['accounts_meta']['truncated'])
+
+    def test_late_resolution_requires_one_span(self):
+        self.write(self.path('.claude/projects/a.jsonl'), [self.line('a', 's', -40), self.line('b', 's', -10)])
+        self.scan()
+        self.log([self.event('s', -44, 'a'), self.event('s', -30, 'b'), self.event('s', -20, 'a')])
+        self.assertEqual(self.total(self.scan(), 'claude:unknown'), 20)
+        index_path = self.cache / 'usage-index-v9.json'
+        index = json.loads(index_path.read_text())
+        index['owner_spans'] = {'claude|s': [[(self.now + datetime.timedelta(minutes=m)).timestamp(), self.key(k)] for m, k in [(-44, 'a'), (-30, 'b'), (-20, 'a')]]}
+        index_path.write_text(json.dumps(index))
+        self.log([])
+        self.assertEqual(self.total(self.scan(), 'claude:unknown'), 20)
+
+    def test_reconcile_missing_and_inflated_account_data(self):
+        self.write(self.path('.claude/projects/a.jsonl'), [self.owner('a'), self.line('a', 's', -5)])
+        self.scan()
+        path = self.cache / 'usage-index-v9.json'
+        original = json.loads(path.read_text())
+        missing = json.loads(json.dumps(original))
+        missing['acct'] = {}
+        path.write_text(json.dumps(missing))
+        result = self.scan()
+        self.assertEqual(self.total(result, 'claude:unknown'), 10)
+        self.assertEqual(result['accounts_meta']['reconciled'], 10)
+        inflated = json.loads(json.dumps(original))
+        next(iter(next(iter(inflated['acct'].values())).values()))['fields']['input'] = 100
+        path.write_text(json.dumps(inflated))
+        result = self.scan()
+        self.assertEqual(self.total(result, 'claude:unknown'), 10)
+        self.assertEqual(self.total(result, self.key('a')), 0)
+        self.assertGreater(result['accounts_meta']['reconciled'], 0)
+
+    def test_folder_identity_observation_and_reset(self):
+        self.identity('.claude-accounts/b', 'first')
+        path = self.path('.claude-accounts/b/projects/b.jsonl')
+        self.write(path, [self.line('history', 's', -5)])
+        first = self.scan()
+        self.assertEqual(self.total(first, 'claude:unknown'), 10)
+        index = json.loads((self.cache / 'usage-index-v9.json').read_text())
+        self.assertEqual(len(index['folder_seen']), 1)
+        self.assertNotIn(str(path.parent), json.dumps(index['folder_seen']))
+        with path.open('a') as out: out.write(json.dumps(self.line('new', 's', 1)) + '\n')
+        self.now += datetime.timedelta(minutes=2)
+        self.assertEqual(self.total(self.scan(), self.key('first')), 10)
+        self.identity('.claude-accounts/b', 'second')
+        with path.open('a') as out: out.write(json.dumps(self.line('before-reset', 's', -1)) + '\n')
+        changed = self.scan()
+        self.assertEqual(self.total(changed, self.key('second')), 0)
+        self.assertEqual(self.total(changed, 'claude:unknown'), 20)
+        with path.open('a') as out: out.write(json.dumps(self.line('after-reset', 's', 1)) + '\n')
+        self.now += datetime.timedelta(minutes=2)
+        self.assertEqual(self.total(self.scan(), self.key('second')), 10)
+
+    def test_legacy_v9_folder_evidence_is_not_backdated(self):
+        self.identity('.claude', 'a')
+        self.write(self.path('.claude/projects/a.jsonl'), [self.line('history', 's', -5)])
+        self.scan()
+        path = self.cache / 'usage-index-v9.json'
+        index = json.loads(path.read_text())
+        index.pop('folder_seen')
+        hour, segments = next(iter(index['acct'].items()))
+        segment, record = next(iter(segments.items()))
+        provider, session, _, key = segment.split('|')
+        index['acct'][hour] = {'|'.join((provider, session, self.key('a'), key)): record}
+        path.write_text(json.dumps(index))
+        result = self.scan()
+        self.assertEqual(self.total(result, 'claude:unknown'), 10)
+        self.assertEqual(self.total(result, self.key('a')), 0)
+
+    def test_positional_owner_requires_matching_session(self):
+        self.write(self.path('.claude/projects/a.jsonl'), [self.owner('a', 's'), self.line('other', 'other', -5)])
+        result = self.scan()
+        self.assertEqual(self.total(result, 'claude:unknown'), 10)
+        self.assertEqual(result['accounts_meta']['sources_at_scan']['owner'], 0)
+
+    def test_non_id_log_disagreement_not_counted(self):
+        self.write(self.path('.claude/projects/a.jsonl'), [self.owner('a'), self.line('a', 's', -5)])
+        event = self.event('s', -10)
+        event['account'] = 'some label'
+        self.log([event])
+        self.assertEqual(self.scan()['accounts_meta']['disagreements'], 0)
+
+    def test_invalid_truncation_and_folder_seen_discard_index(self):
+        self.write(self.path('.claude/projects/a.jsonl'), [self.line('a', 's', -5)])
+        self.scan()
+        path = self.cache / 'usage-index-v9.json'
+        for field, value in [('acct_truncated_hours', ['bad']), ('folder_seen', {'claude|bad': ['raw', 0]})]:
+            index = json.loads(path.read_text())
+            index[field] = value
+            path.write_text(json.dumps(index))
+            self.assertEqual(self.total(self.scan(), 'claude:unknown'), 10)
+            self.assertNotEqual(json.loads(path.read_text())[field], value)
 
     def test_max_segments_with_long_session_ids_fit_index(self):
         bucket = self.now.strftime('%Y-%m-%dT%H')
