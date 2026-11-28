@@ -66,7 +66,7 @@ class ScannerTest(unittest.TestCase):
         with patch.object(c.json, 'loads', side_effect=parse):
             result = self.scan()
         self.assertEqual(result['days'][self.day]['claude/model-a']['input'], 10)
-        self.assertEqual(json.loads((self.cache / 'usage-index.json').read_text())['version'], 8)
+        self.assertEqual(json.loads((self.cache / 'usage-index.json').read_text())['version'], 9)
 
     def test_unchanged_file_not_opened_but_mtime_change_is_fingerprinted(self):
         from unittest.mock import patch
@@ -373,7 +373,7 @@ class ScannerTest(unittest.TestCase):
             index = json.loads(index_path.read_text()); index['version'] = version
             index_path.write_text(json.dumps(index))
             self.assertEqual(self.scan()['days'][self.day]['codex/unknown']['input'], 200)
-            self.assertEqual(json.loads(index_path.read_text())['version'], 8)
+            self.assertEqual(json.loads(index_path.read_text())['version'], 9)
 
     def test_legacy_header_scan_is_removed(self):
         path = self.file('.codex/sessions/a.jsonl')

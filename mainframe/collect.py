@@ -20,6 +20,7 @@ the pure parser checks.
 
 import atexit
 import base64
+import bisect
 import datetime
 import tempfile
 import ctypes
@@ -41,6 +42,7 @@ import subprocess
 import sys
 import time
 import threading
+import unicodedata
 import xml.parsers.expat
 import shutil
 
@@ -3631,6 +3633,9 @@ _USAGE_CHECKPOINT_BYTES = 64 * 1024 * 1024
 _USAGE_SEEN_LIMIT = 200000
 _USAGE_INDEX_LIMIT = 64 * 1024 * 1024
 _USAGE_FILE_LIMIT = 200000
+_USAGE_ACCOUNT_LIMIT = 400000
+_USAGE_SESSION_RE = re.compile(r'^[A-Za-z0-9._-]{1,128}$')
+_USAGE_ACCOUNT_RE = re.compile(r'^(claude|codex):(unknown|(?:id|email|dir):[0-9a-f]{16})$')
 
 
 def _usage_json_depth_ok(text):
@@ -3673,7 +3678,7 @@ def _usage_number(value):
     return max(0, value) if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
-def _usage_record(state, provider, data, seen, sessions, hours, counted_day):
+def _usage_record(state, provider, data, seen, sessions, hours, counted_day, account_record=None):
     payload = data.get('payload') or {}
     if not isinstance(payload, dict):
         return
@@ -3739,13 +3744,17 @@ def _usage_record(state, provider, data, seen, sessions, hours, counted_day):
     hour = _usage_hour(data.get('timestamp'))
     if not hour or not any(tokens.values()):
         return
+    if account_record is not None:
+        session = data.get('sessionId') if provider == 'claude' else state.get('session', '')
+        session = session if isinstance(session, str) and _USAGE_SESSION_RE.fullmatch(session) else ''
+        account_record(hour, provider, session, data.get('timestamp'), tokens)
     target = hours.setdefault(hour, {}).setdefault(provider + '/' + str(model)[:64], {})
     for field, count in tokens.items():
         target[field] = target.get(field, 0) + count
 
 
 def _usage_empty():
-    return {'version': 8, 'files': {}, 'seen': {}, 'sessions': {}, 'hours': {}}
+    return {'version': 9, 'files': {}, 'seen': {}, 'sessions': {}, 'hours': {}, 'acct': {}, 'acct_truncated': False}
 
 
 def _usage_seen_day(value):
@@ -3800,7 +3809,183 @@ def _usage_valid_cursor(value):
             all(_usage_int(value.get(k, 0)) for k in ('input_tokens', 'output_tokens', 'cached_input_tokens')))
 
 
+def _usage_account_key(provider, kind, value):
+    digest = hashlib.sha256((kind + '\0' + value.strip().lower()).encode()).hexdigest()[:16]
+    return provider + ':' + kind + ':' + digest
+
+
+def _usage_account_log(home):
+    override = os.environ.get('MAINFRAME_ACCOUNT_LOG', '')
+    state_home = os.environ.get('XDG_STATE_HOME') or os.path.join(home, '.local', 'state')
+    path = override if os.path.isabs(override) else os.path.join(state_home, 'mainframe', 'account-log.jsonl')
+    events, statuses = [], []
+    for filename in (path + '.1', path):
+        try:
+            fd = os.open(filename, os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_NOFOLLOW', 0))
+            with os.fdopen(fd, 'rb') as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+                    statuses.append('unsafe')
+                    continue
+                statuses.append('ok')
+                offset = max(0, info.st_size - 16 * 1024 * 1024)
+                if offset:
+                    stream.seek(offset - 1)
+                    if stream.read(1) != b'\n':
+                        stream.readline(16 * 1024 * 1024)
+                raw = stream.read(max(0, min(info.st_size - stream.tell(), 16 * 1024 * 1024)))
+            for line in raw.splitlines(keepends=True):
+                if len(line) > 4096 or not line.endswith(b'\n'): continue
+                try:
+                    text = line.decode('utf-8')
+                    if not _usage_json_depth_ok(text): continue
+                    event = json.loads(text)
+                    if not isinstance(event, dict) or type(event.get('v')) is not int or event['v'] != 1: continue
+                    provider, session = event.get('provider'), event.get('session_id')
+                    if provider not in ('claude', 'codex') or not isinstance(session, str) or not _USAGE_SESSION_RE.fullmatch(session): continue
+                    name, stamp = event.get('event'), event.get('ts')
+                    if not isinstance(name, str) or not 1 <= len(name) <= 128 or any(ord(c) < 32 or ord(c) == 127 for c in name): continue
+                    if not isinstance(stamp, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z', stamp): continue
+                    epoch = datetime.datetime.fromisoformat(stamp[:-1] + '+00:00').timestamp()
+                    ident, account = event.get('account_id'), event.get('account')
+                    if ident is not None and (not isinstance(ident, str) or not re.fullmatch(r'[A-Za-z0-9._@:+-]{1,128}', ident)): continue
+                    if account is not None and (not isinstance(account, str) or not 1 <= len(account) <= 160 or not account.strip() or any(unicodedata.category(c) == 'Cc' for c in account)): continue
+                    if any(field in event and not isinstance(event[field], str) for field in ('host', 'harness', 'source')): continue
+                    key = _usage_account_key(provider, 'id', ident) if ident else _usage_account_key(provider, 'email', account) if account else None
+                    events.append((epoch, provider, session, key))
+                except (ValueError, TypeError, UnicodeError, OverflowError, RecursionError):
+                    continue
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            import errno
+            statuses.append('unsafe' if exc.errno == errno.ELOOP else 'error')
+    events.sort(key=lambda item: item[0])
+    events = events[-500000:]
+    spans = {}
+    for epoch, provider, session, key in events:
+        entries = spans.setdefault((provider, session), [])
+        if entries and entries[-1][0] == epoch:
+            if entries[-1][1] != key: entries[-1] = (epoch, None)
+        else:
+            entries.append((epoch, key))
+    spans = {key: ([item[0] for item in entries], [item[1] for item in entries]) for key, entries in spans.items()}
+    status = 'unsafe' if 'unsafe' in statuses else 'error' if 'error' in statuses else 'ok' if 'ok' in statuses else 'absent'
+    return spans, status, len(events)
+
+
+def _usage_span(spans, provider, session, epoch):
+    times, keys = spans.get((provider, session), ((), ()))
+    i = bisect.bisect_right(times, epoch) - 1
+    return (keys[i] or provider + ':unknown') if i >= 0 else None
+
+
+def _usage_epoch(timestamp):
+    try:
+        value = datetime.datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
+        if value.tzinfo is None: value = value.replace(tzinfo=datetime.timezone.utc)
+        return value.timestamp()
+    except (AttributeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def _usage_folder_keys(roots, home):
+    groups, keys = {}, {}
+    for provider, root in roots:
+        if not os.path.exists(root): continue
+        config = os.path.dirname(root)
+        real_root, real_config = os.path.realpath(root), os.path.realpath(config)
+        if provider == 'codex':
+            real_home = os.path.realpath(home)
+            try:
+                value = '~/' + os.path.relpath(real_config, real_home) if os.path.commonpath((real_home, real_config)) == real_home else real_config
+            except ValueError:
+                value = real_config
+            keys[(provider, real_root)] = _usage_account_key(provider, 'dir', value)
+        else:
+            groups.setdefault(real_root, {})[real_config] = config
+    for root, configs in groups.items():
+        identities = set()
+        for real_config, config in configs.items():
+            identity = os.path.join(config, '.claude.json')
+            if not os.path.exists(identity) and real_config == os.path.realpath(os.path.join(home, '.claude')):
+                identity = os.path.join(home, '.claude.json')
+            key = None
+            try:
+                fd = os.open(identity, os.O_RDONLY | os.O_NONBLOCK)
+                with os.fdopen(fd, 'rb') as stream:
+                    info = os.fstat(stream.fileno())
+                    if not stat.S_ISREG(info.st_mode) or info.st_size > 8 * 1024 * 1024: raise ValueError('identity size')
+                    raw = stream.read(8 * 1024 * 1024 + 1)
+                if len(raw) > 8 * 1024 * 1024: raise ValueError('identity size')
+                text = raw.decode('utf-8')
+                if not _usage_json_depth_ok(text): raise ValueError('identity depth')
+                obj = json.loads(text)
+                account = obj.get('oauthAccount', {}) if isinstance(obj, dict) else {}
+                if not isinstance(account, dict): account = {}
+                ident, email = account.get('accountUuid'), account.get('emailAddress')
+                if isinstance(ident, str) and ident.strip(): key = _usage_account_key('claude', 'id', ident)
+                elif isinstance(email, str) and email.strip(): key = _usage_account_key('claude', 'email', email)
+            except (OSError, ValueError, TypeError, UnicodeError, RecursionError):
+                pass
+            identities.add(key)
+        if len(identities) == 1 and None not in identities: keys[('claude', root)] = next(iter(identities))
+    return keys
+
+
+def _usage_account_valid(acct):
+    if not isinstance(acct, dict): return False
+    for bucket, segments in acct.items():
+        if not isinstance(bucket, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:(00|15|30|45)', bucket) or not isinstance(segments, dict): return False
+        for segment, counts in segments.items():
+            if not isinstance(segment, str): return False
+            parts = segment.split('|')
+            if len(parts) != 4 or parts[0] not in ('claude', 'codex'): return False
+            provider, session, folder, logkey = parts
+            if session and not _USAGE_SESSION_RE.fullmatch(session): return False
+            if any(key and (not _USAGE_ACCOUNT_RE.fullmatch(key) or not key.startswith(provider + ':')) for key in (folder, logkey)): return False
+            if not isinstance(counts, dict) or any(field not in _USAGE_FIELDS or not _usage_int(count) for field, count in counts.items()): return False
+    return True
+
+
+def _usage_accounts(index, spans, since):
+    result = {}
+    for bucket, segments in index['acct'].items():
+        if bucket[:10] < since: continue
+        try: end = datetime.datetime.fromisoformat(bucket).replace(tzinfo=datetime.timezone.utc).timestamp() + 900
+        except ValueError: continue
+        for segment, counts in segments.items():
+            provider, session, folder, logkey = segment.split('|')
+            key = logkey or (_usage_span(spans, provider, session, end) if session else None) or folder or provider + ':unknown'
+            target = result.setdefault(bucket[:13], {}).setdefault(key, {})
+            for field, count in counts.items():
+                if count: target[field] = target.get(field, 0) + count
+    return result
+
+
 def usage_scan(home=None, cache=None, limit=_USAGE_LIMIT, now=None):
+    home = os.path.expanduser('~') if home is None else str(home)
+    cache = cache or os.path.join(os.environ.get('XDG_CACHE_HOME') or os.path.join(home, '.cache'), 'mainframe')
+    os.makedirs(cache, mode=0o700, exist_ok=True)
+    fd = os.open(os.path.join(cache, 'usage-index.lock'), os.O_RDWR | os.O_CREAT | os.O_NONBLOCK | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode): raise ValueError('lock is not a regular file')
+        deadline = None
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if deadline is None: deadline = time.monotonic() + 240
+                if time.monotonic() >= deadline: return _usage_scan_locked(home, cache, limit, now, busy=True)
+                time.sleep(0.5)
+        try: return _usage_scan_locked(home, cache, limit, now)
+        finally: fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _usage_scan_locked(home=None, cache=None, limit=_USAGE_LIMIT, now=None, busy=False):
     """Incrementally scan recent transcripts and checkpoint consistent cursors."""
     home = os.path.expanduser('~') if home is None else str(home)
     cache = cache or os.path.join(os.environ.get('XDG_CACHE_HOME') or os.path.join(home, '.cache'), 'mainframe')
@@ -3826,9 +4011,10 @@ def usage_scan(home=None, cache=None, limit=_USAGE_LIMIT, now=None):
             if not _usage_json_depth_ok(text):
                 raise ValueError('index nesting too deep')
             loaded = json.loads(text)
-        if (not isinstance(loaded, dict) or loaded.get('version') != 8 or
+        if (not isinstance(loaded, dict) or loaded.get('version') != 9 or
                 any(not isinstance(loaded.get(k), dict) for k in ('files', 'seen', 'sessions', 'hours')) or
                 any(not _usage_valid_cursor(value) for value in loaded['sessions'].values()) or
+                not _usage_account_valid(loaded.get('acct')) or type(loaded.get('acct_truncated')) is not bool or
                 any(not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:(00|15|30|45)', k) or
                     not isinstance(models, dict) or any(not isinstance(counts, dict) or
                     any(type(value) is not int or value < 0 for value in counts.values()) for counts in models.values())
@@ -3841,6 +4027,22 @@ def usage_scan(home=None, cache=None, limit=_USAGE_LIMIT, now=None):
         if os.path.islink(path):
             raise ValueError('usage index is a symbolic link')
         dirty = True
+    spans, log_status, log_events = _usage_account_log(home)
+    account_since = (utc_now.date() - datetime.timedelta(days=14)).isoformat()
+    if busy:
+        skipped = sum(sum(v for k, v in state.get('skip_days', {}).items() if k >= skip_cutoff)
+                      for state in index['files'].values() if isinstance(state, dict)
+                      and isinstance(state.get('skip_days', {}), dict)
+                      and all(isinstance(k, str) and _usage_int(v) for k, v in state.get('skip_days', {}).items()))
+        result = _usage_result(index, utc_now, spans, account_since, log_status, log_events, True, skipped)
+        result['reason'] = 'index busy'
+        return result
+    account_cutoff = (utc_now.date() - datetime.timedelta(days=16)).isoformat()
+    acct = {k: v for k, v in index['acct'].items() if k[:10] >= account_cutoff}
+    if len(acct) != len(index['acct']):
+        index['acct'] = acct
+        dirty = True
+    segment_count = sum(len(segments) for segments in acct.values())
     hours = {k: v for k, v in index['hours'].items() if k[:10] >= cutoff}
     if len(hours) != len(index['hours']):
         index['hours'] = hours
@@ -3881,6 +4083,7 @@ def usage_scan(home=None, cache=None, limit=_USAGE_LIMIT, now=None):
     roots.append(('codex', os.path.join(home, '.codex', 'sessions')))
     if os.environ.get('CODEX_HOME'):
         roots.append(('codex', os.path.join(os.environ['CODEX_HOME'], 'sessions')))
+    folder_keys = _usage_folder_keys(roots, home)
     root_paths, candidates, present = set(), [], set()
     entry_count, too_many_files = 0, False
     for provider, root in roots:
@@ -3915,7 +4118,7 @@ def usage_scan(home=None, cache=None, limit=_USAGE_LIMIT, now=None):
                                 if not stat.S_ISREG(info.st_mode):
                                     present.discard(file)
                                 elif info.st_mtime >= now.timestamp() - 31 * 86400:
-                                    candidates.append((provider, file, info))
+                                    candidates.append((provider, file, info, folder_keys.get((provider, real_root), '')))
                                 else:
                                     present.discard(file)
                             except OSError:
@@ -3977,7 +4180,7 @@ def usage_scan(home=None, cache=None, limit=_USAGE_LIMIT, now=None):
                 valid = False
         return valid, pending, tail
 
-    for provider, file, info in candidates:
+    for provider, file, info, folderkey in candidates:
         previous = files.get(file, {})
         valid, _, _ = validate_previous(previous, provider, file, info)
         if (valid and previous['offset'] == info.st_size and previous['size'] == info.st_size and
@@ -4028,7 +4231,24 @@ def usage_scan(home=None, cache=None, limit=_USAGE_LIMIT, now=None):
                 state = copy.deepcopy(previous)
                 state['skip_days'] = {k: v for k, v in state.get('skip_days', {}).items() if k >= skip_cutoff}
                 stream.seek(state['offset'])
-                staged_seen, staged_hours = {}, {}
+                staged_seen, staged_hours, staged_acct = {}, {}, {}
+                staged_segment_count = 0
+                staged_truncated = False
+                def account_record(hour, provider, session, timestamp, tokens):
+                    nonlocal staged_segment_count, staged_truncated
+                    if hour[:10] < account_cutoff: return
+                    epoch = _usage_epoch(timestamp)
+                    logkey = _usage_span(spans, provider, session, epoch) if session and epoch is not None else None
+                    segment = '|'.join((provider, session, folderkey, logkey or ''))
+                    existing = index['acct'].get(hour, {})
+                    staged = staged_acct.setdefault(hour, {})
+                    if segment not in existing and segment not in staged:
+                        if segment_count + staged_segment_count >= _USAGE_ACCOUNT_LIMIT:
+                            segment = '|'.join((provider, '', folderkey, logkey or ''))
+                            staged_truncated = True
+                        if segment not in existing and segment not in staged: staged_segment_count += 1
+                    target = staged.setdefault(segment, {})
+                    for field, count in tokens.items(): target[field] = target.get(field, 0) + count
                 class Seen:
                     def __contains__(self, key): return key in index['seen'] or key in staged_seen
                     def __setitem__(self, key, value): staged_seen[key] = value
@@ -4039,13 +4259,13 @@ def usage_scan(home=None, cache=None, limit=_USAGE_LIMIT, now=None):
                         return self[key]
                 staged_sessions = Sessions()
                 def commit():
-                    nonlocal staged_seen, staged_sessions, staged_hours, dirty, dedupe_full, reset_cursor
+                    nonlocal staged_seen, staged_sessions, staged_hours, staged_acct, staged_segment_count, staged_truncated, segment_count, dirty, dedupe_full, reset_cursor
                     state['offset'] = stream.tell()
                     state['pending'] = base64.b64encode(pending).decode('ascii')
                     state['skip_tail'] = base64.b64encode(tail).decode('ascii')
                     state.update(size=info.st_size, mtime_ns=info.st_mtime_ns, ino=info.st_ino, dev=info.st_dev,
                                  head=head, head_len=head_len)
-                    if files.get(file) != state or staged_seen or staged_sessions or staged_hours:
+                    if files.get(file) != state or staged_seen or staged_sessions or staged_hours or staged_acct:
                         dirty = True
                     files[file] = copy.deepcopy(state)
                     index['seen'].update(staged_seen)
@@ -4063,7 +4283,14 @@ def usage_scan(home=None, cache=None, limit=_USAGE_LIMIT, now=None):
                         for model, counts in models.items():
                             target = index['hours'].setdefault(hour, {}).setdefault(model, {})
                             for field, count in counts.items(): target[field] = target.get(field, 0) + count
-                    staged_seen, staged_sessions, staged_hours = {}, Sessions(), {}
+                    for hour, segments in staged_acct.items():
+                        for segment, counts in segments.items():
+                            target = index['acct'].setdefault(hour, {}).setdefault(segment, {})
+                            for field, count in counts.items(): target[field] = target.get(field, 0) + count
+                    segment_count += staged_segment_count
+                    index['acct_truncated'] |= staged_truncated
+                    staged_seen, staged_sessions, staged_hours, staged_acct = {}, Sessions(), {}, {}
+                    staged_segment_count, staged_truncated = 0, False
                 while stream.tell() < info.st_size:
                     remaining = min(limit - read_bytes, _USAGE_CHECKPOINT_BYTES - checkpoint_bytes,
                                     info.st_size - stream.tell())
@@ -4109,7 +4336,7 @@ def usage_scan(home=None, cache=None, limit=_USAGE_LIMIT, now=None):
                                     if not _usage_json_depth_ok(text):
                                         raise ValueError('usage nesting too deep')
                                     data = json.loads(text)
-                                    if isinstance(data, dict): _usage_record(state, provider, data, Seen(), staged_sessions, staged_hours, utc_now.date().isoformat())
+                                    if isinstance(data, dict): _usage_record(state, provider, data, Seen(), staged_sessions, staged_hours, utc_now.date().isoformat(), account_record)
                                 except (ValueError, UnicodeError, TypeError, RecursionError):
                                     if b'"usage"' in pending or b'token_count' in pending:
                                         day = utc_now.date().isoformat()
@@ -4128,6 +4355,16 @@ def usage_scan(home=None, cache=None, limit=_USAGE_LIMIT, now=None):
             break
     skipped += sum(sum(v for k, v in state.get('skip_days', {}).items() if k >= skip_cutoff) for state in files.values() if isinstance(state, dict) and isinstance(state.get('skip_days', {}), dict) and all(isinstance(k, str) and _usage_int(v) for k, v in state.get('skip_days', {}).items()))
     write_checkpoint()
+    result = _usage_result(index, utc_now, spans, account_since, log_status, log_events,
+                           bool(skipped or limited or write_failed or reset_index or dedupe_full or too_many_files), skipped)
+    if too_many_files: result['reason'] = 'too many files'
+    elif dedupe_full: result['reason'] = 'dedupe window full'
+    elif write_failed: result['reason'] = 'index write failed'
+    elif reset_index: result['reason'] = 'index too large'
+    return result
+
+
+def _usage_result(index, utc_now, spans, since, log_status, log_events, partial, skipped):
     model_names, bounded_hours = set(), {}
     for hour, models in index['hours'].items():
         for key, counts in models.items():
@@ -4140,12 +4377,10 @@ def usage_scan(home=None, cache=None, limit=_USAGE_LIMIT, now=None):
             target = bounded_hours.setdefault(hour, {}).setdefault(provider + '/' + model, {})
             for field, count in counts.items():
                 target[field] = target.get(field, 0) + count
-    result = {'days': bounded_hours, 'partial': bool(skipped or limited or write_failed or reset_index or dedupe_full or too_many_files), 'skipped': skipped, 'scanned_at': utc_now.isoformat()}
-    if too_many_files: result['reason'] = 'too many files'
-    elif dedupe_full: result['reason'] = 'dedupe window full'
-    elif write_failed: result['reason'] = 'index write failed'
-    elif reset_index: result['reason'] = 'index too large'
-    return result
+    return {'days': bounded_hours, 'partial': partial, 'skipped': skipped, 'scanned_at': utc_now.isoformat(),
+            'accounts': _usage_accounts(index, spans, since),
+            'accounts_meta': {'v': 1, 'since': since, 'log': log_status, 'log_events': log_events,
+                              'truncated': index['acct_truncated']}}
 
 
 def usage_probe():
