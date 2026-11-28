@@ -254,7 +254,7 @@ Records refresh every ten minutes while Mainframe runs. On opening Agents, Omarc
 
 ### Per-account usage across machines
 
-Account bars show daily transcript tokens from every reporting machine. Claude counts input, output, cache read and cache write tokens. Codex counts input + output tokens (cached input is part of input). Days are UTC calendar days, and the label shows `(UTC)`, so every desktop shows the same numbers.
+Account bars show daily transcript tokens from every reporting machine. Claude counts input, output, cache read and cache write tokens. Codex counts input + output tokens (cached input is part of input). Days are UTC calendar days, and the label shows `TOKENS · N DAYS (UTC) · <scope>`, where N is the number of days from the first day with data, at most 14, so every desktop shows the same numbers.
 
 Mainframe decides the account in this order:
 
@@ -263,7 +263,7 @@ Mainframe decides the account in this order:
 3. A configuration folder whose `projects` folder belongs to exactly one configuration folder decides for tokens written after Mainframe first saw that folder's identity. Mainframe checks for other folders, including symlinks elsewhere in your home.
 4. Otherwise, **account unknown**.
 
-Install the reference hook on every machine where you switch accounts. Evidence must exist when Mainframe scans the tokens, so run the hook from the start. A log line added later does not change tokens already counted. Delete `usage-index-v9.json` to recount them. Codex is attributed per Codex home folder, `~/.codex` or `CODEX_HOME`. The same folder on several machines is treated as one Codex account.
+Evidence must exist when Mainframe scans the tokens, so run the hook from the start. A log line added later does not change tokens already counted. Delete `usage-index-v9.json` to recount them. Deleting it also resets when Mainframe first saw each config folder's identity, so folder-based attribution then applies only to tokens written after the next scan. History without log or session-owner evidence becomes **account unknown**. Codex is attributed per Codex home folder, `~/.codex` or `CODEX_HOME`. The same folder on several machines is treated as one Codex account.
 
 The account log uses one JSON object per line, format version 1:
 
@@ -297,7 +297,7 @@ One card owns each account. A second card for the same account shows `Same accou
 
 The summary card shows which machines reported and the equation `account cards + other + unknown = total`. The scope label can show `ALL MACHINES`, `N OF M MACHINES`, `THIS MACHINE ONLY`, or `NO ACCOUNT DATA`. It also names stale and missing machines. A machine that reports no account log shows “switches not tracked” on the summary card. Each chart starts at the first day with data in the last 14 UTC days; a later day without usage shows as a zero bar.
 
-The index is `$XDG_CACHE_HOME/mainframe/usage-index-v9.json`, defaulting to `~/.cache/mainframe/usage-index-v9.json`. The hook’s `account-log.state.json` is a small private cache. An older Mainframe keeps its own `usage-index.json`, so mixed versions do not reset each other. The first scan after updating reads recent transcripts again, up to 1 GB per pass, every ten minutes. Totals show **partial** until the scan catches up. When two Mainframes scan one machine, an index lock makes them take turns, with up to 60 seconds of waiting.
+The index is `$XDG_CACHE_HOME/mainframe/usage-index-v9.json`, defaulting to `~/.cache/mainframe/usage-index-v9.json`. The hook’s `account-log.state.json` is a small private cache of tab-separated text with hex-encoded values, not JSON. An older Mainframe keeps its own `usage-index.json`, so mixed versions do not reset each other. The first scan after updating reads recent transcripts again, up to 1 GB per pass, every ten minutes. Totals show **partial** until the scan catches up. When two Mainframes scan one machine, an index lock makes them take turns, with up to 60 seconds of waiting.
 
 ### What each number means and where it comes from
 
