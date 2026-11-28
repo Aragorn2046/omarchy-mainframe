@@ -53,3 +53,68 @@ test('UTC dates are invariant across time zones', () => {
   assert.match(source, /hour\.slice\(0, 10\)/);
   assert.equal(A.build([entry({'2026-11-28T01':{[c]:{input:1}}})],cards,now).dates[0], '2026-11-28');
 });
+test('distinct IDs sharing an email remain separate and email usage is ambiguous', () => {
+  const b='claude:id:1111111111111111';
+  const rows=[{name:'A',provider:'claude',accountKeys:[c,d]}, {name:'B',provider:'claude',accountKeys:[b,d]}];
+  const result=A.build([entry({'2026-11-28T12':{[c]:{input:10},[b]:{input:20},[d]:{input:7}}})],rows,now);
+  assert.equal(result.cards[0].total,10); assert.equal(result.cards[1].total,20);
+  assert.deepEqual(result.aliases,{}); assert.equal(result.other.claude[0].label,'Other account (ambiguous e-mail)');
+  assert.equal(result.other.claude[0].total,7); assert.equal(result.footer.claude.total,37);
+  const unique=A.build([entry({'2026-11-28T12':{[d]:{input:7}}})],[rows[0]],now);
+  assert.equal(unique.cards[0].total,7);
+  const transitive=[{name:'A',provider:'claude',accountKeys:[c,b,d]}, {name:'Alias',provider:'claude',accountKeys:[c]}];
+  const mixed=A.build([entry({'2026-11-28T12':{[d]:{input:9}}})],transitive,now);
+  assert.equal(mixed.other.claude[0].label,'Other account (ambiguous e-mail)'); assert.equal(mixed.other.claude[0].total,9);
+});
+test('valid hours outside the date axis do not mark data partial', () => {
+  const result=A.build([entry({'2026-11-14T12':{[c]:{input:1}},'2026-11-29T01':{[c]:{input:2}},'2026-11-28T12':{[c]:{input:3}}})],cards,now);
+  assert.equal(result.scope.ignored,0); assert.equal(result.scope.partial,false); assert.equal(result.footer.claude.total,3);
+});
+test('caps apply per provider only to keys without cards, after validation', () => {
+  const data={};
+  for (const provider of ['claude','codex']) for (let i=0;i<65;i++) data[provider+':id:'+i.toString(16).padStart(16,'0')]={input:1};
+  data[c]={input:10}; data[x]={input:20}; data['claude:unknown']={input:30}; data['codex:unknown']={input:40};
+  const result=A.build([entry({'2026-11-28T12':data})],cards,now);
+  assert.equal(result.scope.ignored,2); assert.equal(result.cards[1].total,10); assert.equal(result.cards[2].total,20);
+  assert.equal(result.unknown.claude.total,30); assert.equal(result.unknown.codex.total,40);
+  assert.equal(result.footer.claude.total,105); assert.equal(result.footer.codex.total,125);
+});
+test('entry helper excludes the local host case insensitively', () => {
+  const local={accounts:{'2026-11-28T12':{[c]:{input:4}}},scanned_at:new Date(now).toISOString()};
+  const hosts=[{name:'dEsKtOp',ssh:'self'},{name:'Dawn',ssh:'other'}], remote={self:{usage:local},other:{usage:local}};
+  const entries=A.entriesFor('Desktop',local,hosts,remote,{other:{phase:'error'}});
+  assert.deepEqual(entries.map(e=>e.host),['Desktop','Dawn']); assert.equal(entries[1].status,'offline');
+  assert.equal(A.build(entries,cards,now).footer.claude.total,8);
+  assert.equal(A.build([entries[0],entries[0]],cards,now).footer.claude.total,8);
+});
+test('collector fixture conserves every hourly field and matches from either desktop', () => {
+  const fixture=JSON.parse(readFileSync(new URL('./fixtures/usage-accounts-sample.json',import.meta.url),'utf8'));
+  const a='claude:id:aaaaaaaaaaaaaaaa', b='claude:id:bbbbbbbbbbbbbbbb', codex='codex:dir:cccccccccccccccc';
+  const rows=[{name:'A',provider:'claude',accountKeys:[a]}, {name:'B',provider:'claude',accountKeys:[b]}, {name:'Codex',provider:'codex',accountKeys:[codex]}];
+  const totals={claude:0,codex:0};
+  for (const usage of Object.values(fixture)) {
+    const hourly={};
+    for (const [quarter,models] of Object.entries(usage.days)) for (const [model,fields] of Object.entries(models)) {
+      const provider=model.split('/')[0], hour=quarter.slice(0,13), perHour=hourly[hour] ||= {};
+      for (const [field,value] of Object.entries(fields)) {
+        const k=provider+':'+field; perHour[k]=(perHour[k]||0)+value;
+        if (quarter.slice(0,10)>='2026-11-15' && quarter.slice(0,10)<='2026-11-28' && field!=='cached_input') totals[provider]+=value;
+      }
+    }
+    for (const [hour,keys] of Object.entries(usage.accounts)) {
+      const sums={}; for (const [key,fields] of Object.entries(keys)) for (const [field,value] of Object.entries(fields)) {
+        const k=key.split(':')[0]+':'+field; sums[k]=(sums[k]||0)+value;
+      }
+      assert.deepEqual(sums,hourly[hour]); delete hourly[hour];
+    }
+    assert.deepEqual(hourly,{});
+  }
+  assert.deepEqual(Object.keys(fixture.host1.accounts['2026-11-27T09']).sort(),[a,'claude:unknown'].sort());
+  assert.deepEqual(Object.keys(fixture.host1.accounts['2026-11-27T14']),[b]);
+  const left=A.build(A.entriesFor('Host1',fixture.host1,[{name:'Host2',ssh:'h2'}],{h2:{usage:fixture.host2}},{}),rows,now);
+  const right=A.build(A.entriesFor('Host2',fixture.host2,[{name:'Host1',ssh:'h1'}],{h1:{usage:fixture.host1}},{}),rows,now);
+  assert.deepEqual(left.cards,right.cards); assert.deepEqual(left.footer,right.footer);
+  for (const provider of ['claude','codex']) assert.equal(left.footer[provider].total,totals[provider]);
+  assert.equal(left.cards[1].total,401); assert.equal(left.cards[1].days.find(day=>day.date==='2026-11-27').tokens,401);
+  assert.equal(left.cards[0].total,284);
+});

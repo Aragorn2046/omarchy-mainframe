@@ -16,13 +16,15 @@ Item {
   readonly property var sectionData: {
     var cards = rows.slice()
     ;['claude', 'codex'].forEach(function(provider) {
-      if (root.accountActivity.footer && root.accountActivity.footer[provider] && root.accountActivity.footer[provider].total > 0)
+      if ((root.accountActivity.footer && root.accountActivity.footer[provider] && root.accountActivity.footer[provider].total > 0) || ((root.accountActivity.scope.reported || []).length + (root.accountActivity.scope.missing || []).length > 0 && cards.some(function(card) { return card.provider === provider && card.accountKeys && card.accountKeys.length > 0 })))
         cards.push({name:(provider === 'claude' ? 'Claude' : 'Codex') + ' · all accounts', provider:provider, category:'llm', summary:true, limits:[], activity:[], models:[]})
     })
     return Agents.sections(cards)
   }
   function fleetFooter(provider) {
-    var footer = accountActivity.footer[provider], parts = (footer.parts || []).map(function(part) { return part.name + ' ' + Agents.units(part.total) })
+    var footer = accountActivity.footer[provider]
+    if (!footer.total) return 'No tokens recorded in this window.'
+    var parts = (footer.parts || []).map(function(part) { return part.name + ' ' + Agents.units(part.total) })
     if (footer.unknown) parts.push('unknown ' + Agents.units(footer.unknown))
     if (footer.other) parts.push('other ' + Agents.units(footer.other))
     return parts.join(' + ') + ' = ' + Agents.units(footer.total) + ' tokens'
@@ -239,7 +241,7 @@ Item {
                         readonly property var stripData: isUnknown ? root.accountActivity.unknown[card.modelData.provider] : root.accountActivity.other[card.modelData.provider][index - 1]
                         visible: !!stripData && stripData.total > 0; Layout.fillWidth: true; spacing: 3
                         Text { objectName: 'agents-strip-label'; textFormat: Text.PlainText; text: isUnknown ? 'Account unknown' : (stripData ? stripData.label : ''); color: root.ink; font.family: 'monospace'; font.pixelSize: 11 }
-                        Text { textFormat: Text.PlainText; text: isUnknown ? 'No account record for these sessions.' : 'Accounts without a card here.'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; Layout.fillWidth: true; wrapMode: Text.Wrap }
+                        Text { textFormat: Text.PlainText; text: isUnknown ? 'No account record for these sessions.' : (stripData && stripData.label === 'Other account (ambiguous e-mail)' ? 'E-mail matches more than one account.' : 'Accounts without a card here.'); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; Layout.fillWidth: true; wrapMode: Text.Wrap }
                         Row {
                           Layout.fillWidth: true; Layout.preferredHeight: 25; spacing: 3
                           Repeater {

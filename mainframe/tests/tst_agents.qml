@@ -357,6 +357,18 @@ TestCase {
     compare(findChild(repeater.itemAt(0), 'agents-activity-label').text, 'MESSAGES · 1 DAYS · THIS MACHINE')
     verify(!findChild(repeater.itemAt(2), 'agents-activity-label').visible)
   }
+  function test_fleet_zero_summary_with_old_collector() {
+    var now = Date.parse('2026-11-28T12:00:00Z')
+    var rows = [{name:'A',category:'llm',provider:'claude',accountKeys:['claude:id:0123456789abcdef']}]
+    view.rows = rows
+    view.accountActivity = AccountActivity.build([{host:'Old host',local:true,usage:{days:{}}}], rows, now)
+    var repeater = findChild(view, 'agents-cards-repeater')
+    compare(repeater.count, 2)
+    var summary = repeater.itemAt(1)
+    compare(summary.objectName, 'agents-fleet-summary')
+    verify(findChild(summary, 'agents-fleet-scope').text.indexOf('missing Old host') >= 0)
+    compare(findChild(summary, 'agents-fleet-footer').text, 'No tokens recorded in this window.')
+  }
   function test_fleet_alias_and_other_strips() {
     var now = Date.parse('2026-11-28T12:00:00Z')
     var key = 'claude:id:0123456789abcdef'

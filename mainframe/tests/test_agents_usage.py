@@ -451,6 +451,21 @@ class SharedHistoryTest(unittest.TestCase):
             self.assertNotIn('sharedStatsWith', data[1])
 
 class AccountKeysTest(unittest.TestCase):
+    def test_codex_home_equal_to_home_matches_collector_formula(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / 'cache/mainframe/agents'
+            cache.mkdir(parents=True)
+            (cache / 'home.json').write_text(json.dumps({'id':'home','name':'Home','provider':'codex','dir':str(root)}))
+            env = dict(os.environ, HOME=str(root), XDG_STATE_HOME=str(root / 'state'), XDG_CACHE_HOME=str(root / 'cache'))
+            result = subprocess.run(['python3', str(SCRIPT)], env=env, capture_output=True, text=True, check=True)
+            records = [json.loads(item['raw']) for item in json.loads(result.stdout)]
+            value = '~/' + os.path.relpath(root.resolve(), root.resolve())
+            self.assertEqual(value, '~/.')
+            digest = hashlib.sha256(('dir\0' + value.strip().lower()).encode('utf-8')).hexdigest()[:16]
+            self.assertEqual(records[0]['accountKeys'], ['codex:dir:' + digest])
+
     def test_account_keys_file_boundaries_and_realpaths(self):
         import hashlib
         with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:

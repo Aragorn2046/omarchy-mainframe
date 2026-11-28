@@ -59,7 +59,7 @@ function activity(days, now) {
   var map = {}, out = [], i; if (!Array.isArray(days)) days = [];
   for (i = 0; i < days.length; i++) if (days[i] && typeof days[i].date === 'string') map[days[i].date.slice(0,10)] = number(days[i].messageCount);
   var date = new Date(now); var start = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
-  var earliest = Object.keys(map).sort()[0]; var found = !!earliest && earliest < new Date(start - 13 * 86400000).toISOString().slice(0,10); for (i = 13; i >= 0; i--) { var key = new Date(start - i * 86400000).toISOString().slice(0,10); if (Object.prototype.hasOwnProperty.call(map, key)) found = true; if (found) out.push({date:key, count:map[key] || 0}); }
+  var found = false; for (i = 13; i >= 0; i--) { var key = new Date(start - i * 86400000).toISOString().slice(0,10); if (Object.prototype.hasOwnProperty.call(map, key)) found = true; if (found) out.push({date:key, count:map[key] || 0}); }
   return out;
 }
 function parse(text, filename, now) {

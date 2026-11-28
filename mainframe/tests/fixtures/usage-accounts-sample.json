@@ -1,0 +1,156 @@
+{
+  "host1": {
+    "days": {
+      "2026-11-14T08:00": {
+        "claude/opus": {
+          "input": 25,
+          "output": 5
+        }
+      },
+      "2026-11-27T09:00": {
+        "claude/opus": {
+          "input": 100,
+          "output": 20,
+          "cache_read": 50,
+          "cache_write_5m": 10
+        }
+      },
+      "2026-11-27T09:30": {
+        "claude/sonnet": {
+          "input": 10,
+          "output": 2
+        }
+      },
+      "2026-11-27T14:00": {
+        "claude/opus": {
+          "input": 200,
+          "output": 40,
+          "cache_read": 60,
+          "cache_write_1h": 5
+        }
+      },
+      "2026-11-27T14:15": {
+        "claude/opus": {
+          "input": 30,
+          "output": 6
+        }
+      },
+      "2026-11-28T08:45": {
+        "codex/gpt": {
+          "input": 150,
+          "output": 30,
+          "cached_input": 90
+        }
+      }
+    },
+    "accounts": {
+      "2026-11-14T08": {
+        "claude:id:aaaaaaaaaaaaaaaa": {
+          "input": 25,
+          "output": 5
+        }
+      },
+      "2026-11-27T09": {
+        "claude:id:aaaaaaaaaaaaaaaa": {
+          "input": 100,
+          "output": 20,
+          "cache_read": 50,
+          "cache_write_5m": 10
+        },
+        "claude:unknown": {
+          "input": 10,
+          "output": 2
+        }
+      },
+      "2026-11-27T14": {
+        "claude:id:bbbbbbbbbbbbbbbb": {
+          "input": 230,
+          "output": 46,
+          "cache_read": 60,
+          "cache_write_1h": 5
+        }
+      },
+      "2026-11-28T08": {
+        "codex:dir:cccccccccccccccc": {
+          "input": 150,
+          "output": 30,
+          "cached_input": 90
+        }
+      }
+    },
+    "accounts_meta": {
+      "v": 1,
+      "since": "2026-11-14",
+      "log": "ok",
+      "log_events": 4,
+      "truncated": false
+    },
+    "partial": false,
+    "scanned_at": "2026-11-28T12:00:00Z"
+  },
+  "host2": {
+    "days": {
+      "2026-11-26T11:15": {
+        "claude/opus": {
+          "input": 70,
+          "output": 14,
+          "cache_read": 20
+        }
+      },
+      "2026-11-27T15:30": {
+        "claude/sonnet": {
+          "input": 50,
+          "output": 10
+        }
+      },
+      "2026-11-28T09:00": {
+        "claude/sonnet": {
+          "input": 8,
+          "output": 2
+        }
+      },
+      "2026-11-28T09:15": {
+        "codex/gpt": {
+          "input": 40,
+          "output": 8,
+          "cached_input": 25
+        }
+      }
+    },
+    "accounts": {
+      "2026-11-26T11": {
+        "claude:id:aaaaaaaaaaaaaaaa": {
+          "input": 70,
+          "output": 14,
+          "cache_read": 20
+        }
+      },
+      "2026-11-27T15": {
+        "claude:id:bbbbbbbbbbbbbbbb": {
+          "input": 50,
+          "output": 10
+        }
+      },
+      "2026-11-28T09": {
+        "claude:unknown": {
+          "input": 8,
+          "output": 2
+        },
+        "codex:dir:cccccccccccccccc": {
+          "input": 40,
+          "output": 8,
+          "cached_input": 25
+        }
+      }
+    },
+    "accounts_meta": {
+      "v": 1,
+      "since": "2026-11-14",
+      "log": "ok",
+      "log_events": 4,
+      "truncated": false
+    },
+    "partial": false,
+    "scanned_at": "2026-11-28T12:00:00Z"
+  }
+}
