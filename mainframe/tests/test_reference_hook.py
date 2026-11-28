@@ -91,6 +91,38 @@ class ReferenceHookTests(unittest.TestCase):
         self.event('UserPromptSubmit')
         self.assertEqual((self.records()[-1]['account_id'], self.records()[-1]['account']), (None, None))
 
+    def test_invalid_identity_values(self):
+        for uuid, email, expected in (
+                ('bad id', 'valid@example.com', (None, 'valid@example.com')),
+                ('x' * 129, 'valid@example.com', (None, 'valid@example.com')),
+                ('valid', 'x' * 161, ('valid', None)),
+                ('valid', 'bad\naddress', ('valid', None))):
+            with self.subTest(uuid=uuid, email=email):
+                self.identity(uuid, email)
+                self.event()
+                self.assertEqual((self.records()[-1]['account_id'], self.records()[-1]['account']), expected)
+
+    def test_slow_identity_writes_unknown(self):
+        code = '''
+import importlib.util, os, signal, sys, time
+spec = importlib.util.spec_from_file_location('hook', sys.argv[1])
+hook = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hook)
+original = hook.read_regular
+def slow(path, *args, **kwargs):
+    if path.endswith('.claude.json'):
+        time.sleep(0.15)
+    return original(path, *args, **kwargs)
+hook.read_regular = slow
+signal.signal(signal.SIGALRM, lambda *_: os._exit(0))
+hook.run()
+'''
+        result = subprocess.run([sys.executable, '-c', code, str(HOOK)],
+                                input=json.dumps({'session_id': 'slow', 'hook_event_name': 'SessionStart'}),
+                                text=True, capture_output=True, env=self.env, timeout=5)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', ''))
+        self.assertEqual((self.records()[-1]['account_id'], self.records()[-1]['account']), (None, None))
+
     def test_config_dir_identity_and_xdg_default(self):
         config = self.home / '.claude-work'
         self.identity('work-id', 'work@example.com', config)

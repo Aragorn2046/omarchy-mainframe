@@ -17,6 +17,14 @@ SID_CHARS = frozenset(b'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123
 ID_CHARS = SID_CHARS | frozenset(b'@:+')
 
 
+class IdentityTimeout(BaseException):
+    pass
+
+
+def identity_timeout(_signum, _frame):
+    raise IdentityTimeout()
+
+
 def valid_sid(value):
     return isinstance(value, str) and 1 <= len(value) <= 128 and all(ord(c) in SID_CHARS for c in value)
 
@@ -101,7 +109,7 @@ def secure_directory(directory):
         default = os.path.join(os.environ.get('XDG_STATE_HOME') or os.path.expanduser('~/.local/state'), 'mainframe')
         override = os.environ.get('MAINFRAME_ACCOUNT_LOG', '')
         default_used = not (override and os.path.isabs(override))
-        if created or (default_used and os.path.abspath(directory) == os.path.abspath(default)):
+        if default_used and (created or os.path.abspath(directory) == os.path.abspath(default)):
             if stat.S_IMODE(st.st_mode) != 0o700:
                 try:
                     os.chmod(directory, 0o700, follow_symlinks=False)
@@ -264,7 +272,10 @@ def extract_identity(data, truncated):
                 if obj and depth == 0 and name in (b'"accountUuid"', b'"emailAddress"'):
                     if name in values:
                         raise ValueError('duplicate key')
-                    values[name] = field(data[start:index] + b',', name, True) if data[value_start:value_start + 1] == b'"' else None
+                    try:
+                        values[name] = field(data[start:index] + b',', name, True) if data[value_start:value_start + 1] == b'"' else None
+                    except ValueError:
+                        values[name] = None
                 index = whitespace(index)
                 if index < end and data[index] == closing:
                     return index + 1
@@ -438,11 +449,16 @@ def run():
     if not safe_paths(paths):
         return
     state = load_state(state_path)
-    signal.setitimer(signal.ITIMER_REAL, 0.06)
+    previous_handler = signal.signal(signal.SIGALRM, identity_timeout)
     try:
-        account, changed = identity(state)
+        signal.setitimer(signal.ITIMER_REAL, 0.06)
+        try:
+            account, changed = identity(state)
+        except IdentityTimeout:
+            account, changed = (None, None), False
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous_handler)
     if account is None:
         return
     uuid, email = account
