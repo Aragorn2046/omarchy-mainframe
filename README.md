@@ -223,8 +223,6 @@ Add Claude and Codex accounts in the settings overlay or `$XDG_CONFIG_HOME/mainf
 
 For a second Claude account, use a separate configuration folder. Start Claude with `CLAUDE_CONFIG_DIR=~/.claude-work claude` and sign in there. Use that folder in the account record. Claude and Codex use the Omarchy collectors with an isolated cache for each account. Mainframe does not store or send provider credentials.
 
-A usage JSON file can set `category` to `llm`, `video`, `image`, `voice` or `other`. This is case-insensitive; otherwise Mainframe infers the category.
-
 A command account runs a JSON argument list. The command prints one usage JSON record. For example, save this complete script as `/absolute/path/to/usage.py`. Replace the example URL and response field names with those of your provider. Set `PROVIDER_USAGE_TOKEN` in Mainframe's environment before starting it. Keep the token out of the script and account configuration.
 
 ```python
@@ -297,7 +295,7 @@ The hook logs every session start or resume and every prompt. This typically pro
 
 One card owns each account. A second card for the same account shows `Same account as …`. The `Other account 1`, `Other account 2`, and similar strips represent identified accounts without a card on this desktop. `Account unknown` means there is no account evidence for that usage.
 
-The summary card shows which machines reported and the equation `account cards + other + unknown = total`. The scope label can show `ALL MACHINES`, `N OF M MACHINES`, `THIS MACHINE ONLY`, or `NO ACCOUNT DATA`. It also names stale and missing machines. A machine that reports no account log shows “switches not tracked” on the summary card. The chart starts at the first day with data in its window and includes later days even when their usage is zero.
+The summary card shows which machines reported and the equation `account cards + other + unknown = total`. The scope label can show `ALL MACHINES`, `N OF M MACHINES`, `THIS MACHINE ONLY`, or `NO ACCOUNT DATA`. It also names stale and missing machines. A machine that reports no account log shows “switches not tracked” on the summary card. Each chart starts at the first day with data in the last 14 UTC days; a later day without usage shows as a zero bar.
 
 The index is `$XDG_CACHE_HOME/mainframe/usage-index-v9.json`, defaulting to `~/.cache/mainframe/usage-index-v9.json`. The hook’s `account-log.state.json` is a small private cache. An older Mainframe keeps its own `usage-index.json`, so mixed versions do not reset each other. The first scan after updating reads recent transcripts again, up to 1 GB per pass, every ten minutes. Totals show **partial** until the scan catches up. When two Mainframes scan one machine, an index lock makes them take turns, with up to 60 seconds of waiting.
 

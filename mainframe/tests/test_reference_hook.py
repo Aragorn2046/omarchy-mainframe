@@ -18,11 +18,9 @@ class ReferenceHookTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name)
         self.log = self.home / 'custom' / 'events.jsonl'
-        self.env = os.environ.copy()
-        for name in ('CLAUDE_CONFIG_DIR', 'MAINFRAME_ACCOUNT_LOG', 'XDG_STATE_HOME'):
-            self.env.pop(name, None)
-        self.env.update(HOME=str(self.home), MAINFRAME_ACCOUNT_LOG=str(self.log),
-                        XDG_STATE_HOME=str(self.home / 'state'))
+        self.env = {'HOME': str(self.home), 'PATH': os.defpath,
+                    'MAINFRAME_ACCOUNT_LOG': str(self.log),
+                    'XDG_STATE_HOME': str(self.home / 'state')}
         self.identity('first', 'work@example.com')
 
     def identity(self, account_id, email, config=None):
@@ -33,7 +31,7 @@ class ReferenceHookTests(unittest.TestCase):
 
     def invoke(self, payload, raw=False):
         data = payload if raw else json.dumps(payload).encode()
-        result = subprocess.run([sys.executable, str(HOOK)], input=data, env=self.env,
+        result = subprocess.run([sys.executable, '-I', '-S', str(HOOK)], input=data, env=self.env,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stdout, b'')
@@ -135,7 +133,7 @@ class ReferenceHookTests(unittest.TestCase):
         self.assertEqual(self.records()[0]['event'], 'start')
 
     def test_deadline_and_override_permissions(self):
-        proc = subprocess.Popen([sys.executable, str(HOOK)], stdin=subprocess.PIPE,
+        proc = subprocess.Popen([sys.executable, '-I', '-S', str(HOOK)], stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env)
         start = time.monotonic()
         proc.stdin.write(b'{"session_id":"s","hook_event_name":"SessionStart"}')

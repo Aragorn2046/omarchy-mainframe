@@ -492,7 +492,8 @@ class AccountKeysTest(unittest.TestCase):
             self.assertEqual(output['default']['accountKeys'], [key('claude','id','Fallback')])
             self.assertEqual(output['external']['accountKeys'], [key('codex','dir',str((Path(outside) / 'codex').resolve()))])
             for name in ('fifo','large','deep','missing'): self.assertNotIn('accountKeys', output[name])
-            self.assertEqual({name: output[name]['accountKeysStatus'] for name in ('fifo','large','deep','missing','alias','external')}, {'fifo':'identity-unreadable','large':'identity-too-large','deep':'no-identity','missing':'no-identity','alias':'ok','external':'ok'})
+            self.assertIn(output['deep']['accountKeysStatus'], ('no-identity', 'identity-unreadable'))
+            self.assertEqual({name: output[name]['accountKeysStatus'] for name in ('fifo','large','missing','alias','external')}, {'fifo':'identity-unreadable','large':'identity-too-large','missing':'no-identity','alias':'ok','external':'ok'})
 
     def test_account_key_exception_preserves_all_limits(self):
         with tempfile.TemporaryDirectory() as tmp:

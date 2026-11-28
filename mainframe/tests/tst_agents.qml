@@ -385,6 +385,27 @@ TestCase {
     verify(findChild(summary, 'agents-fleet-untracked').visible)
     verify(findChild(summary, 'agents-fleet-footer').text.endsWith(' (missing: Away)'))
   }
+  function test_provider_axes_and_log_notes() {
+    var now = Date.parse('2026-11-28T12:00:00Z')
+    var a = 'claude:id:0123456789abcdef', x = 'codex:dir:0123456789abcdef'
+    var rows = [{name:'A',category:'llm',provider:'claude',accountKeys:[a]}, {name:'C',category:'llm',provider:'codex',accountKeys:[x]}]
+    var early = {}; early[a] = {input:10}
+    var late = {}; late[x] = {input:3}
+    view.rows = rows
+    view.accountActivity = AccountActivity.build([
+      {host:'Here',local:true,usage:{accounts:{'2026-11-23T12':early,'2026-11-27T12':late},accounts_meta:{log:'ok',log_since:'2026-11-25T23:30:00-02:00'},scanned_at:new Date(now).toISOString()}},
+      {host:'Unsafe',usage:{accounts:{},accounts_meta:{log:'unsafe'}}},
+      {host:'Error',usage:{accounts:{},accounts_meta:{log:'error'}}}
+    ],rows,now)
+    var repeater = findChild(view, 'agents-cards-repeater')
+    compare(findChild(repeater.itemAt(0), 'agents-activity-label').text, 'TOKENS · 6 DAYS (UTC) · ALL MACHINES')
+    compare(findChild(repeater.itemAt(2), 'agents-activity-label').text, 'TOKENS · 2 DAYS (UTC) · ALL MACHINES')
+    compare(findChild(repeater.itemAt(0), 'agents-activity-repeater').count, 6)
+    compare(findChild(repeater.itemAt(2), 'agents-activity-repeater').count, 2)
+    var base = 'Account switches not tracked on: Unsafe (account log ignored: unsafe permissions), Error (account log unreadable).'
+    compare(findChild(repeater.itemAt(1), 'agents-fleet-untracked').text, base + ' Account switches not tracked before 2026-11-26 on: Here.')
+    compare(findChild(repeater.itemAt(3), 'agents-fleet-untracked').text, base)
+  }
   function test_fleet_alias_and_other_strips() {
     var now = Date.parse('2026-11-28T12:00:00Z')
     var key = 'claude:id:0123456789abcdef'
