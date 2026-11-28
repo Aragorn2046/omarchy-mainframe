@@ -3,6 +3,7 @@ import QtTest
 import ".."
 import "../lib/navigation.js" as Navigation
 import "../lib/agents.js" as Agents
+import "../lib/account_activity.js" as AccountActivity
 import "../lib/live_agents.js" as LiveAgents
 
 TestCase {
@@ -22,6 +23,7 @@ TestCase {
     view.cyberStyle = null
     view.expandedHosts = ({})
     view.rows = []
+    view.accountActivity = AccountActivity.build([], [], Date.now())
     view.valueData = valueData(0, [])
     testCase.width = 900
   }
@@ -29,6 +31,7 @@ TestCase {
     view.fleetLiveAgents = {total:0, reporting:0, hostsTotal:0, hosts:[], accounts:[]}
     testCase.width = 900
     view.rows = []
+    view.accountActivity = AccountActivity.build([], [], Date.now())
     view.valueData = valueData(0, [])
     view.cyberStyle = null
     view.flick.cancelFlick()
@@ -310,6 +313,26 @@ TestCase {
     view.valueData = valueData(2, [])
     compare(repeater.count, 2)
     verify(repeater.itemAt(0) !== null)
+  }
+  function test_fleet_bars_summary_and_fallback() {
+    var now = Date.parse('2026-11-28T12:00:00Z')
+    var a = 'claude:id:0123456789abcdef', b = 'claude:id:1111111111111111'
+    var rows = [{name:'A', category:'llm', provider:'claude', accountKeys:[a], sharedStatsWith:'B'}, {name:'B', category:'llm', provider:'claude', accountKeys:[b], showLocalStats:true, activity:[{date:'today',count:1}]}]
+    var buckets = {}; buckets['2026-11-27T12'] = {}; buckets['2026-11-27T12'][a] = {input:10}; buckets['2026-11-27T12'][b] = {input:20}; buckets['2026-11-27T12']['claude:unknown'] = {input:5}
+    view.rows = rows
+    view.accountActivity = AccountActivity.build([{host:'Day',local:true,usage:{accounts:buckets,scanned_at:new Date(now).toISOString()}}], rows, now)
+    var repeater = findChild(view, 'agents-cards-repeater')
+    compare(repeater.count, 3)
+    var small = repeater.itemAt(0), large = repeater.itemAt(1), summary = repeater.itemAt(2)
+    compare(findChild(small, 'agents-activity-label').text, 'TOKENS · 2 DAYS · THIS MACHINE ONLY')
+    var smallBars = findChild(small, 'agents-activity-repeater'), largeBars = findChild(large, 'agents-activity-repeater')
+    compare(smallBars.count, 2)
+    verify(findChild(smallBars.itemAt(0), 'agents-activity-bar').height < findChild(largeBars.itemAt(0), 'agents-activity-bar').height)
+    compare(summary.objectName, 'agents-fleet-summary')
+    verify(findChild(summary, 'agents-fleet-footer').text.indexOf('unknown 5 = 35 tokens') >= 0)
+    verify(findChild(summary, 'agents-unknown-bar') !== null)
+    view.accountActivity = AccountActivity.build([], [], now)
+    compare(findChild(repeater.itemAt(1), 'agents-activity-label').text, 'MESSAGES · 1 DAYS · THIS MACHINE')
   }
   function test_missing_arrays_and_removing_delegates() {
     var value = valueData(1, [])
