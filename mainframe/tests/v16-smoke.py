@@ -21,7 +21,14 @@ with tempfile.TemporaryDirectory(prefix='mf16-') as tmp:
     (base/'state/omarchy/agents/usage/a.json').write_text(json.dumps(record))
     for width in (1800,900):
         for page in ('systems','storage','agents','settings'):
-            env=dict(os.environ, HOME=str(base/'home'), XDG_CONFIG_HOME=str(base/'config'), XDG_STATE_HOME=str(base/'state'), XDG_CACHE_HOME=str(base/'cache'), XDG_RUNTIME_DIR=str(base/'runtime'), DBUS_SESSION_BUS_ADDRESS='unix:path='+str(base/'missing'), QT_QPA_PLATFORM='offscreen', QT_QPA_PLATFORMTHEME='', QSG_RENDER_LOOP='basic', MAINFRAME_SMOKE='1', MAINFRAME_SMOKE_FIXTURE_LOCAL='1', MAINFRAME_SMOKE_NO_REMOTE='1', MAINFRAME_SMOKE_PAGE=page, MAINFRAME_SMOKE_W=str(width), MAINFRAME_SMOKE_H='1125', MAINFRAME_SMOKE_MS='1800')
+            (base/'config/mainframe/settings.json').write_text(json.dumps(saved_settings))
+            run_cache = base / 'cache' / (str(width) + '-' + page)
+            run_cache.mkdir()
+            run_state = base / ('state-' + str(width) + '-' + page)
+            run_usage = run_state / 'omarchy/agents/usage'
+            run_usage.mkdir(parents=True)
+            (run_usage / 'a.json').write_text(json.dumps(record))
+            env=dict(os.environ, HOME=str(base/'home'), XDG_CONFIG_HOME=str(base/'config'), XDG_STATE_HOME=str(run_state), XDG_CACHE_HOME=str(run_cache), XDG_RUNTIME_DIR=str(base/'runtime'), DBUS_SESSION_BUS_ADDRESS='unix:path='+str(base/'missing'), QT_QPA_PLATFORM='offscreen', QT_QPA_PLATFORMTHEME='', QSG_RENDER_LOOP='basic', MAINFRAME_SMOKE='1', MAINFRAME_SMOKE_FIXTURE_LOCAL='1', MAINFRAME_SMOKE_NO_REMOTE='1', MAINFRAME_SMOKE_PAGE=page, MAINFRAME_SMOKE_W=str(width), MAINFRAME_SMOKE_H='1125', MAINFRAME_SMOKE_MS='1800')
             if page == 'settings': env['MAINFRAME_SMOKE_CONFIG_WRITE'] = '1'
             if page == 'storage':
                 (base/'config/mainframe/hosts.json').write_text(json.dumps({'hosts':[{'name':n,'ssh':n.lower().replace(' ', '-')} for n in ('Host A','Host B','Host C','Node4','Node5')]}))

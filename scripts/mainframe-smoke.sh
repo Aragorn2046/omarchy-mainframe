@@ -75,7 +75,7 @@ try:
         if shutil.which('ionice'):
             command = ['ionice', '-c', '3'] + command
         results = []
-        index_path = cache / 'mainframe' / 'usage-index.json'
+        index_path = cache / 'mainframe' / 'usage-index-v9.json'
         for run in range(2):
             before = resource.getrusage(resource.RUSAGE_CHILDREN)
             result = subprocess.run(command, env=env, capture_output=True, text=True, check=True, timeout=60)
