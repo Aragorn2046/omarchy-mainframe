@@ -58,7 +58,7 @@ class ScannerTest(unittest.TestCase):
     def test_index_memory_error_rebuilds(self):
         from unittest.mock import patch
         self.lines(self.file('.claude/projects/a.jsonl'), [self.claude('one')]); self.scan()
-        index_text = (self.cache / 'usage-index.json').read_text()
+        index_text = (self.cache / 'usage-index-v9.json').read_text()
         loads = json.loads
         def parse(text, *args, **kwargs):
             if text == index_text: raise MemoryError
@@ -66,7 +66,7 @@ class ScannerTest(unittest.TestCase):
         with patch.object(c.json, 'loads', side_effect=parse):
             result = self.scan()
         self.assertEqual(result['days'][self.day]['claude/model-a']['input'], 10)
-        self.assertEqual(json.loads((self.cache / 'usage-index.json').read_text())['version'], 8)
+        self.assertEqual(json.loads((self.cache / 'usage-index-v9.json').read_text())['version'], 9)
 
     def test_unchanged_file_not_opened_but_mtime_change_is_fingerprinted(self):
         from unittest.mock import patch
@@ -110,7 +110,7 @@ class ScannerTest(unittest.TestCase):
     def test_seen_trim_threshold(self):
         from unittest.mock import patch
         self.lines(self.file('.claude/projects/a.jsonl'), [self.claude('one')]); self.scan()
-        path = self.cache / 'usage-index.json'; index = json.loads(path.read_text())
+        path = self.cache / 'usage-index-v9.json'; index = json.loads(path.read_text())
         day = self.now.date().isoformat()
         index['seen'] = {str(i):day for i in range(11)}; path.write_text(json.dumps(index))
         with patch.object(c, '_USAGE_SEEN_LIMIT', 10):
@@ -181,7 +181,7 @@ class ScannerTest(unittest.TestCase):
 
         with patch.object(c.os, 'fdopen', side_effect=open_file):
             result = self.scan()
-        cursor = json.loads((self.cache / 'usage-index.json').read_text())['files'][str(path)]
+        cursor = json.loads((self.cache / 'usage-index-v9.json').read_text())['files'][str(path)]
         self.assertEqual(cursor['size'], snapshot_size)
         self.assertLessEqual(cursor['offset'], cursor['size'])
         self.assertEqual(cursor['offset'], snapshot_size)
@@ -202,7 +202,7 @@ class ScannerTest(unittest.TestCase):
         self.assertFalse(result['partial']); self.assertEqual(result['days'][self.day]['claude/model-a']['input'],10)
     def test_corrupt_and_symlink_index(self):
         p = self.file('.claude/projects/a.jsonl'); self.lines(p,[self.claude('one')]); self.cache.mkdir()
-        index = self.cache / 'usage-index.json'; index.write_text('{bad')
+        index = self.cache / 'usage-index-v9.json'; index.write_text('{bad')
         self.assertEqual(self.scan()['days'][self.day]['claude/model-a']['input'],10)
         index.unlink(); target = self.home / 'target'; target.write_text('keep'); index.symlink_to(target)
         with self.assertRaises(ValueError): self.scan()
@@ -217,7 +217,7 @@ class ScannerTest(unittest.TestCase):
 
     def test_structurally_corrupt_index_rebuilds(self):
         p = self.file('.claude/projects/a.jsonl'); self.lines(p,[self.claude('one')]); self.cache.mkdir()
-        (self.cache / 'usage-index.json').write_text('{"version":1,"files":{"bad":{"days":[]}}}')
+        (self.cache / 'usage-index-v9.json').write_text('{"version":1,"files":{"bad":{"days":[]}}}')
         self.assertEqual(self.scan()['days'][self.day]['claude/model-a']['input'],10)
 
     def test_claude_dedupe_across_files_and_request_ids(self):
@@ -264,7 +264,7 @@ class ScannerTest(unittest.TestCase):
         self.lines(path, [{'type':'session_meta', 'payload':{'id':'s', 'padding':'x' * 100}},
                           {'type':'event_msg', 'timestamp':self.stamp, 'payload':{'type':'token_count', 'info':{'total_token_usage':{'input_tokens':10}}}}])
         self.assertTrue(self.scan(limit=path.stat().st_size + 25)['partial'])
-        self.assertEqual(json.loads((self.cache / 'usage-index.json').read_text())['files'][str(path)]['offset'], 25)
+        self.assertEqual(json.loads((self.cache / 'usage-index-v9.json').read_text())['files'][str(path)]['offset'], 25)
         for _ in range(30):
             result = self.scan(limit=2 * path.stat().st_size + 25)
             if not result['partial']: break
@@ -326,7 +326,7 @@ class ScannerTest(unittest.TestCase):
         path = self.file('.codex/sessions/a.jsonl')
         self.lines(path, [{'type': 'session_meta', 'payload': {'id': 's' * 129, 'forked_from_id': 'p' * 129}}])
         self.scan()
-        index = (self.cache / 'usage-index.json').read_text()
+        index = (self.cache / 'usage-index-v9.json').read_text()
         self.assertNotIn('s' * 129, index)
         self.assertNotIn('p' * 129, index)
 
@@ -368,18 +368,18 @@ class ScannerTest(unittest.TestCase):
         def count(n): return {'type':'event_msg', 'timestamp':self.stamp, 'payload':{'type':'token_count', 'info':{'total_token_usage':{'input_tokens':n}}}}
         self.lines(path, [count(100), count(200)])
         self.assertEqual(self.scan()['days'][self.day]['codex/unknown']['input'], 200)
-        index_path = self.cache / 'usage-index.json'
+        index_path = self.cache / 'usage-index-v9.json'
         for version in (6, 7):
             index = json.loads(index_path.read_text()); index['version'] = version
             index_path.write_text(json.dumps(index))
             self.assertEqual(self.scan()['days'][self.day]['codex/unknown']['input'], 200)
-            self.assertEqual(json.loads(index_path.read_text())['version'], 8)
+            self.assertEqual(json.loads(index_path.read_text())['version'], 9)
 
     def test_legacy_header_scan_is_removed(self):
         path = self.file('.codex/sessions/a.jsonl')
         self.lines(path, [{'type':'session_meta', 'payload':{'id':'session'}}])
         self.scan()
-        index_path = self.cache / 'usage-index.json'
+        index_path = self.cache / 'usage-index-v9.json'
         index = json.loads(index_path.read_text()); index['files'][str(path)]['header_scan'] = {'root':'old'}
         index_path.write_text(json.dumps(index))
         self.assertFalse(self.scan()['partial'])
@@ -414,7 +414,7 @@ class ScannerTest(unittest.TestCase):
         def count(n): return {'type':'event_msg', 'timestamp':self.stamp, 'payload':{'type':'token_count', 'info':{'total_token_usage':{'input_tokens':n}}}}
         self.lines(path, [{'type':'session_meta', 'payload':{'id':'s'}}, count(100)])
         self.scan()
-        index_path = self.cache / 'usage-index.json'
+        index_path = self.cache / 'usage-index-v9.json'
         index = json.loads(index_path.read_text()); del index['sessions'][str(path)]
         index_path.write_text(json.dumps(index))
         self.lines(path, [count(120)], 'a')
@@ -425,7 +425,7 @@ class ScannerTest(unittest.TestCase):
         def count(n): return {'type':'event_msg', 'timestamp':self.stamp, 'payload':{'type':'token_count', 'info':{'total_token_usage':{'input_tokens':n}}}}
         self.lines(path, [{'type':'session_meta', 'payload':{'id':'s'}}, count(100)])
         self.scan()
-        index_path = self.cache / 'usage-index.json'
+        index_path = self.cache / 'usage-index-v9.json'
         index = json.loads(index_path.read_text()); del index['files'][str(path)]['session']
         index_path.write_text(json.dumps(index))
         self.lines(path, [count(120)], 'a')
@@ -435,7 +435,7 @@ class ScannerTest(unittest.TestCase):
         path = self.file('.codex/sessions/a.jsonl')
         self.lines(path, [{'type':'session_meta', 'payload':{'id':'s'}}, {'type':'event_msg', 'timestamp':self.stamp, 'payload':{'type':'token_count', 'info':{'total_token_usage':{'input_tokens':100}}}}])
         self.assertTrue(self.scan(limit=path.stat().st_size + 25)['partial'])
-        self.assertEqual(json.loads((self.cache / 'usage-index.json').read_text())['files'][str(path)]['offset'], 25)
+        self.assertEqual(json.loads((self.cache / 'usage-index-v9.json').read_text())['files'][str(path)]['offset'], 25)
         for _ in range(30):
             result = self.scan(limit=2 * path.stat().st_size + 25)
             if not result['partial']: break
@@ -453,11 +453,11 @@ class ScannerTest(unittest.TestCase):
     def test_fifo_index_does_not_block(self):
         import subprocess, sys
         self.cache.mkdir()
-        os.mkfifo(self.cache / 'usage-index.json')
+        os.mkfifo(self.cache / 'usage-index-v9.json')
         self.lines(self.file('.claude/projects/a.jsonl'), [self.claude('one')])
         code = "import importlib.util,sys; s=importlib.util.spec_from_file_location('c',sys.argv[1]); c=importlib.util.module_from_spec(s); s.loader.exec_module(c); c.usage_scan(sys.argv[2],sys.argv[3])"
         subprocess.run([sys.executable, '-c', code, str(Path(c.__file__)), str(self.home), str(self.cache)], check=True, timeout=5)
-        self.assertEqual(json.loads((self.cache / 'usage-index.json').read_text())['hours'][self.day]['claude/model-a']['input'], 10)
+        self.assertEqual(json.loads((self.cache / 'usage-index-v9.json').read_text())['hours'][self.day]['claude/model-a']['input'], 10)
 
     def test_entry_cap_counts_directories_and_non_jsonl_files(self):
         from unittest.mock import patch
@@ -475,7 +475,7 @@ class ScannerTest(unittest.TestCase):
         with patch.object(c, '_USAGE_FILE_LIMIT', 2):
             result = self.scan()
         self.assertTrue(result['partial']); self.assertEqual(result['reason'], 'too many files')
-        self.assertEqual(len(json.loads((self.cache / 'usage-index.json').read_text())['files']), 3)
+        self.assertEqual(len(json.loads((self.cache / 'usage-index-v9.json').read_text())['files']), 3)
 
     def test_discovery_does_not_follow_nested_directory_symlinks(self):
         outside = self.file('outside/a.jsonl'); self.lines(outside, [self.claude('outside')])
@@ -485,7 +485,7 @@ class ScannerTest(unittest.TestCase):
 
     def test_invalid_hour_values_rebuild_index(self):
         self.lines(self.file('.claude/projects/a.jsonl'), [self.claude('one')]); self.scan()
-        path = self.cache / 'usage-index.json'
+        path = self.cache / 'usage-index-v9.json'
         baseline = json.loads(path.read_text())
         for value in (None, {'model': None}, {'model': {'input': -1}}, {'model': {'input': True}}):
             index = json.loads(json.dumps(baseline)); index['hours'][self.day] = value
@@ -513,7 +513,7 @@ class ScannerTest(unittest.TestCase):
         self.lines(self.file('.claude/projects/a.jsonl'), [self.claude('valid')])
         self.cache.mkdir()
         deep = '[' * 129 + '0' + ']' * 129
-        (self.cache / 'usage-index.json').write_text(deep)
+        (self.cache / 'usage-index-v9.json').write_text(deep)
         depth_ok = c._usage_json_depth_ok
         loads = json.loads
         checked = []
@@ -575,7 +575,7 @@ c.usage_scan(sys.argv[2], sys.argv[3])
 """
         run = subprocess.run([sys.executable, '-c', code, str(Path(c.__file__)), str(self.home), str(self.cache)], timeout=60)
         self.assertEqual(run.returncode, 17)
-        saved = json.loads((self.cache / 'usage-index.json').read_text())
+        saved = json.loads((self.cache / 'usage-index-v9.json').read_text())
         self.assertEqual(len(saved['files']), 1)
         self.assertEqual(self.scan()['days'][self.day]['claude/model-a']['input'], 20)
 
@@ -620,11 +620,11 @@ c.usage_scan(sys.argv[2], sys.argv[3])
         path = self.file('.claude/projects/a.jsonl')
         record = self.claude('one'); record['timestamp'] = self.now.replace(hour=0, minute=30, tzinfo=datetime.timezone(datetime.timedelta(hours=2))).isoformat()
         self.lines(path, [record]); self.cache.mkdir()
-        (self.cache / 'usage-index.json').write_text(json.dumps({'version':1, 'files':{}, 'days':{'2020-01-01':{}}}))
+        (self.cache / 'usage-index-v9.json').write_text(json.dumps({'version':1, 'files':{}, 'days':{'2020-01-01':{}}}))
         result = self.scan(); hour = c._usage_hour(record['timestamp'])
         self.assertIn(hour, result['days']); self.assertEqual(hour[11:], '22:30')
         path.unlink(); self.scan()
-        index = json.loads((self.cache / 'usage-index.json').read_text())
+        index = json.loads((self.cache / 'usage-index-v9.json').read_text())
         self.assertEqual(index['files'], {}); self.assertIn(hour, index['hours'])
 
     def test_walk_and_open_errors_are_partial(self):
@@ -706,7 +706,7 @@ c.usage_scan(sys.argv[2], sys.argv[3])
             raise SystemExit('kill after checkpoint')
         with patch.object(c, '_USAGE_CHECKPOINT_BYTES', 180), patch.object(c, '_usage_write', side_effect=stop):
             with self.assertRaises(SystemExit): self.scan()
-        saved = json.loads((self.cache / 'usage-index.json').read_text())
+        saved = json.loads((self.cache / 'usage-index-v9.json').read_text())
         self.assertGreater(saved['files'][str(path)]['offset'], 0)
         self.assertLess(saved['files'][str(path)]['offset'], path.stat().st_size)
         self.assertEqual(self.scan()['days'][self.day]['claude/model-a']['input'], 30)
@@ -716,19 +716,19 @@ c.usage_scan(sys.argv[2], sys.argv[3])
         self.scan()
         os.utime(path, (self.now.timestamp()-32*86400,)*2)
         self.scan()
-        self.assertEqual(json.loads((self.cache / 'usage-index.json').read_text())['files'], {})
+        self.assertEqual(json.loads((self.cache / 'usage-index-v9.json').read_text())['files'], {})
         os.utime(path, None)
-        with (self.cache / 'usage-index.json').open('wb') as stream:
+        with (self.cache / 'usage-index-v9.json').open('wb') as stream:
             stream.truncate(64 * 1024 * 1024 + 1)
         result = self.scan()
         self.assertEqual(result['days'][self.day]['claude/model-a']['input'], 10)
-        self.assertLess((self.cache / 'usage-index.json').stat().st_size, 64 * 1024 * 1024)
+        self.assertLess((self.cache / 'usage-index-v9.json').stat().st_size, 64 * 1024 * 1024)
 
     def test_seen_prunes_old_days_and_evicts_oldest_at_cap(self):
         from unittest.mock import patch
         path = self.file('.claude/projects/a.jsonl')
         self.lines(path, [self.claude('first')]); self.scan()
-        index_path = self.cache / 'usage-index.json'
+        index_path = self.cache / 'usage-index-v9.json'
         index = json.loads(index_path.read_text())
         original = next(iter(index['seen']))
         index['seen'][original] = (self.now.date() - datetime.timedelta(days=5)).isoformat()
@@ -749,7 +749,7 @@ c.usage_scan(sys.argv[2], sys.argv[3])
     def test_old_claude_dedupe_entries_migrate(self):
         path = self.file('.claude/projects/a.jsonl')
         self.lines(path, [self.claude('one')]); self.scan()
-        index_path = self.cache / 'usage-index.json'
+        index_path = self.cache / 'usage-index-v9.json'
         index = json.loads(index_path.read_text())
         key = next(iter(index['seen']))
         index['seen'][key] = {'day': self.now.date().isoformat(), 'tokens': {'input': 10}}
@@ -768,10 +768,10 @@ c.usage_scan(sys.argv[2], sys.argv[3])
     def test_index_exceeding_limit_is_reset_for_rebuild(self):
         from unittest.mock import patch
         self.lines(self.file('.claude/projects/a.jsonl'), [self.claude('one')])
-        with patch.object(c, '_USAGE_INDEX_LIMIT', 200):
+        with patch.object(c, '_USAGE_INDEX_LIMIT', 300):
             result = self.scan()
         self.assertTrue(result['partial']); self.assertEqual(result['reason'], 'index too large')
-        self.assertEqual(json.loads((self.cache / 'usage-index.json').read_text())['files'], {})
+        self.assertEqual(json.loads((self.cache / 'usage-index-v9.json').read_text())['files'], {})
         self.assertEqual(self.scan()['days'][self.day]['claude/model-a']['input'], 10)
 
     def test_stat_error_is_partial(self):
@@ -805,7 +805,7 @@ c.usage_scan(sys.argv[2], sys.argv[3])
     def test_corrupt_file_fields_reset_without_unbounded_reads(self):
         from unittest.mock import patch
         path = self.file('.claude/projects/a.jsonl'); self.lines(path, [self.claude('one')])
-        self.scan(); index_path = self.cache / 'usage-index.json'
+        self.scan(); index_path = self.cache / 'usage-index-v9.json'
         baseline = json.loads(index_path.read_text())
         for field, value in [('head_len', 10**100), ('offset', -1), ('size', True), ('ino', -1), ('dev', '1'), ('mtime_ns', -1), ('offset', path.stat().st_size + 1)]:
             index = json.loads(json.dumps(baseline)); index['files'][str(path)][field] = value
@@ -817,7 +817,7 @@ c.usage_scan(sys.argv[2], sys.argv[3])
     def test_invalid_session_cursor_resets_file(self):
         path = self.file('.codex/sessions/a.jsonl')
         self.lines(path, [{'type':'session_meta','payload':{'id':'s'}}, {'type':'event_msg','timestamp':self.stamp,'payload':{'type':'token_count','info':{'total_token_usage':{'input_tokens':10}}}}])
-        self.scan(); index_path = self.cache / 'usage-index.json'
+        self.scan(); index_path = self.cache / 'usage-index-v9.json'
         index = json.loads(index_path.read_text()); index['sessions'][str(path)]['input_tokens'] = -1; index['hours'] = {}
         index_path.write_text(json.dumps(index))
         self.assertEqual(self.scan()['days'][self.day]['codex/unknown']['input'], 10)
@@ -825,7 +825,7 @@ c.usage_scan(sys.argv[2], sys.argv[3])
     def test_write_failure_is_partial_and_preserves_existing_index(self):
         from unittest.mock import patch
         path = self.file('.claude/projects/a.jsonl'); self.lines(path, [self.claude('one')]); self.scan()
-        index_path = self.cache / 'usage-index.json'; original = index_path.read_bytes()
+        index_path = self.cache / 'usage-index-v9.json'; original = index_path.read_bytes()
         self.lines(path, [self.claude('two')], 'a')
         with patch.object(c, '_usage_write', side_effect=OSError('failure')) as write:
             result = self.scan(); self.assertEqual(write.call_count, 1)
@@ -836,7 +836,7 @@ c.usage_scan(sys.argv[2], sys.argv[3])
     def test_oversize_prunes_seen_before_reset(self):
         from unittest.mock import patch
         path = self.file('.claude/projects/a.jsonl'); self.lines(path, [self.claude('one')]); self.scan()
-        index_path = self.cache / 'usage-index.json'; index = json.loads(index_path.read_text())
+        index_path = self.cache / 'usage-index-v9.json'; index = json.loads(index_path.read_text())
         index['seen'].update({str(i): self.now.date().isoformat() for i in range(100)})
         size_without_extra = len(json.dumps(dict(index, seen={}), separators=(',', ':')).encode())
         with patch.object(c, '_USAGE_INDEX_LIMIT', size_without_extra + 200):
@@ -854,7 +854,7 @@ c.usage_scan(sys.argv[2], sys.argv[3])
     def test_skipped_counts_expire_and_reset_with_file(self):
         path = self.file('.claude/projects/a.jsonl'); path.write_bytes(b'token_count' + b'x' * c._USAGE_LINE_LIMIT + b'\n')
         self.assertEqual(self.scan()['skipped'], 1)
-        index_path = self.cache / 'usage-index.json'; index = json.loads(index_path.read_text())
+        index_path = self.cache / 'usage-index-v9.json'; index = json.loads(index_path.read_text())
         index['files'][str(path)]['skip_days'] = {'2000-01-01': 1}; index_path.write_text(json.dumps(index))
         self.assertEqual(self.scan()['skipped'], 0)
         path.write_bytes(b'"usage"' + b'x' * c._USAGE_LINE_LIMIT + b'\n')

@@ -3,6 +3,7 @@ import QtTest
 import ".."
 import "../lib/navigation.js" as Navigation
 import "../lib/agents.js" as Agents
+import "../lib/account_activity.js" as AccountActivity
 import "../lib/live_agents.js" as LiveAgents
 
 TestCase {
@@ -22,6 +23,7 @@ TestCase {
     view.cyberStyle = null
     view.expandedHosts = ({})
     view.rows = []
+    view.accountActivity = AccountActivity.build([], [], Date.now())
     view.valueData = valueData(0, [])
     testCase.width = 900
   }
@@ -29,6 +31,7 @@ TestCase {
     view.fleetLiveAgents = {total:0, reporting:0, hostsTotal:0, hosts:[], accounts:[]}
     testCase.width = 900
     view.rows = []
+    view.accountActivity = AccountActivity.build([], [], Date.now())
     view.valueData = valueData(0, [])
     view.cyberStyle = null
     view.flick.cancelFlick()
@@ -310,6 +313,116 @@ TestCase {
     view.valueData = valueData(2, [])
     compare(repeater.count, 2)
     verify(repeater.itemAt(0) !== null)
+  }
+  function test_fleet_bars_summary_and_fallback() {
+    var now = Date.parse('2026-11-28T12:00:00Z')
+    var a = 'claude:id:0123456789abcdef', b = 'claude:id:1111111111111111'
+    var rows = [{name:'A', category:'llm', provider:'claude', accountKeys:[a], sharedStatsWith:'B'}, {name:'B', category:'llm', provider:'claude', accountKeys:[b], showLocalStats:true, activity:[{date:'today',count:1}]}]
+    var buckets = {}; buckets['2026-11-27T12'] = {}; buckets['2026-11-27T12'][a] = {input:10}; buckets['2026-11-27T12'][b] = {input:20}; buckets['2026-11-27T12']['claude:unknown'] = {input:5}
+    view.rows = rows
+    view.accountActivity = AccountActivity.build([{host:'Day',local:true,usage:{accounts:buckets,scanned_at:new Date(now).toISOString()}}], rows, now)
+    var repeater = findChild(view, 'agents-cards-repeater')
+    compare(repeater.count, 3)
+    var small = repeater.itemAt(0), large = repeater.itemAt(1), summary = repeater.itemAt(2)
+    compare(findChild(small, 'agents-activity-label').text, 'TOKENS · 2 DAYS (UTC) · THIS MACHINE ONLY')
+    var smallBars = findChild(small, 'agents-activity-repeater'), largeBars = findChild(large, 'agents-activity-repeater')
+    compare(smallBars.count, 2)
+    compare(findChild(smallBars.itemAt(0), 'agents-activity-tooltip').text, '2026-11-27 UTC: 10 tokens')
+    verify(findChild(smallBars.itemAt(0), 'agents-activity-bar').height < findChild(largeBars.itemAt(0), 'agents-activity-bar').height)
+    compare(summary.objectName, 'agents-fleet-summary')
+    verify(findChild(summary, 'agents-fleet-footer').text.indexOf('unknown 5 = 35 tokens') >= 0)
+    verify(findChild(summary, 'agents-unknown-bar') !== null)
+    view.accountActivity = AccountActivity.build([{host:'Machine',local:true,usage:{accounts:buckets,scanned_at:new Date(now).toISOString(),partial:true,reason:'index busy'}}], rows, now)
+    compare(findChild(repeater.itemAt(2), 'agents-account-partial').text, 'Some machines report incomplete data; totals may be low. (Machine: index busy)')
+    verify(findChild(repeater.itemAt(2), 'agents-account-partial').visible)
+    view.accountActivity = AccountActivity.build([], [], now)
+    compare(findChild(repeater.itemAt(1), 'agents-activity-label').text, 'MESSAGES · 1 DAYS · THIS MACHINE')
+  }
+  function test_fleet_zero_series_and_empty_activity() {
+    var now = Date.parse('2026-11-28T12:00:00Z')
+    var a = 'claude:id:0123456789abcdef', b = 'claude:id:1111111111111111', x = 'codex:dir:0123456789abcdef'
+    var rows = [{name:'A',category:'llm',provider:'claude',accountKeys:[a],showLocalStats:true,activity:[{count:5}]}, {name:'B',category:'llm',provider:'claude',showLocalStats:true,activity:[{count:2}]}, {name:'C',category:'llm',provider:'codex',accountKeys:[x],showLocalStats:true,activity:[]}]
+    var accounts = {}; accounts[b] = {input:1}; accounts[x] = {input:2}
+    view.rows = rows
+    compare(view.sectionData[0].cards[0], rows[0])
+    view.accountActivity = AccountActivity.build([{host:'Day',local:true,usage:{accounts:{'2026-11-28T12':accounts},scanned_at:new Date(now).toISOString()}}], rows, now)
+    var repeater = findChild(view, 'agents-cards-repeater')
+    compare(findChild(repeater.itemAt(0), 'agents-activity-label').text, 'TOKENS · 1 DAYS (UTC) · THIS MACHINE ONLY')
+    compare(findChild(repeater.itemAt(0), 'agents-activity-repeater').count, 1)
+    compare(findChild(repeater.itemAt(1), 'agents-activity-label').text, 'MESSAGES · 1 DAYS · THIS MACHINE')
+    var summary = repeater.itemAt(repeater.count - 1)
+    verify(findChild(summary, 'agents-codex-scope').visible)
+    compare(findChild(summary, 'agents-codex-scope').text, 'Codex is counted per Codex home folder.')
+    view.accountActivity = AccountActivity.build([{host:'Day',local:true,usage:{accounts:{},scanned_at:new Date(now).toISOString()}}], rows, now)
+    verify(!findChild(repeater.itemAt(0), 'agents-activity-label').visible)
+    compare(findChild(repeater.itemAt(0), 'agents-activity-repeater').count, 0)
+    view.accountActivity = AccountActivity.build([], [], now)
+    compare(findChild(repeater.itemAt(0), 'agents-activity-label').text, 'MESSAGES · 1 DAYS · THIS MACHINE')
+    verify(!findChild(repeater.itemAt(2), 'agents-activity-label').visible)
+  }
+  function test_fleet_zero_summary_with_old_collector() {
+    var now = Date.parse('2026-11-28T12:00:00Z')
+    var rows = [{name:'A',category:'llm',provider:'claude',accountKeys:['claude:id:0123456789abcdef']}]
+    view.rows = rows
+    view.accountActivity = AccountActivity.build([{host:'Old host',local:true,usage:{days:{}}}], rows, now)
+    var repeater = findChild(view, 'agents-cards-repeater')
+    compare(repeater.count, 2)
+    var summary = repeater.itemAt(1)
+    compare(summary.objectName, 'agents-fleet-summary')
+    verify(findChild(summary, 'agents-fleet-scope').text.indexOf('missing Old host') >= 0)
+    compare(findChild(summary, 'agents-fleet-footer').text, 'Per-account usage unavailable: no machine reports it yet.')
+  }
+  function test_account_status_and_scope_messages() {
+    var now = Date.parse('2026-11-28T12:00:00Z')
+    var key = 'claude:id:0123456789abcdef'
+    var rows = [{name:'A',category:'llm',provider:'claude',accountKeys:[key]}, {name:'B',category:'llm',provider:'claude',accountKeysStatus:'identity-unreadable',showLocalStats:true,activity:[{count:1}]}]
+    var accounts = {}; accounts[key] = {input:10}
+    view.rows = rows
+    view.accountActivity = AccountActivity.build([{host:'Here',local:true,usage:{accounts:{'2026-11-28T12':accounts},accounts_meta:{log:'absent'},scanned_at:new Date(now).toISOString()}},{host:'Away',usage:{days:{}}}],rows,now)
+    var repeater = findChild(view, 'agents-cards-repeater'), summary = repeater.itemAt(2)
+    compare(findChild(repeater.itemAt(1), 'agents-activity-label').text, 'MESSAGES · 1 DAYS · THIS MACHINE · no account identity')
+    compare(findChild(summary, 'agents-fleet-untracked').text, 'Account switches not tracked on: Here (no account log).')
+    verify(findChild(summary, 'agents-fleet-untracked').visible)
+    verify(findChild(summary, 'agents-fleet-footer').text.endsWith(' (missing: Away)'))
+  }
+  function test_provider_axes_and_log_notes() {
+    var now = Date.parse('2026-11-28T12:00:00Z')
+    var a = 'claude:id:0123456789abcdef', x = 'codex:dir:0123456789abcdef'
+    var rows = [{name:'A',category:'llm',provider:'claude',accountKeys:[a]}, {name:'C',category:'llm',provider:'codex',accountKeys:[x]}]
+    var early = {}; early[a] = {input:10}
+    var late = {}; late[x] = {input:3}
+    view.rows = rows
+    view.accountActivity = AccountActivity.build([
+      {host:'Here',local:true,usage:{accounts:{'2026-11-23T12':early,'2026-11-27T12':late},accounts_meta:{log:'ok',log_since:'2026-11-25T23:30:00-02:00'},scanned_at:new Date(now).toISOString()}},
+      {host:'Unsafe',usage:{accounts:{},accounts_meta:{log:'unsafe'}}},
+      {host:'Error',usage:{accounts:{},accounts_meta:{log:'error'}}}
+    ],rows,now)
+    var repeater = findChild(view, 'agents-cards-repeater')
+    compare(findChild(repeater.itemAt(0), 'agents-activity-label').text, 'TOKENS · 6 DAYS (UTC) · ALL MACHINES')
+    compare(findChild(repeater.itemAt(2), 'agents-activity-label').text, 'TOKENS · 2 DAYS (UTC) · ALL MACHINES')
+    compare(findChild(repeater.itemAt(0), 'agents-activity-repeater').count, 6)
+    compare(findChild(repeater.itemAt(2), 'agents-activity-repeater').count, 2)
+    var base = 'Account switches not tracked on: Unsafe (account log ignored: unsafe permissions), Error (account log unreadable).'
+    compare(findChild(repeater.itemAt(1), 'agents-fleet-untracked').text, base + ' Account switches not tracked before 2026-11-26 on: Here.')
+    compare(findChild(repeater.itemAt(3), 'agents-fleet-untracked').text, base)
+  }
+  function test_fleet_alias_and_other_strips() {
+    var now = Date.parse('2026-11-28T12:00:00Z')
+    var key = 'claude:id:0123456789abcdef'
+    var rows = [{name:'Z',category:'llm',provider:'claude',accountKeys:[key],showLocalStats:true,activity:[{count:1}]}, {name:'A',category:'llm',provider:'claude',accountKeys:[key]}]
+    var accounts = {}; accounts[key] = {input:10}
+    for (var i = 1; i <= 5; i++) accounts['claude:id:' + String(i).padStart(16, '0')] = {input:i}
+    view.rows = rows
+    view.accountActivity = AccountActivity.build([{host:'Day',local:true,usage:{accounts:{'2026-11-28T12':accounts},scanned_at:new Date(now).toISOString()}}], rows, now)
+    var repeater = findChild(view, 'agents-cards-repeater'), alias = repeater.itemAt(1), summary = repeater.itemAt(2)
+    compare(findChild(alias, 'agents-same-account').text, 'Same account as A')
+    verify(findChild(alias, 'agents-same-account').visible)
+    verify(!findChild(alias, 'agents-activity-label').visible)
+    verify(findChild(summary, 'agents-other-bar') !== null)
+    compare(view.accountActivity.other.claude.length, 5)
+    compare(view.accountActivity.other.claude[4].label, 'Other accounts (rest)')
+    verify(findChild(summary, 'agents-fleet-footer').text.indexOf('other 15 = 25 tokens') >= 0)
+    tryVerify(function() { return view.checkLayout() === 0 })
   }
   function test_missing_arrays_and_removing_delegates() {
     var value = valueData(1, [])

@@ -1,13 +1,41 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 const require = createRequire(import.meta.url);
 const A = require('../lib/agents.js');
 const H = require('../lib/hosts.js');
 const now = Date.parse('2026-11-01T12:00:00Z');
+test('account activity refresh uses a minute clock and clears hidden status', () => {
+  const shell = readFileSync(new URL('../shell.qml', import.meta.url), 'utf8');
+  const block = shell.match(/readonly property var fleetAccountActivity: \{([\s\S]*?)\n  \}/)[1];
+  assert.doesNotMatch(block, /\btabs\b/);
+  for (const dependency of ['fleetAccountClock', 'localUsage', 'remoteUsage', 'agentRows', 'fleet.hosts']) assert.ok(block.includes(dependency));
+  assert.match(shell, /interval: 60000; repeat: true; running: !shell\.quitting; onTriggered: shell\.fleetAccountClock = Date\.now\(\)/);
+  assert.match(shell, /onAgentsVisibleChanged: \{ if \(agentsVisible\) agentStatus = ""; else \{ agentStatus = ""/);
+  assert.match(shell, /onExited: function\(code, status\) \{ if \(shell\.agentsVisible && !shell\.quitting\)/);
+  assert.match(block, /AccountActivity\.entriesFor\(fleet && fleet\.localName, localUsage, fleet && fleet\.hosts, remoteUsage, fleet && fleet\.sessions\)/);
+});
+test('background refresh cannot consume a foreground force', () => {
+  const source = readFileSync(new URL('../shell.qml', import.meta.url), 'utf8');
+  const refresh = source.match(/  function refreshAgents\(force, background\) \{[^\n]+/)[0];
+  const exit = source.split('id: agentRefresh\n')[1].match(/    onExited: (function\(code, status\) \{[^\n]+)/)[1];
+  const context = {agentsVisible:true, quitting:false, agentRefresh:{running:false}, agentRefreshPending:false, agentRefreshForce:false, agentRefreshPendingBackground:false, Quickshell:{shellDir:'/app'}, Qt:{callLater(fn) { fn(); }}, loadAgents() {}};
+  context.shell = context; vm.createContext(context); vm.runInContext(refresh + '\nvar exited = ' + exit, context);
+  context.refreshAgents(true, true);
+  assert.equal(context.agentRefresh.command.includes('--force'), false);
+  context.refreshAgents(true, false);
+  context.refreshAgents(false, true);
+  context.agentRefresh.running = false; context.exited(0, 0);
+  assert.equal(context.agentRefresh.command.includes('--force'), true);
+  context.refreshAgents(true, false); context.refreshAgents(false, true);
+  context.agentsVisible = false; context.agentRefresh.running = false; context.exited(0, 0);
+  assert.equal(context.agentRefresh.command.includes('--force'), false);
+});
 test('empty, malformed and unknown schema files are independent', () => {
   const empty = A.parse('{}', 'empty.json', now);
-  assert.equal(empty.name, 'empty.json'); assert.equal(empty.tokens, 0); assert.equal(empty.activity.length, 14);
+  assert.equal(empty.name, 'empty.json'); assert.equal(empty.tokens, 0); assert.equal(empty.activity.length, 0);
   assert.equal(A.parse('{', 'bad.json', now).broken, true);
   assert.equal(A.parse('[]', 'bad.json', now).broken, true);
   const next = A.parse(JSON.stringify({schemaVersion:999, name:'Future', extra:{a:1}, todayTotalTokens:19}), 'x', now);
@@ -25,7 +53,7 @@ test('limit thresholds, reset, units and staleness', () => {
 test('sort, models, activity and help are safe', () => {
   assert.deepEqual(A.sorted([{name:'Z'},{name:'a'}]).map(x=>x.name), ['a','Z']);
   const c = A.parse(JSON.stringify({name:'a', authHelpText:'Bearer: secret123', recentDays:[{date:'2026-11-01',messageCount:3}], modelUsage:{m:{inputTokens:100,outputTokens:20,cacheReadInputTokens:8,cacheCreationInputTokens:2}}}), 'x', now);
-  assert.equal(c.help, '[redacted]'); assert.equal(c.activity[13].count, 3); assert.equal(c.models[0].cache, 10);
+  assert.equal(c.help, '[redacted]'); assert.equal(c.activity[0].count, 3); assert.equal(c.models[0].cache, 10);
 });
 test('redacts credentials in every displayed agent-file string', () => {
   const secrets = [
@@ -167,6 +195,8 @@ test('sections group providers and sort the exact cards', () => {
   assert.equal(A.category({provider:'Claude', category:'VOICE'}), 'voice');
   assert.equal(A.category({name:'notclaude'}), 'other');
   assert.deepEqual(A.sections([]), []);
+  const original = {name:'Identity', category:'llm', provider:'claude'};
+  assert.strictEqual(A.sections([original])[0].cards[0], original);
 });
 
 test('local statistics are hidden only when explicitly absent and empty', () => {
@@ -419,4 +449,24 @@ test('bands stay in bounds and headings protect their columns at representative 
   const empty = A.pack([{key:'empty', headingHeight:20, cardHeights:[]}], 900);
   assert.deepEqual(empty.blocks[0], {key:'empty', x:0, y:0, width:0, heading:{x:0, y:0, width:0}, cards:[]});
   assert.equal(empty.height, 0);
+});
+
+test('account key status accepts only known values', () => {
+  for (const status of ['ok', 'no-identity', 'identity-too-large', 'identity-unreadable']) {
+    assert.equal(A.parse(JSON.stringify({accountKeysStatus:status}), 'x', now).accountKeysStatus, status);
+  }
+  for (const status of ['invalid', 'OK', null, 1, ['ok']]) {
+    assert.equal(A.parse(JSON.stringify({accountKeysStatus:status}), 'x', now).accountKeysStatus, '');
+  }
+  assert.equal(A.parse('{}', 'x', now).accountKeysStatus, '');
+});
+
+test('account keys are validated and local activity starts at first day', () => {
+  const key = 'claude:id:0123456789abcdef';
+  const card = A.parse(JSON.stringify({accountKeys:[key, 'claude:unknown', 2, ...Array(10).fill(key)]}), 'x', now);
+  assert.deepEqual(card.accountKeys, Array(8).fill(key));
+  assert.deepEqual(A.activity([{date:'2026-10-30', messageCount:4}], now).map(x => x.count), [4, 0, 0]);
+  assert.deepEqual(A.activity([{date:'2026-01-01', messageCount:1}], now), []);
+  assert.deepEqual(A.activity([{date:'2026-01-01', messageCount:1}, {date:'2026-10-31', messageCount:3}], now).map(x => x.count), [3, 0]);
+  assert.equal(A.sections([{name:'A',category:'llm',provider:'claude',summary:true},{name:'Z',category:'llm',provider:'claude'}])[0].cards[1].summary, true);
 });

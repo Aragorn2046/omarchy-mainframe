@@ -9,6 +9,7 @@ import Quickshell.Io
 import "lib/metrics.js" as Metrics
 import "lib/hosts.js" as Hosts
 import "lib/usage_value.js" as UsageValue
+import "lib/account_activity.js" as AccountActivity
 import "lib/slotbind.js" as Slotbind
 import "lib/agents.js" as Agents
 import "lib/live_agents.js" as LiveAgents
@@ -89,8 +90,10 @@ ShellRoot {
   property string agentStatus: ""
   property bool agentRefreshPending: false
   property bool agentRefreshForce: false
+  property bool agentRefreshBackground: false
+  property bool agentRefreshPendingBackground: false
   readonly property bool agentsVisible: page === "overview" && overviewView === "agents"
-  onAgentsVisibleChanged: { if (!agentsVisible && agentRefresh.running) agentRefresh.signal(15) }
+  onAgentsVisibleChanged: { if (agentsVisible) agentStatus = ""; else { agentStatus = ""; if (agentRefresh.running && !agentRefreshBackground) agentRefresh.signal(15) } }
   readonly property var overviewRows: { var dependency = tabs; return Hosts.overviewRows(fleet, localView, remoteBuckets) }
   function loadAgents() { if (agentsVisible && !agentReader.running) agentReader.running = true }
   function displayTabIndex() { return page === "overview" ? 0 : selectedIndex + 1 }
@@ -121,7 +124,7 @@ ShellRoot {
     if (!helpOpen && storageOpen && storageView.flick.visible) storageView.moveRow(step)
     else scrollActive(step > 0 ? "line-down" : "line-up")
   }
-  function refreshAgents(force) { if (!agentsVisible || quitting) return; if (agentRefresh.running) { agentRefreshPending = true; agentRefreshForce = agentRefreshForce || force; return } var command = ["python3", Quickshell.shellDir + "/config_manager.py", "refresh"]; if (force) command.push("--force"); agentRefresh.command = command; agentRefresh.running = true }
+  function refreshAgents(force, background) { if (quitting || (!agentsVisible && !background)) return; if (agentRefresh.running) { agentRefreshPending = true; agentRefreshForce = agentRefreshForce || (!!force && !background); agentRefreshPendingBackground = agentRefreshPendingBackground || !!background; return } var command = ["python3", Quickshell.shellDir + "/config_manager.py", "refresh"]; if (force && !background) command.push("--force"); agentRefreshBackground = !!background; agentRefresh.command = command; agentRefresh.running = true }
   function configChanged(name, value) {
     var snapshots = configSnapshots
     if (snapshots[name] === value) return
@@ -185,6 +188,13 @@ ShellRoot {
       entries.push({host:all[i].name, usage:currentUsage, status:offline ? "offline" : ""})
     }
     return UsageValue.calculate(entries, settingsData.prices || {}, Date.now())
+  }
+  property double fleetAccountClock: Date.now()
+  Timer { interval: 60000; repeat: true; running: !shell.quitting; onTriggered: shell.fleetAccountClock = Date.now() }
+  readonly property var fleetAccountActivity: {
+    var dependency = fleetAccountClock
+    var entries = AccountActivity.entriesFor(fleet && fleet.localName, localUsage, fleet && fleet.hosts, remoteUsage, fleet && fleet.sessions)
+    return AccountActivity.build(entries, shell.agentRows, fleetAccountClock)
   }
   property var remoteBuckets: ({})
   property string localSensorError: ""
@@ -1371,9 +1381,9 @@ ShellRoot {
   }
   Process {
     id: agentRefresh
-    onExited: function(code, status) { shell.agentStatus = code === 0 || !shell.agentsVisible || shell.quitting ? "" : "Usage update failed"; shell.loadAgents(); if (!shell.agentsVisible) { shell.agentRefreshPending = false; shell.agentRefreshForce = false } if (shell.agentRefreshPending && shell.agentsVisible && !shell.quitting) { var force = shell.agentRefreshForce; shell.agentRefreshPending = false; shell.agentRefreshForce = false; Qt.callLater(function() { shell.refreshAgents(force) }) } }
+    onExited: function(code, status) { if (shell.agentsVisible && !shell.quitting) { shell.agentStatus = code === 0 ? "" : "Usage update failed"; shell.loadAgents() } if (shell.agentRefreshPending && !shell.quitting) { var force = shell.agentRefreshForce && shell.agentsVisible, background = shell.agentRefreshPendingBackground && !force; shell.agentRefreshPending = false; shell.agentRefreshForce = false; shell.agentRefreshPendingBackground = false; Qt.callLater(function() { shell.refreshAgents(force, background) }) } }
   }
-  Timer { interval: 600000; repeat: true; running: shell.agentsVisible && !shell.quitting; onTriggered: shell.refreshAgents(false) }
+  Timer { interval: 600000; repeat: true; running: !shell.quitting; onTriggered: shell.refreshAgents(false, true) }
   Process {
     id: configReader
     command: ["python3", Quickshell.shellDir + "/config_manager.py", "read"]
@@ -1996,6 +2006,7 @@ ShellRoot {
         visible: shell.agentsVisible
         rows: shell.agentRows
         valueData: shell.fleetUsageValue
+        accountActivity: shell.fleetAccountActivity
         fleetLiveAgents: shell.fleetLiveAgents
         ink: shell.themeFg; mutedInk: shell.themeLabel; accent: shell.themeAccent
         warning: Metrics.qtColor(shell.themeColors.yellow || "#e0c36a")
