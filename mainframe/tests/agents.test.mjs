@@ -1,10 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 const require = createRequire(import.meta.url);
 const A = require('../lib/agents.js');
 const H = require('../lib/hosts.js');
 const now = Date.parse('2026-11-01T12:00:00Z');
+test('account activity refresh uses a minute clock and clears hidden status', () => {
+  const shell = readFileSync(new URL('../shell.qml', import.meta.url), 'utf8');
+  const block = shell.match(/readonly property var fleetAccountActivity: \{([\s\S]*?)\n  \}/)[1];
+  assert.doesNotMatch(block, /\btabs\b/);
+  for (const dependency of ['fleetAccountClock', 'localUsage', 'remoteUsage', 'agentRows', 'fleet.hosts']) assert.ok(block.includes(dependency));
+  assert.match(shell, /interval: 60000; repeat: true; running: !shell\.quitting; onTriggered: shell\.fleetAccountClock = Date\.now\(\)/);
+  assert.match(shell, /onAgentsVisibleChanged: \{ if \(agentsVisible\) agentStatus = ""; else \{ agentStatus = ""/);
+  assert.match(shell, /onExited: function\(code, status\) \{ if \(shell\.agentsVisible && !shell\.quitting\)/);
+});
 test('empty, malformed and unknown schema files are independent', () => {
   const empty = A.parse('{}', 'empty.json', now);
   assert.equal(empty.name, 'empty.json'); assert.equal(empty.tokens, 0); assert.equal(empty.activity.length, 0);

@@ -183,9 +183,10 @@ Item {
                   readonly property var limits: modelData.limits || []
                   readonly property int rowIndex: root.rows.indexOf(modelData)
                   readonly property var fleetSeries: rowIndex >= 0 && root.accountActivity.cards ? root.accountActivity.cards[rowIndex] : null
+                  readonly property var fleetAlias: rowIndex >= 0 && root.accountActivity.aliases ? root.accountActivity.aliases[rowIndex] : null
                   readonly property bool hasFleet: !!fleetSeries && (root.accountActivity.dates || []).length > 0
                   readonly property var activity: hasFleet ? fleetSeries.days : (modelData.activity || [])
-                  readonly property bool showActivity: !modelData.summary && (hasFleet || (!modelData.broken && !modelData.sharedStatsWith && !!modelData.showLocalStats))
+                  readonly property bool showActivity: !modelData.summary && (!fleetAlias || hasFleet) && (hasFleet || (!modelData.broken && !modelData.sharedStatsWith && !!modelData.showLocalStats))
                   readonly property var models: modelData.models || []
                   readonly property real contentHeight: content.implicitHeight + 24
                   readonly property var placement: section.placement.cards[index] || ({x:0, y:0, width:root.packed.columnWidth, height:0})
@@ -224,17 +225,19 @@ Item {
                       }
                     }
                     Text { textFormat: Text.PlainText; visible: !!card.modelData.sharedStatsWith; Layout.fillWidth: true; text: 'Local stats shared with ' + (card.modelData.sharedStatsWith || '') + (card.modelData.sharedProjectsFolder ? ' (same projects folder)' : ''); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
+                    Text { objectName: 'agents-same-account'; textFormat: Text.PlainText; visible: !!card.fleetAlias && !card.hasFleet; Layout.fillWidth: true; text: 'Same account as ' + (card.fleetAlias ? card.fleetAlias.sameAccountAs : ''); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
                     Text { textFormat: Text.PlainText; visible: !card.modelData.broken && !card.modelData.sharedStatsWith && !!card.modelData.showLocalStats; Layout.fillWidth: true; text: 'Today  ' + Agents.units(card.modelData.prompts) + ' prompts · ' + Agents.units(card.modelData.sessions) + ' sessions · ' + Agents.units(card.modelData.tokens) + ' tokens'; color: root.ink; font.family: 'monospace'; font.pixelSize: 11; elide: Text.ElideRight }
                     Text { objectName: 'agents-fleet-scope'; textFormat: Text.PlainText; visible: !!card.modelData.summary; Layout.fillWidth: true; text: root.accountActivity.scope.label || ''; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
                     Text { objectName: 'agents-fleet-footer'; textFormat: Text.PlainText; visible: !!card.modelData.summary; Layout.fillWidth: true; text: card.modelData.summary ? root.fleetFooter(card.modelData.provider) : ''; color: root.ink; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
                     Repeater {
-                      model: card.modelData.summary ? ['unknown', 'other'] : []
+                      model: card.modelData.summary ? 1 + (root.accountActivity.other[card.modelData.provider] || []).length : 0
                       delegate: ColumnLayout {
-                        required property var modelData
-                        readonly property var stripData: root.accountActivity[modelData] && root.accountActivity[modelData][card.modelData.provider]
+                        required property int index
+                        readonly property bool isUnknown: index === 0
+                        readonly property var stripData: isUnknown ? root.accountActivity.unknown[card.modelData.provider] : root.accountActivity.other[card.modelData.provider][index - 1]
                         visible: !!stripData && stripData.total > 0; Layout.fillWidth: true; spacing: 3
-                        Text { textFormat: Text.PlainText; text: modelData === 'unknown' ? 'Account unknown' : 'Other accounts'; color: root.ink; font.family: 'monospace'; font.pixelSize: 11 }
-                        Text { textFormat: Text.PlainText; text: modelData === 'unknown' ? 'No account record for these sessions.' : 'Accounts without a card here.'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; Layout.fillWidth: true; wrapMode: Text.Wrap }
+                        Text { objectName: 'agents-strip-label'; textFormat: Text.PlainText; text: isUnknown ? 'Account unknown' : (stripData ? stripData.label : ''); color: root.ink; font.family: 'monospace'; font.pixelSize: 11 }
+                        Text { textFormat: Text.PlainText; text: isUnknown ? 'No account record for these sessions.' : 'Accounts without a card here.'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; Layout.fillWidth: true; wrapMode: Text.Wrap }
                         Row {
                           Layout.fillWidth: true; Layout.preferredHeight: 25; spacing: 3
                           Repeater {
@@ -242,14 +245,14 @@ Item {
                             delegate: Item {
                               required property var modelData
                               width: Math.max(1, (parent.width - Math.max(0, stripData.days.length - 1) * 3) / Math.max(1, stripData.days.length)); height: 25
-                              Rectangle { objectName: stripData === root.accountActivity.unknown[card.modelData.provider] ? 'agents-unknown-bar' : 'agents-other-bar'; anchors.bottom: parent.bottom; width: parent.width; height: Math.max(2, parent.height * modelData.tokens / Math.max(1, root.accountActivity.peak[card.modelData.provider])); color: root.accent; opacity: modelData.tokens ? 0.8 : 0.2; radius: 1 }
+                              Rectangle { objectName: isUnknown ? 'agents-unknown-bar' : 'agents-other-bar'; anchors.bottom: parent.bottom; width: parent.width; height: Math.max(2, parent.height * modelData.tokens / Math.max(1, root.accountActivity.peak[card.modelData.provider])); color: root.accent; opacity: modelData.tokens ? 0.8 : 0.2; radius: 1 }
                             }
                           }
                         }
                       }
                     }
                     Text { textFormat: Text.PlainText; visible: !!card.modelData.summary && !!root.accountActivity.scope.partial; Layout.fillWidth: true; text: 'Some machines are still indexing; totals may grow.'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; wrapMode: Text.Wrap }
-                    Text { objectName: 'agents-activity-label'; textFormat: Text.PlainText; visible: card.showActivity; text: card.hasFleet ? 'TOKENS · ' + card.activity.length + ' DAYS · ' + root.accountActivity.scope.short : 'MESSAGES · ' + card.activity.length + ' DAYS · THIS MACHINE'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10 }
+                    Text { objectName: 'agents-activity-label'; textFormat: Text.PlainText; visible: card.showActivity; text: card.hasFleet ? 'TOKENS · ' + card.activity.length + ' DAYS (UTC) · ' + root.accountActivity.scope.short : 'MESSAGES · ' + card.activity.length + ' DAYS · THIS MACHINE'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10 }
                     Row {
                       visible: card.showActivity; Layout.fillWidth: true; Layout.preferredHeight: 25; spacing: 3
                       property real peak: card.hasFleet ? Math.max(1, root.accountActivity.peak[card.modelData.provider] || 0) : Math.max(1, ...card.activity.map(function(day) { return day && Number(day.count) || 0 }))
@@ -262,7 +265,7 @@ Item {
                           Rectangle { objectName: 'agents-activity-bar'; anchors.bottom: parent.bottom; width: parent.width; height: Math.max(2, parent.height * (Number(card.hasFleet ? modelData.tokens : modelData.count) || 0) / parent.parent.peak); color: root.accent; opacity: (card.hasFleet ? modelData.tokens : modelData.count) ? 0.8 : 0.2; radius: 1 }
                           MouseArea { id: hover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton; onEntered: { card.z = 10; section.z = 10 } onExited: { card.z = 0; section.z = 0 } }
                           Rectangle { visible: hover.containsMouse; z: 10; y: -20; width: tip.implicitWidth + 8; height: 20; color: root.cardColor; border.color: root.borderColor
-                            Text { textFormat: Text.PlainText; id: tip; anchors.centerIn: parent; text: (modelData.date || '') + ': ' + (card.hasFleet ? Agents.units(modelData.tokens) + ' tokens' : (modelData.count || 0)); color: root.ink; font.pixelSize: 10 } }
+                            Text { objectName: 'agents-activity-tooltip'; textFormat: Text.PlainText; id: tip; anchors.centerIn: parent; text: (modelData.date || '') + (card.hasFleet ? ' UTC: ' + Agents.units(modelData.tokens) + ' tokens' : ': ' + (modelData.count || 0)); color: root.ink; font.pixelSize: 10 } }
                         }
                       }
                     }

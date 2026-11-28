@@ -451,6 +451,23 @@ class SharedHistoryTest(unittest.TestCase):
             self.assertNotIn('sharedStatsWith', data[1])
 
 class AccountKeysTest(unittest.TestCase):
+    def test_account_key_exception_preserves_all_limits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); cache = root / 'cache/mainframe/agents'; cache.mkdir(parents=True)
+            state = root / 'state'; state.mkdir(); (state / 'mainframe').write_text('disable history for this test')
+            limits = [{'label': 'Weekly', 'percent': 73, 'reset': 'tomorrow'}, {'label': 'Daily', 'percent': 12}]
+            for ident in ('a', 'b'):
+                (cache / (ident + '.json')).write_text(json.dumps({'id':ident, 'name':ident, 'provider':'codex', 'dir':str(root / ident), 'limits':limits}))
+            env = dict(os.environ, HOME=str(root), XDG_STATE_HOME=str(root / 'state'), XDG_CACHE_HOME=str(root / 'cache'))
+            output = io.StringIO()
+            with patch.dict(os.environ, env, clear=True), patch('hashlib.sha256', side_effect=RuntimeError('injected')), patch('sys.stdout', output):
+                runpy.run_path(str(SCRIPT), run_name='__main__')
+            records = [json.loads(item['raw']) for item in json.loads(output.getvalue())]
+            self.assertEqual(len(records), 2)
+            for record in records:
+                self.assertEqual(json.dumps(record['limits']).encode(), json.dumps(limits).encode())
+                self.assertNotIn('accountKeys', record)
+
     def test_keys_are_emitted_without_modifying_records(self):
         import hashlib
         with tempfile.TemporaryDirectory() as tmp:

@@ -93,7 +93,7 @@ ShellRoot {
   property bool agentRefreshBackground: false
   property bool agentRefreshPendingBackground: false
   readonly property bool agentsVisible: page === "overview" && overviewView === "agents"
-  onAgentsVisibleChanged: { if (!agentsVisible && agentRefresh.running && !agentRefreshBackground) agentRefresh.signal(15) }
+  onAgentsVisibleChanged: { if (agentsVisible) agentStatus = ""; else { agentStatus = ""; if (agentRefresh.running && !agentRefreshBackground) agentRefresh.signal(15) } }
   readonly property var overviewRows: { var dependency = tabs; return Hosts.overviewRows(fleet, localView, remoteBuckets) }
   function loadAgents() { if (agentsVisible && !agentReader.running) agentReader.running = true }
   function displayTabIndex() { return page === "overview" ? 0 : selectedIndex + 1 }
@@ -189,8 +189,10 @@ ShellRoot {
     }
     return UsageValue.calculate(entries, settingsData.prices || {}, Date.now())
   }
+  property double fleetAccountClock: Date.now()
+  Timer { interval: 60000; repeat: true; running: !shell.quitting; onTriggered: shell.fleetAccountClock = Date.now() }
   readonly property var fleetAccountActivity: {
-    var dependency = tabs
+    var dependency = fleetAccountClock
     var entries = [{host:fleet && fleet.localName || "this machine", usage:localUsage, local:true}]
     var all = fleet && fleet.hosts ? fleet.hosts : []
     for (var i = 0; i < all.length; i++) {
@@ -199,7 +201,7 @@ ShellRoot {
       var report = remoteUsage[all[i].ssh]
       entries.push({host:all[i].name, usage:report ? report.usage : null, status:offline ? "offline" : "", local:false})
     }
-    return AccountActivity.build(entries, shell.agentRows, Date.now())
+    return AccountActivity.build(entries, shell.agentRows, fleetAccountClock)
   }
   property var remoteBuckets: ({})
   property string localSensorError: ""
