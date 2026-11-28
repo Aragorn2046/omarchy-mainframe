@@ -118,3 +118,12 @@ test('collector fixture conserves every hourly field and matches from either des
   assert.equal(left.cards[1].total,401); assert.equal(left.cards[1].days.find(day=>day.date==='2026-11-27').tokens,401);
   assert.equal(left.cards[0].total,284);
 });
+
+test('partial message reports up to three known host reasons', () => {
+  const plain=A.build([entry({}, {partial:true})],[],now);
+  assert.equal(plain.scope.partialText,'Some machines report incomplete data; totals may be low.');
+  const entries=['One','Two','Three','Four'].map((host,i)=>({host,local:i===0,usage:{accounts:{},scanned_at:new Date(now).toISOString(),partial:true,reason:['index busy','lock unavailable','index too large','another'][i]}}));
+  assert.equal(A.build(entries,[],now).scope.partialText,'Some machines report incomplete data; totals may be low. (One: index busy) (Two: lock unavailable) (Three: index too large)');
+  assert.equal(A.build([entry({'2026-11-28T12':{[c]:{input:-1}}})],[],now).scope.partialText,plain.scope.partialText);
+  assert.equal(A.build([{host:'Absent',usage:{partial:true,reason:'lock unavailable'}}],[],now).scope.partialText,'Some machines report incomplete data; totals may be low. (Absent: lock unavailable)');
+});

@@ -18,7 +18,7 @@ function build(entries, cards, now) {
   entries = Array.isArray(entries) ? entries : []; cards = Array.isArray(cards) ? cards : [];
   var clock = now === undefined ? new Date() : new Date(now), dates = [], day = new Date(clock);
   for (var i = 13; i >= 0; i--) { day = new Date(clock); day.setUTCDate(day.getUTCDate() - i); dates.push(localDay(day)); }
-  var scope = {label:'', short:'', reported:[], stale:[], missing:[], partial:false, ignored:0}, remoteReported = false;
+  var scope = {label:'', short:'', reported:[], stale:[], missing:[], partial:false, ignored:0, partialText:''}, partialReasons = [], remoteReported = false;
   function ignored(count) { scope.partial = true; scope.ignored += count || 1; }
   var keys = Object.create(null), providers = ['claude', 'codex'];
   var parents = cards.map(function(_, i) { return i; }), owners = Object.create(null), idOwners = Object.create(null);
@@ -52,7 +52,8 @@ function build(entries, cards, now) {
   entries.forEach(function(entry) {
     if (!object(entry)) return;
     var name = typeof entry.host === 'string' && entry.host ? entry.host : 'this machine', usage = entry.usage;
-    if (!object(usage) || !object(usage.accounts)) { scope.missing.push(name); return; }
+    if (object(usage) && usage.partial && typeof usage.reason === 'string' && usage.reason.trim() && partialReasons.length < 3) partialReasons.push(name + ': ' + usage.reason.trim());
+    if (!object(usage) || !object(usage.accounts)) { if (object(usage) && usage.partial) scope.partial = true; scope.missing.push(name); return; }
     scope.reported.push(name); if (!entry.local) remoteReported = true;
     var scanned = Date.parse(usage.scanned_at);
     if (entry.status === 'offline' || !isFinite(scanned) || clock.getTime() - scanned > 45 * 60000) scope.stale.push(name);
@@ -94,6 +95,7 @@ function build(entries, cards, now) {
       });
     });
   });
+  if (scope.partial) scope.partialText = 'Some machines report incomplete data; totals may be low.' + partialReasons.map(function(reason) { return ' (' + reason + ')'; }).join('');
   if (!scope.reported.length) { scope.short = 'NO ACCOUNT DATA'; scope.label = 'No machine has reported per-account usage yet' + (scope.missing.length ? ' · missing ' + scope.missing.join(', ') : ''); }
   else if (entries.length <= 1 || !remoteReported) { scope.short = 'THIS MACHINE ONLY'; scope.label = 'This machine only' + (scope.reported.length ? ': ' + scope.reported.join(', ') : '') + (scope.missing.length ? ' · missing ' + scope.missing.join(', ') : ''); }
   else if (!scope.missing.length) { scope.short = 'ALL MACHINES'; scope.label = 'All machines: ' + scope.reported.join(', '); }

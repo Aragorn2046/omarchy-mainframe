@@ -258,12 +258,12 @@ Account bars show daily transcript tokens from every reporting machine. Claude c
 
 Mainframe decides the account in this order:
 
-1. Claude Code's own `session-owner` records in transcripts. Claude Code writes them at session start and before each resumed turn. Sub-agent transcripts inherit their session's owner.
-2. An optional account log entry for the session and time.
-3. A configuration folder whose `projects` folder belongs to exactly one configuration folder.
+1. The account log decides first. It records the active account at every session start and prompt, so it sees automatic account switches.
+2. Without a log line, Claude Code's `session-owner` records decide. They name the account that created the session, even after it resumes under another account. Without the log, a switch is not visible. Sub-agent transcripts inherit their session's owner.
+3. A configuration folder whose `projects` folder belongs to exactly one configuration folder decides for tokens written after Mainframe first saw that folder's identity. Mainframe checks for other folders, including symlinks elsewhere in your home.
 4. Otherwise, **account unknown**.
 
-Recent Claude Code versions need no hook at all, even when accounts share a `projects` folder. The optional log helps with older versions, other tools that write the same format, and as a cross-check. Codex is attributed per Codex home folder, `~/.codex` or `CODEX_HOME`. The same folder on several machines is treated as one Codex account.
+Install the reference hook on every machine where you switch accounts. Evidence must exist when Mainframe scans the tokens, so run the hook from the start. A log line added later does not change tokens already counted. Delete `usage-index-v9.json` to recount them. Codex is attributed per Codex home folder, `~/.codex` or `CODEX_HOME`. The same folder on several machines is treated as one Codex account.
 
 The account log uses one JSON object per line, format version 1:
 
@@ -280,7 +280,7 @@ The account log uses one JSON object per line, format version 1:
 
 If both account fields are absent or null, the account is unknown from that time. The default path is `${XDG_STATE_HOME:-$HOME/.local/state}/mainframe/account-log.jsonl`. Set `MAINFRAME_ACCOUNT_LOG` to an absolute path to override it. The writer rotates a log over 4 MiB to the same path with `.1` appended. Mainframe reads both files. Each log file must be owned by you and must not be group- or world-writable. The hook creates private files and directories.
 
-To use the optional log, install `scripts/claude-account-log.py` on each machine you want to log. Add both hooks to `~/.claude/settings.json`, merging them with any settings and hooks already there. Replace the placeholder with the absolute path to the script on that machine:
+Install `scripts/claude-account-log.py` on each machine where you switch accounts. Add both hooks to `~/.claude/settings.json`, merging them with any settings and hooks already there. Replace the placeholder with the absolute path to the script on that machine:
 
 ```json
 {

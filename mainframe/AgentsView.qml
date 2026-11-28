@@ -255,7 +255,7 @@ Item {
                         }
                       }
                     }
-                    Text { textFormat: Text.PlainText; visible: !!card.modelData.summary && !!root.accountActivity.scope.partial; Layout.fillWidth: true; text: 'Some account data is incomplete or was ignored.'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; wrapMode: Text.Wrap }
+                    Text { objectName: 'agents-account-partial'; textFormat: Text.PlainText; visible: !!card.modelData.summary && !!root.accountActivity.scope.partial; Layout.fillWidth: true; text: root.accountActivity.scope.partialText || 'Some machines report incomplete data; totals may be low.'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; wrapMode: Text.Wrap }
                     Text { objectName: 'agents-activity-label'; textFormat: Text.PlainText; visible: card.showActivity; text: card.hasFleet ? 'TOKENS · ' + card.activity.length + ' DAYS (UTC) · ' + root.accountActivity.scope.short : 'MESSAGES · ' + card.activity.length + ' DAYS · THIS MACHINE'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10 }
                     Row {
                       visible: card.showActivity; Layout.fillWidth: true; Layout.preferredHeight: 25; spacing: 3

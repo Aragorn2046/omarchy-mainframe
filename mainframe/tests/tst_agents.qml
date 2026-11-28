@@ -332,6 +332,9 @@ TestCase {
     compare(summary.objectName, 'agents-fleet-summary')
     verify(findChild(summary, 'agents-fleet-footer').text.indexOf('unknown 5 = 35 tokens') >= 0)
     verify(findChild(summary, 'agents-unknown-bar') !== null)
+    view.accountActivity = AccountActivity.build([{host:'Machine',local:true,usage:{accounts:buckets,scanned_at:new Date(now).toISOString(),partial:true,reason:'index busy'}}], rows, now)
+    compare(findChild(repeater.itemAt(2), 'agents-account-partial').text, 'Some machines report incomplete data; totals may be low. (Machine: index busy)')
+    verify(findChild(repeater.itemAt(2), 'agents-account-partial').visible)
     view.accountActivity = AccountActivity.build([], [], now)
     compare(findChild(repeater.itemAt(1), 'agents-activity-label').text, 'MESSAGES · 1 DAYS · THIS MACHINE')
   }
