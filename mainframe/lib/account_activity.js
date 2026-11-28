@@ -7,7 +7,8 @@ function build(entries, cards, now) {
   entries = Array.isArray(entries) ? entries : []; cards = Array.isArray(cards) ? cards : [];
   var clock = now === undefined ? new Date() : new Date(now), dates = [], day = new Date(clock);
   for (var i = 13; i >= 0; i--) { day = new Date(clock); day.setUTCDate(day.getUTCDate() - i); dates.push(localDay(day)); }
-  var scope = {label:'', short:'', reported:[], stale:[], missing:[], partial:false}, remoteReported = false;
+  var scope = {label:'', short:'', reported:[], stale:[], missing:[], partial:false, ignored:0}, remoteReported = false;
+  function ignored(count) { scope.partial = true; scope.ignored += count || 1; }
   var keys = Object.create(null), providers = ['claude', 'codex'];
   entries.forEach(function(entry) {
     if (!object(entry)) return;
@@ -17,18 +18,34 @@ function build(entries, cards, now) {
     var scanned = Date.parse(usage.scanned_at);
     if (entry.status === 'offline' || !isFinite(scanned) || clock.getTime() - scanned > 45 * 60000) scope.stale.push(name);
     if (usage.partial || (object(usage.accounts_meta) && usage.accounts_meta.truncated)) scope.partial = true;
-    Object.keys(usage.accounts).sort().reverse().slice(0, 400).forEach(function(hour) {
-      if (!/^\d{4}-\d{2}-\d{2}T\d{2}$/.test(hour) || !object(usage.accounts[hour])) return;
-      var dt = new Date(hour + ':00:00Z'); if (!isFinite(dt.getTime()) || dt.toISOString().slice(0, 13) !== hour) return;
-      var date = hour.slice(0, 10); if (dates.indexOf(date) < 0) return;
-      Object.keys(usage.accounts[hour]).slice(0, 64).forEach(function(key) {
-        if (!/^(claude|codex):(?:(?:id|email|dir):[0-9a-f]{16}|unknown)$/.test(key)) return;
-        var fields = usage.accounts[hour][key]; if (!object(fields)) return;
+    var hours = Object.keys(usage.accounts).filter(function(hour) {
+      if (!/^\d{4}-\d{2}-\d{2}T\d{2}$/.test(hour)) { ignored(); return false; }
+      var dt = new Date(hour + ':00:00Z');
+      if (!isFinite(dt.getTime()) || dt.toISOString().slice(0, 13) !== hour || dates.indexOf(hour.slice(0, 10)) < 0 || !object(usage.accounts[hour])) { ignored(); return false; }
+      return true;
+    }).sort().reverse();
+    if (hours.length > 400) ignored(hours.length - 400);
+    hours.slice(0, 400).forEach(function(hour) {
+      var date = hour.slice(0, 10), valid = [];
+      Object.keys(usage.accounts[hour]).forEach(function(key) {
+        if (!/^(claude|codex):(?:(?:id|email|dir):[0-9a-f]{16}|unknown)$/.test(key)) { ignored(); return; }
+        var fields = usage.accounts[hour][key]; if (!object(fields)) { ignored(); return; }
         var provider = key.split(':')[0], names = provider === 'claude' ? ['input','output','cache_read','cache_write_5m','cache_write_1h'] : ['input','output','cached_input'];
+        var clean = {};
+        Object.keys(fields).forEach(function(field) {
+          var value = fields[field];
+          if (names.indexOf(field) < 0 || typeof value !== 'number' || !isFinite(value) || value < 0 || value > 1e13) { ignored(); return; }
+          clean[field] = value;
+        });
+        valid.push({key:key, provider:provider, fields:clean});
+      });
+      if (valid.length > 64) ignored(valid.length - 64);
+      valid.forEach(function(item, index) {
+        var key = index < 64 ? item.key : item.provider + ':rest';
         var byDay = keys[key] || (keys[key] = Object.create(null));
         var bucket = byDay[date] || (byDay[date] = {tokens:0, fields:{}});
-        names.forEach(function(field) {
-          var value = fields[field]; if (typeof value !== 'number' || !isFinite(value) || value < 0 || value > 1e13) return;
+        Object.keys(item.fields).forEach(function(field) {
+          var value = item.fields[field];
           bucket.fields[field] = (bucket.fields[field] || 0) + value;
           if (field !== 'cached_input') bucket.tokens += value;
         });
@@ -46,21 +63,32 @@ function build(entries, cards, now) {
   function series() { return {days:dates.map(function(date) { return {date:date, tokens:0, fields:{}}; }), total:0}; }
   function add(target, data) { target.days.forEach(function(d) { var source = data[d.date]; if (!source) return; d.tokens += source.tokens; target.total += source.tokens; Object.keys(source.fields).forEach(function(f) { d.fields[f] = (d.fields[f] || 0) + source.fields[f]; }); }); }
   var result = {dates:dates, cards:{}, aliases:{}, unknown:{claude:series(), codex:series()}, other:{claude:[], codex:[]}, peak:{claude:0,codex:0}, footer:{claude:{parts:[],unknown:0,other:0,total:0}, codex:{parts:[],unknown:0,other:0,total:0}}, scope:scope};
-  var unmatched = {claude:[], codex:[]};
+  var unmatched = {claude:[], codex:[]}, overflow = {claude:null, codex:null};
+  var parents = cards.map(function(_, i) { return i; }), owners = Object.create(null), keyOwners = Object.create(null);
+  function find(i) { while (parents[i] !== i) { parents[i] = parents[parents[i]]; i = parents[i]; } return i; }
+  cards.forEach(function(card, index) {
+    if (!object(card) || !Array.isArray(card.accountKeys)) return;
+    card.accountKeys.forEach(function(key) {
+      if (typeof key !== 'string' || key.split(':')[0] !== card.provider) return;
+      if (keyOwners[key] !== undefined) parents[find(index)] = find(keyOwners[key]);
+      else keyOwners[key] = index;
+    });
+  });
+  function rank(index) { var k = cards[index].accountKeys; return k.some(function(x) { return typeof x === 'string' && x.indexOf(':id:') >= 0; }) && k.some(function(x) { return typeof x === 'string' && x.indexOf(':email:') >= 0; }) ? 0 : 1; }
+  cards.forEach(function(card, index) {
+    if (!object(card) || !Array.isArray(card.accountKeys) || !card.accountKeys.length) return;
+    var group = find(index), current = owners[group], name = String(card.name || '').toLowerCase();
+    if (current === undefined || rank(index) < rank(current) || (rank(index) === rank(current) && (name < String(cards[current].name || '').toLowerCase() || (name === String(cards[current].name || '').toLowerCase() && index < current)))) owners[group] = index;
+  });
+  Object.keys(keyOwners).forEach(function(key) { keyOwners[key] = owners[find(keyOwners[key])]; });
+  cards.forEach(function(card, index) { if (object(card) && Array.isArray(card.accountKeys) && card.accountKeys.length && owners[find(index)] !== index) result.aliases[index] = {sameAccountAs:cards[owners[find(index)]].name || 'Agent'}; });
   Object.keys(keys).forEach(function(key) {
-    var provider = key.split(':')[0], matched = [];
-    cards.forEach(function(card, index) { if (object(card) && card.provider === provider && Array.isArray(card.accountKeys) && card.accountKeys.indexOf(key) >= 0) matched.push(index); });
+    var provider = key.split(':')[0], index = keyOwners[key];
     if (key === provider + ':unknown') add(result.unknown[provider], keys[key]);
-    else if (!matched.length) { var other = series(); add(other, keys[key]); unmatched[provider].push({key:key, data:keys[key], series:other}); }
+    else if (key === provider + ':rest') overflow[provider] = keys[key];
+    else if (index === undefined) { var other = series(); add(other, keys[key]); unmatched[provider].push({key:key, data:keys[key], series:other}); }
     else {
-      matched.sort(function(a, b) {
-        var ai = key.indexOf(':id:') >= 0 && cards[a].accountKeys.indexOf(key) >= 0 ? 0 : 1;
-        var bi = key.indexOf(':id:') >= 0 && cards[b].accountKeys.indexOf(key) >= 0 ? 0 : 1;
-        var an = String(cards[a].name || '').toLowerCase(), bn = String(cards[b].name || '').toLowerCase();
-        return ai - bi || (an < bn ? -1 : an > bn ? 1 : a - b);
-      });
-      var index = matched[0]; if (!result.cards[index]) result.cards[index] = series(); add(result.cards[index], keys[key]);
-      matched.slice(1).forEach(function(alias) { result.aliases[alias] = {sameAccountAs:cards[index].name || 'Agent'}; });
+      if (!result.cards[index]) result.cards[index] = series(); add(result.cards[index], keys[key]);
     }
   });
   providers.forEach(function(provider) {
@@ -70,6 +98,11 @@ function build(entries, cards, now) {
       if (index < 4) { item.series.label = 'Other account ' + (index + 1); result.other[provider].push(item.series); }
       else { if (index === 4) { var rest = series(); rest.label = 'Other accounts (rest)'; result.other[provider].push(rest); } add(result.other[provider][4], item.data); }
     });
+    if (overflow[provider]) {
+      var restSeries = result.other[provider].filter(function(item) { return item.label === 'Other accounts (rest)'; })[0];
+      if (!restSeries) { restSeries = series(); restSeries.label = 'Other accounts (rest)'; result.other[provider].push(restSeries); }
+      add(restSeries, overflow[provider]);
+    }
     Object.keys(result.cards).forEach(function(index) { if (cards[index].provider === provider) footer.parts.push({name:cards[index].name || 'Agent', total:result.cards[index].total}); });
     footer.unknown = result.unknown[provider].total; footer.other = result.other[provider].reduce(function(sum, item) { return sum + item.total; }, 0);
     footer.total = footer.parts.reduce(function(sum, part) { return sum + part.total; }, footer.unknown + footer.other);

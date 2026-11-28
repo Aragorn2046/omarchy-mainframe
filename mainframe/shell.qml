@@ -124,7 +124,7 @@ ShellRoot {
     if (!helpOpen && storageOpen && storageView.flick.visible) storageView.moveRow(step)
     else scrollActive(step > 0 ? "line-down" : "line-up")
   }
-  function refreshAgents(force, background) { if (quitting || (!agentsVisible && !background)) return; if (agentRefresh.running) { agentRefreshPending = true; agentRefreshForce = agentRefreshForce || force; agentRefreshPendingBackground = agentRefreshPendingBackground || !!background; return } var command = ["python3", Quickshell.shellDir + "/config_manager.py", "refresh"]; if (force) command.push("--force"); agentRefreshBackground = !!background; agentRefresh.command = command; agentRefresh.running = true }
+  function refreshAgents(force, background) { if (quitting || (!agentsVisible && !background)) return; if (agentRefresh.running) { agentRefreshPending = true; agentRefreshForce = agentRefreshForce || (!!force && !background); agentRefreshPendingBackground = agentRefreshPendingBackground || !!background; return } var command = ["python3", Quickshell.shellDir + "/config_manager.py", "refresh"]; if (force && !background) command.push("--force"); agentRefreshBackground = !!background; agentRefresh.command = command; agentRefresh.running = true }
   function configChanged(name, value) {
     var snapshots = configSnapshots
     if (snapshots[name] === value) return
@@ -194,9 +194,9 @@ ShellRoot {
   readonly property var fleetAccountActivity: {
     var dependency = fleetAccountClock
     var entries = [{host:fleet && fleet.localName || "this machine", usage:localUsage, local:true}]
-    var all = fleet && fleet.hosts ? fleet.hosts : []
+    var all = fleet && fleet.hosts ? fleet.hosts : [], sessions = (fleet && fleet.sessions) || {}
     for (var i = 0; i < all.length; i++) {
-      var session = fleet.sessions[all[i].ssh]
+      var session = sessions[all[i].ssh]
       var offline = session && (session.phase === "unreachable" || session.phase === "error")
       var report = remoteUsage[all[i].ssh]
       entries.push({host:all[i].name, usage:report ? report.usage : null, status:offline ? "offline" : "", local:false})
@@ -1388,7 +1388,7 @@ ShellRoot {
   }
   Process {
     id: agentRefresh
-    onExited: function(code, status) { if (shell.agentsVisible && !shell.quitting) { shell.agentStatus = code === 0 ? "" : "Usage update failed"; shell.loadAgents() } if (shell.agentRefreshPending && !shell.quitting) { var force = shell.agentRefreshForce, background = shell.agentRefreshPendingBackground; shell.agentRefreshPending = false; shell.agentRefreshForce = false; shell.agentRefreshPendingBackground = false; Qt.callLater(function() { shell.refreshAgents(force, background) }) } }
+    onExited: function(code, status) { if (shell.agentsVisible && !shell.quitting) { shell.agentStatus = code === 0 ? "" : "Usage update failed"; shell.loadAgents() } if (shell.agentRefreshPending && !shell.quitting) { var force = shell.agentRefreshForce && shell.agentsVisible, background = shell.agentRefreshPendingBackground && !force; shell.agentRefreshPending = false; shell.agentRefreshForce = false; shell.agentRefreshPendingBackground = false; Qt.callLater(function() { shell.refreshAgents(force, background) }) } }
   }
   Timer { interval: 600000; repeat: true; running: !shell.quitting; onTriggered: shell.refreshAgents(false, true) }
   Process {

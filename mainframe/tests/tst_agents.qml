@@ -335,6 +335,28 @@ TestCase {
     view.accountActivity = AccountActivity.build([], [], now)
     compare(findChild(repeater.itemAt(1), 'agents-activity-label').text, 'MESSAGES · 1 DAYS · THIS MACHINE')
   }
+  function test_fleet_zero_series_and_empty_activity() {
+    var now = Date.parse('2026-11-28T12:00:00Z')
+    var a = 'claude:id:0123456789abcdef', b = 'claude:id:1111111111111111', x = 'codex:dir:0123456789abcdef'
+    var rows = [{name:'A',category:'llm',provider:'claude',accountKeys:[a],showLocalStats:true,activity:[{count:5}]}, {name:'B',category:'llm',provider:'claude',showLocalStats:true,activity:[{count:2}]}, {name:'C',category:'llm',provider:'codex',accountKeys:[x],showLocalStats:true,activity:[]}]
+    var accounts = {}; accounts[b] = {input:1}; accounts[x] = {input:2}
+    view.rows = rows
+    compare(view.sectionData[0].cards[0], rows[0])
+    view.accountActivity = AccountActivity.build([{host:'Day',local:true,usage:{accounts:{'2026-11-28T12':accounts},scanned_at:new Date(now).toISOString()}}], rows, now)
+    var repeater = findChild(view, 'agents-cards-repeater')
+    compare(findChild(repeater.itemAt(0), 'agents-activity-label').text, 'TOKENS · 1 DAYS (UTC) · THIS MACHINE ONLY')
+    compare(findChild(repeater.itemAt(0), 'agents-activity-repeater').count, 1)
+    compare(findChild(repeater.itemAt(1), 'agents-activity-label').text, 'MESSAGES · 1 DAYS · THIS MACHINE')
+    var summary = repeater.itemAt(repeater.count - 1)
+    verify(findChild(summary, 'agents-codex-scope').visible)
+    compare(findChild(summary, 'agents-codex-scope').text, 'Codex is counted per Codex home folder.')
+    view.accountActivity = AccountActivity.build([{host:'Day',local:true,usage:{accounts:{},scanned_at:new Date(now).toISOString()}}], rows, now)
+    verify(!findChild(repeater.itemAt(0), 'agents-activity-label').visible)
+    compare(findChild(repeater.itemAt(0), 'agents-activity-repeater').count, 0)
+    view.accountActivity = AccountActivity.build([], [], now)
+    compare(findChild(repeater.itemAt(0), 'agents-activity-label').text, 'MESSAGES · 1 DAYS · THIS MACHINE')
+    verify(!findChild(repeater.itemAt(2), 'agents-activity-label').visible)
+  }
   function test_fleet_alias_and_other_strips() {
     var now = Date.parse('2026-11-28T12:00:00Z')
     var key = 'claude:id:0123456789abcdef'
