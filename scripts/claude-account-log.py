@@ -5,7 +5,6 @@ import signal
 
 if __name__ == '__main__':
     signal.signal(signal.SIGALRM, lambda _signum, _frame: os._exit(0))
-    signal.setitimer(signal.ITIMER_REAL, 0.06)
 
 import fcntl
 import stat
@@ -158,8 +157,19 @@ def extract_identity(data, truncated):
     key = b'"oauthAccount"'
     if not data.lstrip().startswith(b'{') or (not truncated and not data.rstrip().endswith(b'}')):
         raise ValueError('invalid root')
-    if b'\n' in data[:4096]:
-        marker = b'\n  ' + key
+    prefix = data[:4096]
+    opening = prefix.find(b'{')
+    indentation = None
+    if b'\n' in prefix and not prefix[opening + 1:prefix.find(b'\n', opening)].strip():
+        for line in prefix[prefix.find(b'\n', opening) + 1:].split(b'\n'):
+            if not line.strip():
+                continue
+            width = len(line) - len(line.lstrip(b' \t'))
+            if line[width:width + 1] == b'"':
+                indentation = line[:width]
+            break
+    if indentation is not None:
+        marker = b'\n' + indentation + key
         pos = data.find(marker)
         pos = pos + len(marker) if pos >= 0 else -1
     else:
@@ -409,7 +419,11 @@ def input_event():
 
 def run():
     now_ns = time.time_ns()
-    sid, event_name = input_event()
+    signal.setitimer(signal.ITIMER_REAL, 0.06)
+    try:
+        sid, event_name = input_event()
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
     event = {'SessionStart': 'start', 'UserPromptSubmit': 'prompt'}.get(event_name)
     if not valid_sid(sid) or not event:
         return
@@ -424,14 +438,13 @@ def run():
     if not safe_paths(paths):
         return
     state = load_state(state_path)
-    account, changed = identity(state)
+    signal.setitimer(signal.ITIMER_REAL, 0.06)
+    try:
+        account, changed = identity(state)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
     if account is None:
         return
-    if changed:
-        try:
-            write_state(state_path, state)
-        except (OSError, ValueError, TypeError):
-            pass
     uuid, email = account
     stamp = time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(now_ns // 1000000000)) + '.{:03d}Z'.format(now_ns // 1000000 % 1000)
     host = os.uname().nodename.split('.')[0]
@@ -444,6 +457,11 @@ def run():
                ',"account":' + quoted(email) + ',"host":' + quoted(host) + ',"harness":"claude-code"}\n').encode('ascii')
     if len(encoded) > 4096:
         return
+    if changed:
+        try:
+            write_state(state_path, state)
+        except (OSError, ValueError, TypeError):
+            pass
     lock = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_NONBLOCK | NOFOLLOW, 0o600)
     try:
         if not stat.S_ISREG(os.fstat(lock).st_mode):

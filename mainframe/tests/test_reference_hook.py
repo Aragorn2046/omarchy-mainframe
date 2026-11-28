@@ -102,7 +102,7 @@ class ReferenceHookTests(unittest.TestCase):
 
     def test_root_identity_and_duplicate_members(self):
         path = self.home / '.claude.json'
-        for indent in (None, 2):
+        for indent in (None, 1, 2, 4, '\t'):
             path.write_text(json.dumps({'x': {'oauthAccount': {'accountUuid': 'wrong'}},
                                         'oauthAccount': {'nested': {'emailAddress': 'wrong'},
                                                          'accountUuid': 'right', 'emailAddress': None}}, indent=indent))
