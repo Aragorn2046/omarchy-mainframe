@@ -127,3 +127,24 @@ test('partial message reports up to three known host reasons', () => {
   assert.equal(A.build([entry({'2026-11-28T12':{[c]:{input:-1}}})],[],now).scope.partialText,plain.scope.partialText);
   assert.equal(A.build([{host:'Absent',usage:{partial:true,reason:'lock unavailable'}}],[],now).scope.partialText,'Some machines report incomplete data; totals may be low. (Absent: lock unavailable)');
 });
+
+test('directory and unconflicted email identities group cards', () => {
+  const cases = [
+    [{name:'A',provider:'codex',accountKeys:[x]}, {name:'B',provider:'codex',accountKeys:[x]}],
+    [{name:'A',provider:'claude',accountKeys:[d]}, {name:'B',provider:'claude',accountKeys:[d]}],
+    [{name:'A',provider:'claude',accountKeys:[d]}, {name:'B',provider:'claude',accountKeys:[c,d]}]
+  ];
+  for (const rows of cases) {
+    const key=rows[0].accountKeys[0], result=A.build([entry({'2026-11-28T12':{[key]:{input:5}}})],rows,now);
+    assert.equal(Object.keys(result.cards).length,1); assert.equal(Object.keys(result.aliases).length,1);
+    assert.equal(result.footer[rows[0].provider].total,5);
+  }
+  const rows=[{name:'no id',provider:'claude',accountKeys:[d]}, {name:'A',provider:'claude',accountKeys:[c,d]}, {name:'B',provider:'claude',accountKeys:['claude:id:1111111111111111',d]}];
+  const result=A.build([entry({'2026-11-28T12':{[d]:{input:7}}})],rows,now);
+  assert.equal(result.other.claude[0].label,'Other account (ambiguous e-mail)');
+  assert.deepEqual(result.aliases,{});
+});
+test('scope distinguishes missing reports and missing account logs', () => {
+  const result=A.build([{host:'No log',usage:{accounts:{},accounts_meta:{log:'absent'}}},{host:'OK',usage:{accounts:{},accounts_meta:{log:'ok'}}},{host:'Old',usage:{days:{}}}],[],now);
+  assert.deepEqual(result.scope.untracked,['No log']); assert.deepEqual(result.scope.missing,['Old']);
+});

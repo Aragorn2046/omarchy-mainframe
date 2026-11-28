@@ -289,47 +289,54 @@ def account_key(provider, kind, value):
 
 
 def account_keys(record):
-    if not isinstance(record, dict) or not isinstance(record.get('dir'), str) or not record['dir']:
-        return []
     d = identity(record)
-    if not d or d.get('provider') not in ('claude', 'codex') or not isinstance(d.get('dir'), str) or not d['dir']:
-        return []
+    if not d or d.get('provider') not in ('claude', 'codex'):
+        return [], None
+    if not isinstance(record.get('dir'), str) or not record['dir'] or not isinstance(d.get('dir'), str) or not d['dir']:
+        return [], 'no-identity'
     try:
         directory = realpath(os.path.expanduser(d['dir']))
         home = realpath(str(Path.home()))
         if d['provider'] == 'codex':
             relative = os.path.relpath(directory, home)
             value = '~/' + relative if relative != '..' and not relative.startswith('../') else directory
-            return [account_key('codex', 'dir', value)]
+            return [account_key('codex', 'dir', value)], 'ok'
         path = os.path.join(directory, '.claude.json')
         if not os.path.exists(path) and directory == realpath(os.path.join(home, '.claude')):
             path = os.path.join(home, '.claude.json')
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        except FileNotFoundError:
+            return [], 'no-identity'
         with os.fdopen(fd, 'rb') as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode): return []
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode): return [], 'identity-unreadable'
             data = stream.read(8 * 1024 * 1024 + 1)
-        if len(data) > 8 * 1024 * 1024: return []
+        if len(data) > 8 * 1024 * 1024: return [], 'identity-too-large'
         data = json.loads(data)
         oauth = data.get('oauthAccount') if isinstance(data, dict) else None
-        if not isinstance(oauth, dict): return []
-        return [account_key('claude', kind, value) for kind, value in
+        if not isinstance(oauth, dict): return [], 'no-identity'
+        keys = [account_key('claude', kind, value) for kind, value in
                 (('id', oauth.get('accountUuid')), ('email', oauth.get('emailAddress')))
                 if isinstance(value, str) and value.strip()]
+        return keys, 'ok' if keys else 'no-identity'
     except (OSError, ValueError, TypeError, UnicodeError, RecursionError):
-        return []
+        return [], 'identity-unreadable'
 
 
 for item, raw in merged:
     if isinstance(raw, dict):
-        had_keys = 'accountKeys' in raw
+        had_keys = 'accountKeys' in raw or 'accountKeysStatus' in raw
         raw.pop('accountKeys', None)
+        raw.pop('accountKeysStatus', None)
         try:
-            keys = account_keys(raw)
+            keys, status = account_keys(raw)
         except Exception:
-            keys = []
+            keys, status = [], 'identity-unreadable'
         if keys:
             raw['accountKeys'] = keys
-        if keys or had_keys:
+        if status is not None:
+            raw['accountKeysStatus'] = status
+        if keys or status is not None or had_keys:
             item['raw'] = json.dumps(raw, ensure_ascii=True)
 
 def _history_number(value):

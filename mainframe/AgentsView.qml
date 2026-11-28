@@ -23,11 +23,12 @@ Item {
   }
   function fleetFooter(provider) {
     var footer = accountActivity.footer[provider]
-    if (!footer.total) return 'No tokens recorded in this window.'
+    if (!(accountActivity.scope.reported || []).length) return 'Per-account usage unavailable: no machine reports it yet.'
+    if (!footer.total) return 'No tokens recorded in this window.' + ((accountActivity.scope.missing || []).length ? ' (missing: ' + accountActivity.scope.missing.join(', ') + ')' : '')
     var parts = (footer.parts || []).map(function(part) { return part.name + ' ' + Agents.units(part.total) })
     if (footer.unknown) parts.push('unknown ' + Agents.units(footer.unknown))
     if (footer.other) parts.push('other ' + Agents.units(footer.other))
-    return parts.join(' + ') + ' = ' + Agents.units(footer.total) + ' tokens'
+    return parts.join(' + ') + ' = ' + Agents.units(footer.total) + ' tokens' + ((accountActivity.scope.missing || []).length ? ' (missing: ' + accountActivity.scope.missing.join(', ') + ')' : '')
   }
   readonly property var reportingHosts: (fleetLiveAgents.hosts || []).filter(function(host) { return host.status === 'reporting' })
   readonly property var missingHosts: (fleetLiveAgents.hosts || []).filter(function(host) { return host.status !== 'reporting' })
@@ -232,6 +233,7 @@ Item {
                     Text { textFormat: Text.PlainText; visible: !card.modelData.broken && !card.modelData.sharedStatsWith && !!card.modelData.showLocalStats; Layout.fillWidth: true; text: 'Today  ' + Agents.units(card.modelData.prompts) + ' prompts · ' + Agents.units(card.modelData.sessions) + ' sessions · ' + Agents.units(card.modelData.tokens) + ' tokens'; color: root.ink; font.family: 'monospace'; font.pixelSize: 11; elide: Text.ElideRight }
                     Text { objectName: 'agents-fleet-scope'; textFormat: Text.PlainText; visible: !!card.modelData.summary; Layout.fillWidth: true; text: root.accountActivity.scope.label || ''; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
                     Text { objectName: 'agents-fleet-footer'; textFormat: Text.PlainText; visible: !!card.modelData.summary; Layout.fillWidth: true; text: card.modelData.summary ? root.fleetFooter(card.modelData.provider) : ''; color: root.ink; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
+                    Text { objectName: 'agents-fleet-untracked'; textFormat: Text.PlainText; visible: !!card.modelData.summary && !!(root.accountActivity.scope.untracked || []).length; Layout.fillWidth: true; text: 'Account switches not tracked on: ' + (root.accountActivity.scope.untracked || []).join(', ') + ' (no account log).'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; wrapMode: Text.Wrap }
                     Text { objectName: 'agents-codex-scope'; textFormat: Text.PlainText; visible: !!card.modelData.summary && card.modelData.provider === 'codex'; Layout.fillWidth: true; text: 'Codex is counted per Codex home folder.'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; wrapMode: Text.Wrap }
                     Repeater {
                       model: card.modelData.summary ? 1 + (root.accountActivity.other[card.modelData.provider] || []).length : 0
@@ -256,7 +258,7 @@ Item {
                       }
                     }
                     Text { objectName: 'agents-account-partial'; textFormat: Text.PlainText; visible: !!card.modelData.summary && !!root.accountActivity.scope.partial; Layout.fillWidth: true; text: root.accountActivity.scope.partialText || 'Some machines report incomplete data; totals may be low.'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; wrapMode: Text.Wrap }
-                    Text { objectName: 'agents-activity-label'; textFormat: Text.PlainText; visible: card.showActivity; text: card.hasFleet ? 'TOKENS · ' + card.activity.length + ' DAYS (UTC) · ' + root.accountActivity.scope.short : 'MESSAGES · ' + card.activity.length + ' DAYS · THIS MACHINE'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10 }
+                    Text { objectName: 'agents-activity-label'; textFormat: Text.PlainText; visible: card.showActivity; text: card.hasFleet ? 'TOKENS · ' + card.activity.length + ' DAYS (UTC) · ' + root.accountActivity.scope.short : 'MESSAGES · ' + card.activity.length + ' DAYS · THIS MACHINE' + (card.modelData.accountKeysStatus && card.modelData.accountKeysStatus !== 'ok' ? ' · no account identity' : ''); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10 }
                     Row {
                       visible: card.showActivity; Layout.fillWidth: true; Layout.preferredHeight: 25; spacing: 3
                       property real peak: card.hasFleet ? Math.max(1, root.accountActivity.peak[card.modelData.provider] || 0) : Math.max(1, ...card.activity.map(function(day) { return day && Number(day.count) || 0 }))

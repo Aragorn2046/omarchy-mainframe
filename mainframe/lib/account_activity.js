@@ -18,7 +18,7 @@ function build(entries, cards, now) {
   entries = Array.isArray(entries) ? entries : []; cards = Array.isArray(cards) ? cards : [];
   var clock = now === undefined ? new Date() : new Date(now), dates = [], day = new Date(clock);
   for (var i = 13; i >= 0; i--) { day = new Date(clock); day.setUTCDate(day.getUTCDate() - i); dates.push(localDay(day)); }
-  var scope = {label:'', short:'', reported:[], stale:[], missing:[], partial:false, ignored:0, partialText:''}, partialReasons = [], remoteReported = false;
+  var scope = {label:'', short:'', reported:[], stale:[], missing:[], untracked:[], partial:false, ignored:0, partialText:''}, partialReasons = [], remoteReported = false;
   function ignored(count) { scope.partial = true; scope.ignored += count || 1; }
   var keys = Object.create(null), providers = ['claude', 'codex'];
   var parents = cards.map(function(_, i) { return i; }), owners = Object.create(null), idOwners = Object.create(null);
@@ -31,6 +31,26 @@ function build(entries, cards, now) {
       if (idOwners[key] !== undefined) parents[find(index)] = find(idOwners[key]);
       else idOwners[key] = index;
     });
+  });
+  // Join shared directory keys, then e-mail keys only when all associated IDs agree.
+  var secondary = Object.create(null);
+  cards.forEach(function(card, index) {
+    if (!object(card) || !Array.isArray(card.accountKeys)) return;
+    card.accountKeys.forEach(function(key) {
+      if (typeof key !== 'string' || key.split(':')[0] !== card.provider || !/:(dir|email):/.test(key)) return;
+      (secondary[key] || (secondary[key] = [])).push(index);
+    });
+  });
+  Object.keys(secondary).filter(function(key) { return key.indexOf(':dir:') >= 0; }).forEach(function(key) {
+    var members = secondary[key]; members.forEach(function(i) { parents[find(i)] = find(members[0]); });
+  });
+  Object.keys(secondary).filter(function(key) { return key.indexOf(':email:') >= 0; }).sort().forEach(function(key) {
+    var members = secondary[key], ids = Object.create(null), roots = members.map(find);
+    cards.forEach(function(card, i) {
+      if (roots.indexOf(find(i)) < 0 || !object(card) || !Array.isArray(card.accountKeys)) return;
+      card.accountKeys.forEach(function(id) { if (typeof id === 'string' && id.split(':')[0] === card.provider && id.indexOf(':id:') >= 0) ids[id] = true; });
+    });
+    if (Object.keys(ids).length <= 1) members.forEach(function(i) { parents[find(i)] = find(members[0]); });
   });
   function rank(index) { var k = cards[index].accountKeys; return k.some(function(x) { return typeof x === 'string' && x.indexOf(':id:') >= 0; }) && k.some(function(x) { return typeof x === 'string' && x.indexOf(':email:') >= 0; }) ? 0 : 1; }
   cards.forEach(function(card, index) {
@@ -54,7 +74,7 @@ function build(entries, cards, now) {
     var name = typeof entry.host === 'string' && entry.host ? entry.host : 'this machine', usage = entry.usage;
     if (object(usage) && usage.partial && typeof usage.reason === 'string' && usage.reason.trim() && partialReasons.length < 3) partialReasons.push(name + ': ' + usage.reason.trim());
     if (!object(usage) || !object(usage.accounts)) { if (object(usage) && usage.partial) scope.partial = true; scope.missing.push(name); return; }
-    scope.reported.push(name); if (!entry.local) remoteReported = true;
+    scope.reported.push(name); if (!object(usage.accounts_meta) || usage.accounts_meta.log !== 'ok') scope.untracked.push(name); if (!entry.local) remoteReported = true;
     var scanned = Date.parse(usage.scanned_at);
     if (entry.status === 'offline' || !isFinite(scanned) || clock.getTime() - scanned > 45 * 60000) scope.stale.push(name);
     if (usage.partial || (object(usage.accounts_meta) && usage.accounts_meta.truncated)) scope.partial = true;
