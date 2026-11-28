@@ -7,7 +7,7 @@ const H = require('../lib/hosts.js');
 const now = Date.parse('2026-11-01T12:00:00Z');
 test('empty, malformed and unknown schema files are independent', () => {
   const empty = A.parse('{}', 'empty.json', now);
-  assert.equal(empty.name, 'empty.json'); assert.equal(empty.tokens, 0); assert.equal(empty.activity.length, 14);
+  assert.equal(empty.name, 'empty.json'); assert.equal(empty.tokens, 0); assert.equal(empty.activity.length, 0);
   assert.equal(A.parse('{', 'bad.json', now).broken, true);
   assert.equal(A.parse('[]', 'bad.json', now).broken, true);
   const next = A.parse(JSON.stringify({schemaVersion:999, name:'Future', extra:{a:1}, todayTotalTokens:19}), 'x', now);
@@ -25,7 +25,7 @@ test('limit thresholds, reset, units and staleness', () => {
 test('sort, models, activity and help are safe', () => {
   assert.deepEqual(A.sorted([{name:'Z'},{name:'a'}]).map(x=>x.name), ['a','Z']);
   const c = A.parse(JSON.stringify({name:'a', authHelpText:'Bearer: secret123', recentDays:[{date:'2026-11-01',messageCount:3}], modelUsage:{m:{inputTokens:100,outputTokens:20,cacheReadInputTokens:8,cacheCreationInputTokens:2}}}), 'x', now);
-  assert.equal(c.help, '[redacted]'); assert.equal(c.activity[13].count, 3); assert.equal(c.models[0].cache, 10);
+  assert.equal(c.help, '[redacted]'); assert.equal(c.activity[0].count, 3); assert.equal(c.models[0].cache, 10);
 });
 test('redacts credentials in every displayed agent-file string', () => {
   const secrets = [
@@ -419,4 +419,13 @@ test('bands stay in bounds and headings protect their columns at representative 
   const empty = A.pack([{key:'empty', headingHeight:20, cardHeights:[]}], 900);
   assert.deepEqual(empty.blocks[0], {key:'empty', x:0, y:0, width:0, heading:{x:0, y:0, width:0}, cards:[]});
   assert.equal(empty.height, 0);
+});
+
+test('account keys are validated and local activity starts at first day', () => {
+  const key = 'claude:id:0123456789abcdef';
+  const card = A.parse(JSON.stringify({accountKeys:[key, 'claude:unknown', 2, ...Array(10).fill(key)]}), 'x', now);
+  assert.deepEqual(card.accountKeys, Array(8).fill(key));
+  assert.deepEqual(A.activity([{date:'2026-10-30', messageCount:4}], now).map(x => x.count), [4, 0, 0]);
+  assert.equal(A.activity([{date:'2026-01-01', messageCount:1}], now).length, 14);
+  assert.equal(A.sections([{name:'A',category:'llm',provider:'claude',summary:true},{name:'Z',category:'llm',provider:'claude'}])[0].cards[1].summary, true);
 });

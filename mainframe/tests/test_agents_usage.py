@@ -450,5 +450,28 @@ class SharedHistoryTest(unittest.TestCase):
             data = [json.loads(item['raw']) for item in json.loads(result.stdout)]
             self.assertNotIn('sharedStatsWith', data[1])
 
+class AccountKeysTest(unittest.TestCase):
+    def test_keys_are_emitted_without_modifying_records(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); cache = root / 'cache/mainframe/agents'; cache.mkdir(parents=True)
+            default = root / '.claude'; default.mkdir()
+            slot = root / 'slot'; slot.mkdir()
+            missing = root / 'missing'; missing.mkdir()
+            (root / '.claude.json').write_text(json.dumps({'oauthAccount':{'accountUuid':' ID ONE ', 'emailAddress':'One@Example.com'}}))
+            (slot / '.claude.json').write_text(json.dumps({'oauthAccount':{'emailAddress':'slot@example.com'}}))
+            records = [{'id':'a','name':'A','provider':'claude','dir':str(default)}, {'id':'b','name':'B','provider':'claude','dir':str(slot)}, {'id':'c','name':'C','provider':'claude','dir':str(missing)}, {'id':'d','name':'D','provider':'codex','dir':str(root / '.codex')}]
+            for record in records: (cache / (record['id'] + '.json')).write_text(json.dumps(record))
+            before = {p.name:p.read_bytes() for p in cache.iterdir()}
+            env = dict(os.environ, HOME=str(root), XDG_STATE_HOME=str(root / 'state'), XDG_CACHE_HOME=str(root / 'cache'))
+            result = subprocess.run(['python3', str(SCRIPT)], env=env, capture_output=True, text=True, check=True)
+            output = {r['id']:r for r in (json.loads(item['raw']) for item in json.loads(result.stdout))}
+            def key(provider, kind, value): return provider + ':' + kind + ':' + hashlib.sha256((kind + '\0' + value.strip().lower()).encode()).hexdigest()[:16]
+            self.assertEqual(output['a']['accountKeys'], [key('claude','id','ID ONE'),key('claude','email','One@Example.com')])
+            self.assertEqual(output['b']['accountKeys'], [key('claude','email','slot@example.com')])
+            self.assertNotIn('accountKeys', output['c'])
+            self.assertEqual(output['d']['accountKeys'], [key('codex','dir','~/.codex')])
+            self.assertEqual(before, {p.name:p.read_bytes() for p in cache.iterdir()})
+
 if __name__ == '__main__':
     unittest.main()

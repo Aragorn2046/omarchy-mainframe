@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read usage files only. Do not follow file symlinks outside the usage directory."""
 import json
+import hashlib
 import math
 import os
 from pathlib import Path
@@ -282,6 +283,52 @@ for item, raw in merged:
     current_shared = {key: raw[key] for key in ('sharedStatsWith', 'sharedProjectsFolder') if key in raw} if isinstance(raw, dict) else {}
     if original_shared != current_shared:
         item['raw'] = json.dumps(raw, ensure_ascii=True)
+def account_key(provider, kind, value):
+    digest = hashlib.sha256((kind + "\0" + value.strip().lower()).encode('utf-8')).hexdigest()[:16]
+    return provider + ':' + kind + ':' + digest
+
+
+def account_keys(record):
+    if not isinstance(record, dict) or not isinstance(record.get('dir'), str) or not record['dir']:
+        return []
+    d = identity(record)
+    if not d or d.get('provider') not in ('claude', 'codex') or not isinstance(d.get('dir'), str) or not d['dir']:
+        return []
+    try:
+        directory = realpath(os.path.expanduser(d['dir']))
+        home = realpath(str(Path.home()))
+        if d['provider'] == 'codex':
+            relative = os.path.relpath(directory, home)
+            value = '~/' + relative if relative != '..' and not relative.startswith('../') else directory
+            return [account_key('codex', 'dir', value)]
+        path = os.path.join(directory, '.claude.json')
+        if not os.path.exists(path) and directory == realpath(os.path.join(home, '.claude')):
+            path = os.path.join(home, '.claude.json')
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode): return []
+            data = stream.read(8 * 1024 * 1024 + 1)
+        if len(data) > 8 * 1024 * 1024: return []
+        data = json.loads(data)
+        oauth = data.get('oauthAccount') if isinstance(data, dict) else None
+        if not isinstance(oauth, dict): return []
+        return [account_key('claude', kind, value) for kind, value in
+                (('id', oauth.get('accountUuid')), ('email', oauth.get('emailAddress')))
+                if isinstance(value, str) and value.strip()]
+    except (OSError, ValueError, TypeError, UnicodeError, RecursionError):
+        return []
+
+
+for item, raw in merged:
+    if isinstance(raw, dict):
+        had_keys = 'accountKeys' in raw
+        raw.pop('accountKeys', None)
+        keys = account_keys(raw)
+        if keys:
+            raw['accountKeys'] = keys
+        if keys or had_keys:
+            item['raw'] = json.dumps(raw, ensure_ascii=True)
+
 def _history_number(value):
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         return False
