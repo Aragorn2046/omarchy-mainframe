@@ -370,7 +370,20 @@ TestCase {
     var summary = repeater.itemAt(1)
     compare(summary.objectName, 'agents-fleet-summary')
     verify(findChild(summary, 'agents-fleet-scope').text.indexOf('missing Old host') >= 0)
-    compare(findChild(summary, 'agents-fleet-footer').text, 'No tokens recorded in this window.')
+    compare(findChild(summary, 'agents-fleet-footer').text, 'Per-account usage unavailable: no machine reports it yet.')
+  }
+  function test_account_status_and_scope_messages() {
+    var now = Date.parse('2026-11-28T12:00:00Z')
+    var key = 'claude:id:0123456789abcdef'
+    var rows = [{name:'A',category:'llm',provider:'claude',accountKeys:[key]}, {name:'B',category:'llm',provider:'claude',accountKeysStatus:'identity-unreadable',showLocalStats:true,activity:[{count:1}]}]
+    var accounts = {}; accounts[key] = {input:10}
+    view.rows = rows
+    view.accountActivity = AccountActivity.build([{host:'Here',local:true,usage:{accounts:{'2026-11-28T12':accounts},accounts_meta:{log:'absent'},scanned_at:new Date(now).toISOString()}},{host:'Away',usage:{days:{}}}],rows,now)
+    var repeater = findChild(view, 'agents-cards-repeater'), summary = repeater.itemAt(2)
+    compare(findChild(repeater.itemAt(1), 'agents-activity-label').text, 'MESSAGES · 1 DAYS · THIS MACHINE · no account identity')
+    compare(findChild(summary, 'agents-fleet-untracked').text, 'Account switches not tracked on: Here (no account log).')
+    verify(findChild(summary, 'agents-fleet-untracked').visible)
+    verify(findChild(summary, 'agents-fleet-footer').text.endsWith(' (missing: Away)'))
   }
   function test_fleet_alias_and_other_strips() {
     var now = Date.parse('2026-11-28T12:00:00Z')

@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -101,6 +102,7 @@ class AccountEndToEnd(unittest.TestCase):
         self.assertEqual({k: v for k, v in measured.items() if v},
                          {k: v for k, v in attributed.items() if v})
 
+    @unittest.skipUnless(shutil.which('node'), 'node required')
     def test_hook_switch_overrides_stale_owner_and_cards(self):
         self.transcript()
         self.assertEqual(self.hook(None, -300)['account_id'], self.a)
@@ -129,6 +131,51 @@ process.stdout.write(JSON.stringify({cards:result.cards,footer:result.footer.cla
         self.assertEqual(ui['footer']['total'], 2 * sum(self.totals(result).values()))
         self.assertEqual(ui['footer']['unknown'], 0)
         self.assertEqual(ui['footer']['other'], 0)
+
+    def test_incremental_switch_preserves_prior_attribution(self):
+        self.transcript()
+        path = self.projects / 'S.jsonl'
+        lines = path.read_text().splitlines(keepends=True)
+        # Keep the owner and first two token records for the first scan.
+        path.write_text(''.join(lines[:3]))
+        self.hook(None, -300)
+        first = self.scan()
+        self.assertEqual(self.totals(first), {key('id', self.a): 33})
+        self.hook(self.b_dir, -155)
+        with path.open('a') as stream:
+            stream.writelines(lines[3:])
+        second = self.scan()
+        self.assertEqual(self.totals(second), {key('id', self.a): 33, key('id', self.b): 77})
+        self.assert_conservation(second)
+
+    @unittest.skipUnless(shutil.which('node'), 'node required')
+    def test_two_independent_collectors_match_on_either_desktop(self):
+        self.transcript()
+        self.hook(None, -300)
+        self.hook(self.b_dir, -155)
+        first = self.scan()
+        host2 = self.home / 'second-home'
+        projects = host2 / '.claude/projects'
+        projects.mkdir(parents=True)
+        self.identity(host2 / '.claude.json', self.a, self.a_email)
+        (projects / 'S.jsonl').write_text((self.projects / 'S.jsonl').read_text())
+        state2, cache2 = host2 / 'state', host2 / 'cache'
+        (state2 / 'mainframe').mkdir(parents=True)
+        (state2 / 'mainframe/account-log.jsonl').write_text((self.state / 'mainframe/account-log.jsonl').read_text())
+        with patch.dict(os.environ, {'HOME': str(host2), 'XDG_STATE_HOME': str(state2)}, clear=True):
+            second = collector.usage_scan(host2, str(cache2), now=self.now)
+        self.assert_conservation(first)
+        self.assert_conservation(second)
+        cards = [{'name':'A','provider':'claude','accountKeys':[key('id', self.a)]}, {'name':'B','provider':'claude','accountKeys':[key('id', self.b)]}]
+        script = """const fs=require('fs'), A=require(process.argv[1]), d=JSON.parse(fs.readFileSync(0,'utf8'));
+const left=A.build(A.entriesFor('One',d.first,[{name:'Two',ssh:'two'}],{two:{usage:d.second}},{}),d.cards,d.now);
+const right=A.build(A.entriesFor('Two',d.second,[{name:'One',ssh:'one'}],{one:{usage:d.first}},{}),d.cards,d.now);
+process.stdout.write(JSON.stringify({left:{cards:left.cards,footer:left.footer},right:{cards:right.cards,footer:right.footer}}));"""
+        proc = subprocess.run(['node', '-e', script, str(ROOT / 'mainframe/lib/account_activity.js')], input=json.dumps({'first': first, 'second': second, 'cards': cards, 'now': self.now.isoformat()}), text=True, capture_output=True, check=True, timeout=10)
+        ui = json.loads(proc.stdout)
+        self.assertEqual(ui['left'], ui['right'])
+        self.assertEqual(ui['left']['cards']['0']['total'], 66)
+        self.assertEqual(ui['left']['cards']['1']['total'], 154)
 
     def test_without_log_switch_is_invisible(self):
         self.transcript()

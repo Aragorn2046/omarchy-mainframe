@@ -451,6 +451,16 @@ test('bands stay in bounds and headings protect their columns at representative 
   assert.equal(empty.height, 0);
 });
 
+test('account key status accepts only known values', () => {
+  for (const status of ['ok', 'no-identity', 'identity-too-large', 'identity-unreadable']) {
+    assert.equal(A.parse(JSON.stringify({accountKeysStatus:status}), 'x', now).accountKeysStatus, status);
+  }
+  for (const status of ['invalid', 'OK', null, 1, ['ok']]) {
+    assert.equal(A.parse(JSON.stringify({accountKeysStatus:status}), 'x', now).accountKeysStatus, '');
+  }
+  assert.equal(A.parse('{}', 'x', now).accountKeysStatus, '');
+});
+
 test('account keys are validated and local activity starts at first day', () => {
   const key = 'claude:id:0123456789abcdef';
   const card = A.parse(JSON.stringify({accountKeys:[key, 'claude:unknown', 2, ...Array(10).fill(key)]}), 'x', now);

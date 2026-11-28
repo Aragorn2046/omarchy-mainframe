@@ -286,7 +286,7 @@ runpy.run_path(sys.argv[1], run_name="__main__")
                 (cache / (record['id'] + '.json')).write_text(json.dumps(record))
             env = dict(os.environ, HOME=str(root), XDG_STATE_HOME=str(root / 'state'), XDG_CACHE_HOME=str(root / 'cache'))
             result = subprocess.run(['python3', str(SCRIPT)], env=env, capture_output=True, text=True, check=True)
-            self.assertEqual(sorted((json.loads(item['raw']) for item in json.loads(result.stdout)), key=lambda d: d['id']), expected)
+            self.assertEqual(sorted((json.loads(item['raw']) for item in json.loads(result.stdout)), key=lambda d: d['id']), [dict(record, accountKeysStatus='no-identity') for record in expected])
 
     def test_shared_projects_are_marked_only_for_matching_realpaths(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -492,6 +492,7 @@ class AccountKeysTest(unittest.TestCase):
             self.assertEqual(output['default']['accountKeys'], [key('claude','id','Fallback')])
             self.assertEqual(output['external']['accountKeys'], [key('codex','dir',str((Path(outside) / 'codex').resolve()))])
             for name in ('fifo','large','deep','missing'): self.assertNotIn('accountKeys', output[name])
+            self.assertEqual({name: output[name]['accountKeysStatus'] for name in ('fifo','large','deep','missing','alias','external')}, {'fifo':'identity-unreadable','large':'identity-too-large','deep':'no-identity','missing':'no-identity','alias':'ok','external':'ok'})
 
     def test_account_key_exception_preserves_all_limits(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,5 +1,7 @@
 # Mainframe
 
+[![CI](https://github.com/Aragorn2046/omarchy-mainframe/actions/workflows/ci.yml/badge.svg)](https://github.com/Aragorn2046/omarchy-mainframe/actions/workflows/ci.yml)
+
 **A beautiful, theme-aware system monitor for [Omarchy](https://omarchy.org).** Every core, memory, GPU, disk,
 network, battery and your busiest apps, on one screen, at once. Other machines get a tab. No 1991 terminal look.
 
@@ -61,11 +63,9 @@ Not yet tested on AMD hardware. If you run Mainframe on an AMD CPU or GPU, pleas
 ## Install
 
 ```bash
-git clone <repository-url> ~/.local/share/omarchy-mainframe
+git clone https://github.com/Aragorn2046/omarchy-mainframe.git ~/.local/share/omarchy-mainframe
 ~/.local/share/omarchy-mainframe/install.sh
 ```
-
-Replace `<repository-url>` with the URL of this repository.
 
 The installer links `~/.config/quickshell/mainframe` to the cloned `mainframe/` folder. It replaces only an older
 Mainframe link or a broken link at that path, and refuses anything else (a real folder, a file, or a link to another
@@ -223,6 +223,8 @@ Add Claude and Codex accounts in the settings overlay or `$XDG_CONFIG_HOME/mainf
 
 For a second Claude account, use a separate configuration folder. Start Claude with `CLAUDE_CONFIG_DIR=~/.claude-work claude` and sign in there. Use that folder in the account record. Claude and Codex use the Omarchy collectors with an isolated cache for each account. Mainframe does not store or send provider credentials.
 
+A usage JSON file can set `category` to `llm`, `video`, `image`, `voice` or `other`. This is case-insensitive; otherwise Mainframe infers the category.
+
 A command account runs a JSON argument list. The command prints one usage JSON record. For example, save this complete script as `/absolute/path/to/usage.py`. Replace the example URL and response field names with those of your provider. Set `PROVIDER_USAGE_TOKEN` in Mainframe's environment before starting it. Keep the token out of the script and account configuration.
 
 ```python
@@ -254,7 +256,7 @@ Records refresh every ten minutes while Mainframe runs. On opening Agents, Omarc
 
 ### Per-account usage across machines
 
-Account bars show daily transcript tokens from every reporting machine. Claude counts input, output, cache read and cache write tokens. Codex counts input and output tokens. Days are UTC calendar days, and the label shows `(UTC)`, so every desktop shows the same numbers.
+Account bars show daily transcript tokens from every reporting machine. Claude counts input, output, cache read and cache write tokens. Codex counts input + output tokens (cached input is part of input). Days are UTC calendar days, and the label shows `(UTC)`, so every desktop shows the same numbers.
 
 Mainframe decides the account in this order:
 
@@ -278,26 +280,26 @@ The account log uses one JSON object per line, format version 1:
 | `account` | No | Account email or another stable label |
 | `host`, `harness`, `source` | No | Optional informational strings; `source` can be `backfill` |
 
-If both account fields are absent or null, the account is unknown from that time. The default path is `${XDG_STATE_HOME:-$HOME/.local/state}/mainframe/account-log.jsonl`. Set `MAINFRAME_ACCOUNT_LOG` to an absolute path to override it. The writer rotates a log over 4 MiB to the same path with `.1` appended. Mainframe reads both files. Each log file must be owned by you and must not be group- or world-writable. The hook creates private files and directories.
+If both account fields are absent or null, the account is unknown from that time. The default path is `${XDG_STATE_HOME:-$HOME/.local/state}/mainframe/account-log.jsonl`. Set `MAINFRAME_ACCOUNT_LOG` to an absolute path to override it. Set any `MAINFRAME_ACCOUNT_LOG` or `XDG_STATE_HOME` override for non-interactive SSH sessions on that machine too, because the collector runs there over SSH. Otherwise it reads the default path. The writer rotates a log over 4 MiB to the same path with `.1` appended. Mainframe reads both files. Each log file must be owned by you and must not be group- or world-writable. The hook creates private files and directories.
 
-Install `scripts/claude-account-log.py` on each machine where you switch accounts. Add both hooks to `~/.claude/settings.json`, merging them with any settings and hooks already there. Replace the placeholder with the absolute path to the script on that machine:
+Install `scripts/claude-account-log.py` on each machine where you switch accounts. Register both hooks in `settings.json` in every Claude config folder, merging them with existing settings and hooks. A slot folder whose `settings.json` is a symlink to the main one is covered by that registration. With a partial install, an account switch is not visible and later tokens go to the session’s creator account. Replace the placeholder with the absolute path to the script on that machine:
 
 ```json
 {
   "hooks": {
-    "SessionStart": [{"hooks": [{"type": "command", "command": "python3 /absolute/path/to/claude-account-log.py"}]}],
-    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "python3 /absolute/path/to/claude-account-log.py"}]}]
+    "SessionStart": [{"hooks": [{"type": "command", "command": "python3 -I -S /absolute/path/to/claude-account-log.py"}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "python3 -I -S /absolute/path/to/claude-account-log.py"}]}]
   }
 }
 ```
 
-For a separate `CLAUDE_CONFIG_DIR`, add the hooks to that folder's `settings.json` too. The hook logs every session start or resume and every prompt. This typically produces a few hundred short lines per day. It records no prompts, tokens or credentials.
+The hook logs every session start or resume and every prompt. This typically produces a few hundred short lines per day. It records no prompts, tokens or credentials.
 
 One card owns each account. A second card for the same account shows `Same account as …`. The `Other account 1`, `Other account 2`, and similar strips represent identified accounts without a card on this desktop. `Account unknown` means there is no account evidence for that usage.
 
-The summary card shows which machines reported and the equation `account cards + other + unknown = total`. The scope label can show `ALL MACHINES`, `N OF M MACHINES`, `THIS MACHINE ONLY`, or `NO ACCOUNT DATA`. It also names stale and missing machines. The chart starts at the first day with data in its window and includes later days even when their usage is zero.
+The summary card shows which machines reported and the equation `account cards + other + unknown = total`. The scope label can show `ALL MACHINES`, `N OF M MACHINES`, `THIS MACHINE ONLY`, or `NO ACCOUNT DATA`. It also names stale and missing machines. A machine that reports no account log shows “switches not tracked” on the summary card. The chart starts at the first day with data in its window and includes later days even when their usage is zero.
 
-The index is `usage-index-v9.json`. An older Mainframe keeps its own `usage-index.json`, so mixed versions do not reset each other. The first scan after updating reads recent transcripts again, up to 1 GB per pass, every ten minutes. Totals show **partial** until the scan catches up. When two Mainframes scan one machine, an index lock makes them take turns, with up to 60 seconds of waiting.
+The index is `$XDG_CACHE_HOME/mainframe/usage-index-v9.json`, defaulting to `~/.cache/mainframe/usage-index-v9.json`. The hook’s `account-log.state.json` is a small private cache. An older Mainframe keeps its own `usage-index.json`, so mixed versions do not reset each other. The first scan after updating reads recent transcripts again, up to 1 GB per pass, every ten minutes. Totals show **partial** until the scan catches up. When two Mainframes scan one machine, an index lock makes them take turns, with up to 60 seconds of waiting.
 
 ### What each number means and where it comes from
 
@@ -310,7 +312,6 @@ The index is `usage-index-v9.json`. An older Mainframe keeps its own `usage-inde
 | Running now | Process scan on each reporting machine |
 
 ### Running now
-
 
 Running now counts supported coding-agent CLI processes on each reporting machine, including separate worker sessions. The sampler checks process names, command lines, terminals, the working folder name, and only these environment variable names: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `OPENAI_API_KEY`, `CODEX_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY`, `DASHSCOPE_API_KEY`, and `QWEN_API_KEY`. Command lines and terminal identifiers are never sent. The environment is read on the machine itself, only the listed names are looked at, and no credential value is stored, shown or sent. Set `MAINFRAME_AGENTS_SCAN=0` to disable the scan. For a remote machine, passing it through SSH works only if its sshd accepts it via `AcceptEnv` or `SetEnv`. Otherwise set it in the remote user's shell startup for non-interactive sessions, or leave the scan on. Processes owned by other users appear without account details. A fresh report is sent about every 10 seconds, only when a new probe result is available. macOS does not show account, billing or project details. A different program named exactly `grok` or `crush` is also counted. Cloud agents and plain API scripts are not counted.
 
