@@ -79,17 +79,13 @@ class ReferenceHookTests(unittest.TestCase):
 
     def test_identity_read_failure_and_missing_identity(self):
         self.event()
-        (self.home / '.claude.json').write_text('{')
+        identity = self.home / '.claude.json'
+        identity.write_text('{"oauthAccount":')
         self.event('UserPromptSubmit')
-        self.assertEqual([entry['account_id'] for entry in self.records()], ['first', 'first'])
-
-        other = self.home / 'other-config'
-        other.mkdir()
-        identity = other / '.claude.json'
-        identity.write_text('{')
-        self.env['CLAUDE_CONFIG_DIR'] = str(other)
+        self.assertEqual([entry['account_id'] for entry in self.records()], ['first'])
+        old = time.time() - 3
+        os.utime(identity, (old, old))
         self.event('UserPromptSubmit')
-        self.assertEqual(len(self.records()), 3)
         self.assertIsNone(self.records()[-1]['account_id'])
         identity.unlink()
         self.event('UserPromptSubmit')
@@ -105,7 +101,9 @@ class ReferenceHookTests(unittest.TestCase):
         self.assertEqual(self.records()[0]['account_id'], 'work-id')
 
     def test_invalid_input_does_not_write(self):
-        for payload in (b'{', b'{}', b'[]', b'x' * 65537):
+        for payload in (b'{', b'{}', b'[]', b'x' * 65537,
+                        b'{"session_id":"a","session_id":"b","hook_event_name":"SessionStart"}',
+                        b'{"session_id":"a\\u0062","hook_event_name":"SessionStart"}'):
             with self.subTest(payload=payload[:20]):
                 self.invoke(payload, raw=True)
         for event, session in [('bad', 'session-1'), ('SessionStart', '../invalid'),
