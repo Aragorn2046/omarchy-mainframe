@@ -139,48 +139,155 @@ def read_regular(path, limit, follow=False, truncate=False):
             os.close(fd)
 
 
+def string_end(data, start, end):
+    pos = start + 1
+    while pos < end:
+        quote = data.find(b'"', pos, end)
+        if quote < 0:
+            break
+        slash = quote - 1
+        while slash >= start and data[slash] == 92:
+            slash -= 1
+        if (quote - slash) % 2:
+            return quote + 1
+        pos = quote + 1
+    raise ValueError('unterminated string')
+
+
 def extract_identity(data, truncated):
     key = b'"oauthAccount"'
-    pos = data.find(key)
+    if not data.lstrip().startswith(b'{') or (not truncated and not data.rstrip().endswith(b'}')):
+        raise ValueError('invalid root')
+    if b'\n' in data[:4096]:
+        marker = b'\n  ' + key
+        pos = data.find(marker)
+        pos = pos + len(marker) if pos >= 0 else -1
+    else:
+        if not data.startswith(b'{'):
+            raise ValueError('invalid root')
+        end = min(len(data), 512 * 1024)
+        pos, depth, found = 0, 0, -1
+        while pos < end:
+            char = data[pos]
+            if char == 34:
+                stop = string_end(data, pos, end)
+                if depth == 1 and data[pos:stop] == key:
+                    after = stop
+                    while after < end and data[after] in b' \t\r\n':
+                        after += 1
+                    if data[after:after + 1] == b':':
+                        found = stop
+                        break
+                pos = stop
+                continue
+            if char in (123, 91):
+                depth += 1
+            elif char in (125, 93):
+                depth -= 1
+                if depth < 0:
+                    raise ValueError('invalid root')
+            pos += 1
+        pos = found
     if pos < 0:
-        if not truncated and (not data.strip().startswith(b'{') or not data.strip().endswith(b'}')):
-            raise ValueError('incomplete identity')
         return None, None
-    pos += len(key)
     while pos < len(data) and data[pos] in b' \t\r\n':
         pos += 1
     if data[pos:pos + 1] != b':':
         raise ValueError('missing colon')
     pos += 1
-    end = min(len(data), pos + 8192)
-    while pos < end and data[pos] in b' \t\r\n':
+    while pos < len(data) and data[pos] in b' \t\r\n':
         pos += 1
-    if pos >= end or data[pos:pos + 1] != b'{':
+    if data[pos:pos + 1] != b'{':
         raise ValueError('invalid account')
-    start = pos
-    depth, quoted, escaped = 0, False, False
-    for pos in range(start, end):
-        char = data[pos]
-        if quoted:
-            if escaped:
-                escaped = False
-            elif char == 92:
-                escaped = True
-            elif char == 34:
-                quoted = False
-        elif char == 34:
-            quoted = True
-        elif char == 123:
-            depth += 1
-        elif char == 125:
-            depth -= 1
-            if not depth:
-                account = data[start:pos + 1]
-                break
-    else:
-        raise ValueError('incomplete account')
-    uuid = field(account, b'"accountUuid"', True)
-    email = field(account, b'"emailAddress"', True)
+    end = min(len(data), pos + 8192)
+    values = {}
+
+    def whitespace(index):
+        while index < end and data[index] in b' \t\r\n':
+            index += 1
+        return index
+
+    def value(index, depth):
+        if depth > 100:
+            raise ValueError('account too deeply nested')
+        index = whitespace(index)
+        if index >= end:
+            raise ValueError('incomplete account')
+        char = data[index]
+        if char == 34:
+            stop = string_end(data, index, end)
+            # Validate JSON escapes and control characters in every string.
+            cursor = index + 1
+            while cursor < stop - 1:
+                byte = data[cursor]
+                if byte < 32:
+                    raise ValueError('invalid string')
+                if byte == 92:
+                    cursor += 1
+                    if cursor >= stop - 1 or data[cursor] not in b'"\\/bfnrtu':
+                        raise ValueError('invalid escape')
+                    if data[cursor] == 117:
+                        if cursor + 4 >= stop - 1 or any(c not in b'0123456789abcdefABCDEF' for c in data[cursor + 1:cursor + 5]):
+                            raise ValueError('invalid unicode escape')
+                        cursor += 4
+                cursor += 1
+            return stop
+        if char in (123, 91):
+            obj = char == 123
+            closing = 125 if obj else 93
+            index = whitespace(index + 1)
+            if index < end and data[index] == closing:
+                return index + 1
+            while index < end:
+                name, start = None, index
+                if obj:
+                    if data[index] != 34:
+                        raise ValueError('invalid member')
+                    stop = value(index, depth + 1)
+                    name = data[index:stop]
+                    index = whitespace(stop)
+                    if data[index:index + 1] != b':':
+                        raise ValueError('missing colon')
+                    index = whitespace(index + 1)
+                value_start = index
+                index = value(index, depth + 1)
+                if obj and depth == 0 and name in (b'"accountUuid"', b'"emailAddress"'):
+                    if name in values:
+                        raise ValueError('duplicate key')
+                    values[name] = field(data[start:index] + b',', name, True) if data[value_start:value_start + 1] == b'"' else None
+                index = whitespace(index)
+                if index < end and data[index] == closing:
+                    return index + 1
+                if index >= end or data[index] != 44:
+                    raise ValueError('missing comma')
+                index = whitespace(index + 1)
+            raise ValueError('incomplete account')
+        stop = index
+        while stop < end and data[stop] not in b' \t\r\n,}]':
+            stop += 1
+        token = data[index:stop]
+        if token not in (b'true', b'false', b'null'):
+            # JSON number grammar, without importing a parser into the hook.
+            number = token
+            if number.startswith(b'-'):
+                number = number[1:]
+            exponent = number.lower().split(b'e')
+            if len(exponent) > 2:
+                raise ValueError('invalid number')
+            if len(exponent) == 2:
+                exp = exponent[1].lstrip(b'+-')
+                if not exp or not exp.isdigit() or len(exponent[1]) - len(exp) > 1:
+                    raise ValueError('invalid number')
+            parts = exponent[0].split(b'.')
+            if len(parts) > 2 or not parts[0].isdigit() or (len(parts[0]) > 1 and parts[0][0] == 48) or (len(parts) == 2 and (not parts[1] or not parts[1].isdigit())):
+                raise ValueError('invalid number')
+        return stop
+
+    after_account = whitespace(value(pos, 0))
+    if data[after_account:after_account + 1] not in (b',', b'}'):
+        raise ValueError('incomplete root')
+    uuid = values.get(b'"accountUuid"')
+    email = values.get(b'"emailAddress"')
     try:
         uuid = uuid.decode('ascii') if uuid is not None else None
     except UnicodeDecodeError:
@@ -201,19 +308,17 @@ def identity(state):
         st = os.stat(path)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError('unsafe identity')
-        if cached and cached[:2] == [st.st_size, st.st_mtime_ns]:
-            return (valid_id(cached[2]), valid_account(cached[3])), False
+        if cached and cached[:4] == [st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns]:
+            return (valid_id(cached[4]), valid_account(cached[5])), False
         data, actual = read_regular(path, LIMIT, follow=True, truncate=True)
         uuid, email = extract_identity(data, actual.st_size > LIMIT)
-        state['identity'][path] = [actual.st_size, actual.st_mtime_ns, uuid, email]
+        state['identity'][path] = [actual.st_size, actual.st_mtime_ns, actual.st_ino, actual.st_ctime_ns, uuid, email]
         while len(state['identity']) > 16:
             del state['identity'][next(iter(state['identity']))]
         return (uuid, email), True
     except FileNotFoundError:
         return (None, None), False
     except (OSError, ValueError, TypeError, AttributeError):
-        if st is not None and time.time_ns() - st.st_mtime_ns < 2_000_000_000:
-            return None, False
         return (None, None), False
 
 
@@ -243,16 +348,16 @@ def load_state(path):
             return state
         for line in lines:
             parts = line.split(b'\t')
-            if len(parts) != 6 or parts[0] != b'v1':
+            if len(parts) != 8 or parts[0] != b'v1':
                 continue
             try:
                 name = os.fsdecode(bytes.fromhex(parts[1].decode('ascii')))
-                size, mtime = int(parts[2]), int(parts[3])
-                uuid = None if parts[4] == b'-' else parts[4].decode('ascii')
-                email = None if parts[5] == b'-' else bytes.fromhex(parts[5].decode('ascii')).decode('ascii')
-                if not name or size < 0 or mtime < 0 or (uuid is not None and valid_id(uuid) is None) or (email is not None and valid_account(email) is None):
+                size, mtime, ino, ctime = (int(part) for part in parts[2:6])
+                uuid = None if parts[6] == b'-' else parts[6].decode('ascii')
+                email = None if parts[7] == b'-' else bytes.fromhex(parts[7].decode('ascii')).decode('ascii')
+                if not name or min(size, mtime, ino, ctime) < 0 or (uuid is not None and valid_id(uuid) is None) or (email is not None and valid_account(email) is None):
                     continue
-                state['identity'][name] = [size, mtime, uuid, email]
+                state['identity'][name] = [size, mtime, ino, ctime, uuid, email]
             except (ValueError, UnicodeError, OverflowError):
                 continue
     except (OSError, ValueError):
@@ -262,10 +367,10 @@ def load_state(path):
 
 def write_state(path, state):
     lines = []
-    for name, (size, mtime, uuid, email) in list(state['identity'].items())[-16:]:
+    for name, (size, mtime, ino, ctime, uuid, email) in list(state['identity'].items())[-16:]:
         if uuid == '-':
             continue
-        lines.append('v1\t{}\t{}\t{}\t{}\t{}'.format(os.fsencode(name).hex(), size, mtime,
+        lines.append('v1\t{}\t{}\t{}\t{}\t{}\t{}\t{}'.format(os.fsencode(name).hex(), size, mtime, ino, ctime,
                      uuid or '-', email.encode('ascii').hex() if email else '-'))
     temp = os.path.join(os.path.dirname(path), '.account-log-state-' + os.urandom(12).hex())
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW, 0o600)
