@@ -82,7 +82,7 @@ class ReferenceHookTests(unittest.TestCase):
         identity = self.home / '.claude.json'
         identity.write_text('{"oauthAccount":')
         self.event('UserPromptSubmit')
-        self.assertEqual([entry['account_id'] for entry in self.records()], ['first'])
+        self.assertEqual([entry['account_id'] for entry in self.records()], ['first', None])
         old = time.time() - 3
         os.utime(identity, (old, old))
         self.event('UserPromptSubmit')
@@ -99,6 +99,18 @@ class ReferenceHookTests(unittest.TestCase):
         self.log = self.home / 'state' / 'mainframe' / 'account-log.jsonl'
         self.event()
         self.assertEqual(self.records()[0]['account_id'], 'work-id')
+
+    def test_root_identity_and_duplicate_members(self):
+        path = self.home / '.claude.json'
+        for indent in (None, 2):
+            path.write_text(json.dumps({'x': {'oauthAccount': {'accountUuid': 'wrong'}},
+                                        'oauthAccount': {'nested': {'emailAddress': 'wrong'},
+                                                         'accountUuid': 'right', 'emailAddress': None}}, indent=indent))
+            self.event()
+            self.assertEqual((self.records()[-1]['account_id'], self.records()[-1]['account']), ('right', None))
+        path.write_text('{"oauthAccount":{"accountUuid":"a","accountUuid":"b"}}')
+        self.event()
+        self.assertEqual((self.records()[-1]['account_id'], self.records()[-1]['account']), (None, None))
 
     def test_invalid_input_does_not_write(self):
         for payload in (b'{', b'{}', b'[]', b'x' * 65537,
