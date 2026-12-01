@@ -193,7 +193,7 @@ ShellRoot {
   Timer { interval: 60000; repeat: true; running: !shell.quitting; onTriggered: shell.fleetAccountClock = Date.now() }
   readonly property var fleetAccountActivity: {
     var dependency = fleetAccountClock
-    var entries = AccountActivity.entriesFor(fleet && fleet.localName, localUsage, fleet && fleet.hosts, remoteUsage, fleet && fleet.sessions)
+    var entries = AccountActivity.entriesFor(fleet && fleet.localName, localUsage, fleet && fleet.hosts, remoteUsage)
     return AccountActivity.build(entries, shell.agentRows, fleetAccountClock)
   }
   property var remoteBuckets: ({})

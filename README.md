@@ -293,9 +293,9 @@ Install `scripts/claude-account-log.py` on each machine where you switch account
 
 The hook logs every session start or resume and every prompt. This typically produces a few hundred short lines per day. It records no prompts, tokens or credentials.
 
-One card owns each account. A second card for the same account shows `Same account as …`. The `Other account 1`, `Other account 2`, and similar strips represent identified accounts without a card on this desktop. `Account unknown` means there is no account evidence for that usage.
+One card owns each account. A second card for the same account shows `Same account as …`.
 
-The summary card shows which machines reported and the equation `account cards + other + unknown = total`. The scope label can show `ALL MACHINES`, `N OF M MACHINES`, `THIS MACHINE ONLY`, or `NO ACCOUNT DATA`. It also names stale and missing machines. A machine that reports no account log shows “switches not tracked” on the summary card. Each chart starts at the first day with data in the last 14 UTC days; a later day without usage shows as a zero bar.
+The per-account scope label can show `ALL MACHINES`, `N OF M MACHINES`, or `THIS MACHINE ONLY`. While a machine reports incomplete data, every card with account identity (except `Same account as …` cards) shows `incomplete: <machines>`, naming each such machine; usage from those machines may be undercounted. Each chart starts at the first day with data in the last 14 UTC days; a later day without usage shows as a zero bar.
 
 The index is `$XDG_CACHE_HOME/mainframe/usage-index-v9.json`, defaulting to `~/.cache/mainframe/usage-index-v9.json`. The hook’s `account-log.state.json` is a small private cache of tab-separated text with hex-encoded values, not JSON. An older Mainframe keeps its own `usage-index.json`, so mixed versions do not reset each other. The first scan after updating reads recent transcripts again, up to 1 GB per pass, every ten minutes. Totals show **partial** until the scan catches up. When two Mainframes scan one machine, an index lock makes them take turns, with up to 60 seconds of waiting.
 

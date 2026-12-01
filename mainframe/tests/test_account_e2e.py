@@ -121,16 +121,17 @@ class AccountEndToEnd(unittest.TestCase):
         script = """const fs=require('fs'); const A=require(process.argv[1]);
 const data=JSON.parse(fs.readFileSync(0,'utf8'));
 const result=A.build([{host:'local',local:true,usage:data.usage},{host:'remote',local:false,usage:data.usage}],data.cards,data.now);
-process.stdout.write(JSON.stringify({cards:result.cards,footer:result.footer.claude}));"""
+const total=Object.values(result.cards).reduce((sum,card)=>sum+card.total,0)+result.unknown.claude.total+result.other.claude.reduce((sum,item)=>sum+item.total,0);
+process.stdout.write(JSON.stringify({cards:result.cards,total,unknown:result.unknown.claude.total,other:result.other.claude.reduce((sum,item)=>sum+item.total,0)}));"""
         proc = subprocess.run(['node', '-e', script, str(ROOT / 'mainframe/lib/account_activity.js')],
                               input=json.dumps({'usage': result, 'cards': cards, 'now': self.now.isoformat()}),
                               text=True, capture_output=True, check=True, timeout=10)
         ui = json.loads(proc.stdout)
         self.assertEqual(ui['cards']['0']['total'], 66)
         self.assertEqual(ui['cards']['1']['total'], 154)
-        self.assertEqual(ui['footer']['total'], 2 * sum(self.totals(result).values()))
-        self.assertEqual(ui['footer']['unknown'], 0)
-        self.assertEqual(ui['footer']['other'], 0)
+        self.assertEqual(ui['total'], 2 * sum(self.totals(result).values()))
+        self.assertEqual(ui['unknown'], 0)
+        self.assertEqual(ui['other'], 0)
 
     def test_incremental_switch_preserves_prior_attribution(self):
         self.transcript()
@@ -168,9 +169,10 @@ process.stdout.write(JSON.stringify({cards:result.cards,footer:result.footer.cla
         self.assert_conservation(second)
         cards = [{'name':'A','provider':'claude','accountKeys':[key('id', self.a)]}, {'name':'B','provider':'claude','accountKeys':[key('id', self.b)]}]
         script = """const fs=require('fs'), A=require(process.argv[1]), d=JSON.parse(fs.readFileSync(0,'utf8'));
-const left=A.build(A.entriesFor('One',d.first,[{name:'Two',ssh:'two'}],{two:{usage:d.second}},{}),d.cards,d.now);
-const right=A.build(A.entriesFor('Two',d.second,[{name:'One',ssh:'one'}],{one:{usage:d.first}},{}),d.cards,d.now);
-process.stdout.write(JSON.stringify({left:{cards:left.cards,footer:left.footer},right:{cards:right.cards,footer:right.footer}}));"""
+const left=A.build(A.entriesFor('One',d.first,[{name:'Two',ssh:'two'}],{two:{usage:d.second}}),d.cards,d.now);
+const right=A.build(A.entriesFor('Two',d.second,[{name:'One',ssh:'one'}],{one:{usage:d.first}}),d.cards,d.now);
+const totals=r=>Object.fromEntries(['claude','codex'].map(provider=>[provider,Object.entries(r.cards).reduce((sum,[i,card])=>sum+(d.cards[i].provider===provider?card.total:0),0)+r.unknown[provider].total+r.other[provider].reduce((sum,item)=>sum+item.total,0)]));
+process.stdout.write(JSON.stringify({left:{cards:left.cards,totals:totals(left)},right:{cards:right.cards,totals:totals(right)}}));"""
         proc = subprocess.run(['node', '-e', script, str(ROOT / 'mainframe/lib/account_activity.js')], input=json.dumps({'first': first, 'second': second, 'cards': cards, 'now': self.now.isoformat()}), text=True, capture_output=True, check=True, timeout=10)
         ui = json.loads(proc.stdout)
         self.assertEqual(ui['left'], ui['right'])
