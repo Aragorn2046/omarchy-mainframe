@@ -12,24 +12,8 @@ Item {
   property var fleetLiveAgents: ({total:0, reporting:0, hostsTotal:0, hosts:[], accounts:[]})
   function liveAge(seconds) { if (seconds == null) return '—'; var m = Math.floor(seconds / 60), h = Math.floor(m / 60); return h ? h + 'h ' + (m % 60) + 'm' : m ? m + 'm' : Math.floor(seconds) + 's' }
   function liveMemory(bytes) { return bytes == null ? '—' : (bytes / 1048576).toFixed(0) + ' MB' }
-  property var accountActivity: ({dates:[], cards:{}, peak:{claude:0,codex:0}, footer:{claude:{total:0},codex:{total:0}}, unknown:{}, other:{}, scope:{short:'',label:'',partial:false}})
-  readonly property var sectionData: {
-    var cards = rows.slice()
-    ;['claude', 'codex'].forEach(function(provider) {
-      if ((root.accountActivity.footer && root.accountActivity.footer[provider] && root.accountActivity.footer[provider].total > 0) || ((root.accountActivity.scope.reported || []).length + (root.accountActivity.scope.missing || []).length > 0 && cards.some(function(card) { return card.provider === provider && card.accountKeys && card.accountKeys.length > 0 })))
-        cards.push({name:(provider === 'claude' ? 'Claude' : 'Codex') + ' · all accounts', provider:provider, category:'llm', summary:true, limits:[], activity:[], models:[]})
-    })
-    return Agents.sections(cards)
-  }
-  function fleetFooter(provider) {
-    var footer = accountActivity.footer[provider]
-    if (!(accountActivity.scope.reported || []).length) return 'Per-account usage unavailable: no machine reports it yet.'
-    if (!footer.total) return 'No tokens recorded in this window.' + ((accountActivity.scope.missing || []).length ? ' (missing: ' + accountActivity.scope.missing.join(', ') + ')' : '')
-    var parts = (footer.parts || []).map(function(part) { return part.name + ' ' + Agents.units(part.total) })
-    if (footer.unknown) parts.push('unknown ' + Agents.units(footer.unknown))
-    if (footer.other) parts.push('other ' + Agents.units(footer.other))
-    return parts.join(' + ') + ' = ' + Agents.units(footer.total) + ' tokens' + ((accountActivity.scope.missing || []).length ? ' (missing: ' + accountActivity.scope.missing.join(', ') + ')' : '')
-  }
+  property var accountActivity: ({dates:[], providerDates:{}, cards:{}, aliases:{}, peak:{claude:0,codex:0}, scope:{short:'',reported:[],missing:[],partial:false,partialHosts:[]}})
+  readonly property var sectionData: Agents.sections(rows.slice())
   readonly property var reportingHosts: (fleetLiveAgents.hosts || []).filter(function(host) { return host.status === 'reporting' })
   readonly property var missingHosts: (fleetLiveAgents.hosts || []).filter(function(host) { return host.status !== 'reporting' })
   function unbreakable(text) { return String(text).replace(/ /g, '\u00a0') }
@@ -180,7 +164,7 @@ Item {
                 onItemRemoved: root.schedulePacking()
                 delegate: Rectangle {
                   id: card
-                  objectName: modelData.summary ? "agents-fleet-summary" : "agents-card"
+                  objectName: "agents-card"
                   required property int index
                   readonly property var modelData: section.cards[index] || ({name:'', age:'', limits:[], activity:[], models:[]})
                   readonly property var limits: modelData.limits || []
@@ -191,7 +175,7 @@ Item {
                   readonly property var providerDates: (root.accountActivity.providerDates || {})[modelData.provider] || []
                   readonly property bool hasFleet: fleetEligible && providerDates.length > 0
                   readonly property var activity: fleetEligible ? (fleetSeries ? fleetSeries.days : providerDates.map(function(date) { return {date:date, tokens:0} })) : (modelData.activity || [])
-                  readonly property bool showActivity: !modelData.summary && (!fleetAlias || !fleetEligible) && activity.length > 0 && (hasFleet || (!modelData.broken && !modelData.sharedStatsWith && !!modelData.showLocalStats))
+                  readonly property bool showActivity: (!fleetAlias || !fleetEligible) && activity.length > 0 && (hasFleet || (!modelData.broken && !modelData.sharedStatsWith && !!modelData.showLocalStats))
                   readonly property var models: modelData.models || []
                   readonly property real contentHeight: content.implicitHeight + 24
                   readonly property var placement: section.placement.cards[index] || ({x:0, y:0, width:root.packed.columnWidth, height:0})
@@ -207,7 +191,7 @@ Item {
                       Text { text: card.modelData.tier || ''; color: root.mutedInk; textFormat: Text.PlainText; font.family: 'monospace'; font.pixelSize: 11; elide: Text.ElideRight; Layout.maximumWidth: 130 }
                     }
                     Text { textFormat: Text.PlainText; visible: !!card.modelData.broken; text: "Can't read this report"; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 12 }
-                    Text { textFormat: Text.PlainText; visible: !card.modelData.broken && !card.modelData.summary; text: card.modelData.age || ''; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11 }
+                    Text { textFormat: Text.PlainText; visible: !card.modelData.broken; text: card.modelData.age || ''; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11 }
                     Text { visible: !!card.modelData.status; Layout.fillWidth: true; text: card.modelData.status || ''; textFormat: Text.PlainText; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
                     Text { visible: !!card.modelData.help; Layout.fillWidth: true; text: card.modelData.help || ''; textFormat: Text.PlainText; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
                     Repeater {
@@ -232,33 +216,6 @@ Item {
                     Text { textFormat: Text.PlainText; visible: !!card.modelData.sharedStatsWith; Layout.fillWidth: true; text: 'Local stats shared with ' + (card.modelData.sharedStatsWith || '') + (card.modelData.sharedProjectsFolder ? ' (same projects folder)' : ''); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
                     Text { objectName: 'agents-same-account'; textFormat: Text.PlainText; visible: !!card.fleetAlias && card.hasFleet; Layout.fillWidth: true; text: 'Same account as ' + (card.fleetAlias ? card.fleetAlias.sameAccountAs : ''); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
                     Text { textFormat: Text.PlainText; visible: !card.modelData.broken && !card.modelData.sharedStatsWith && !!card.modelData.showLocalStats; Layout.fillWidth: true; text: 'Today  ' + Agents.units(card.modelData.prompts) + ' prompts · ' + Agents.units(card.modelData.sessions) + ' sessions · ' + Agents.units(card.modelData.tokens) + ' tokens'; color: root.ink; font.family: 'monospace'; font.pixelSize: 11; elide: Text.ElideRight }
-                    Text { objectName: 'agents-fleet-scope'; textFormat: Text.PlainText; visible: !!card.modelData.summary; Layout.fillWidth: true; text: root.accountActivity.scope.label || ''; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
-                    Text { objectName: 'agents-fleet-footer'; textFormat: Text.PlainText; visible: !!card.modelData.summary; Layout.fillWidth: true; text: card.modelData.summary ? root.fleetFooter(card.modelData.provider) : ''; color: root.ink; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
-                    Text { objectName: 'agents-fleet-untracked'; textFormat: Text.PlainText; visible: !!card.modelData.summary && !!((root.accountActivity.scope.untrackedText || {})[card.modelData.provider]); Layout.fillWidth: true; text: (root.accountActivity.scope.untrackedText || {})[card.modelData.provider] || ''; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; wrapMode: Text.Wrap }
-                    Text { objectName: 'agents-codex-scope'; textFormat: Text.PlainText; visible: !!card.modelData.summary && card.modelData.provider === 'codex'; Layout.fillWidth: true; text: 'Codex is counted per Codex home folder.'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; wrapMode: Text.Wrap }
-                    Repeater {
-                      model: card.modelData.summary ? 1 + (root.accountActivity.other[card.modelData.provider] || []).length : 0
-                      delegate: ColumnLayout {
-                        required property int index
-                        readonly property bool isUnknown: index === 0
-                        readonly property var stripData: isUnknown ? root.accountActivity.unknown[card.modelData.provider] : root.accountActivity.other[card.modelData.provider][index - 1]
-                        visible: !!stripData && stripData.total > 0; Layout.fillWidth: true; spacing: 3
-                        Text { objectName: 'agents-strip-label'; textFormat: Text.PlainText; text: isUnknown ? 'Account unknown' : (stripData ? stripData.label : ''); color: root.ink; font.family: 'monospace'; font.pixelSize: 11 }
-                        Text { textFormat: Text.PlainText; text: isUnknown ? 'No account record for these sessions.' : (stripData && stripData.label === 'Other account (ambiguous e-mail)' ? 'E-mail matches more than one account.' : 'Accounts without a card here.'); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; Layout.fillWidth: true; wrapMode: Text.Wrap }
-                        Row {
-                          Layout.fillWidth: true; Layout.preferredHeight: 25; spacing: 3
-                          Repeater {
-                            model: stripData ? stripData.days : []
-                            delegate: Item {
-                              required property var modelData
-                              width: Math.max(1, (parent.width - Math.max(0, stripData.days.length - 1) * 3) / Math.max(1, stripData.days.length)); height: 25
-                              Rectangle { objectName: isUnknown ? 'agents-unknown-bar' : 'agents-other-bar'; anchors.bottom: parent.bottom; width: parent.width; height: Math.max(2, parent.height * modelData.tokens / Math.max(1, root.accountActivity.peak[card.modelData.provider])); color: root.accent; opacity: modelData.tokens ? 0.8 : 0.2; radius: 1 }
-                            }
-                          }
-                        }
-                      }
-                    }
-                    Text { objectName: 'agents-account-partial'; textFormat: Text.PlainText; visible: !!card.modelData.summary && !!root.accountActivity.scope.partial; Layout.fillWidth: true; text: root.accountActivity.scope.partialText || 'Some machines report incomplete data; totals may be low.'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; wrapMode: Text.Wrap }
                     Text { objectName: 'agents-activity-label'; textFormat: Text.PlainText; visible: card.showActivity; text: card.hasFleet ? 'TOKENS · ' + card.activity.length + ' DAYS (UTC) · ' + root.accountActivity.scope.short : 'MESSAGES · ' + card.activity.length + ' DAYS · THIS MACHINE' + (card.modelData.accountKeysStatus && card.modelData.accountKeysStatus !== 'ok' ? ' · no account identity' : ''); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10 }
                     Row {
                       visible: card.showActivity; Layout.fillWidth: true; Layout.preferredHeight: 25; spacing: 3
@@ -275,6 +232,12 @@ Item {
                             Text { objectName: 'agents-activity-tooltip'; textFormat: Text.PlainText; id: tip; anchors.centerIn: parent; text: (modelData.date || '') + (card.hasFleet ? ' UTC: ' + Agents.units(modelData.tokens) + ' tokens' : ': ' + (modelData.count || 0)); color: root.ink; font.pixelSize: 10 } }
                         }
                       }
+                    }
+                    Text {
+                      objectName: 'agents-account-incomplete'; textFormat: Text.PlainText; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; Layout.fillWidth: true; wrapMode: Text.Wrap
+                      readonly property var hosts: root.accountActivity.scope.partialHosts || []
+                      visible: !!(card.modelData.accountKeys && card.modelData.accountKeys.length) && !card.fleetAlias && root.accountActivity.scope.partial && hosts.length > 0
+                      text: 'incomplete: ' + hosts.join(', ')
                     }
                     Repeater {
                       objectName: 'agents-models-repeater'; model: card.modelData.sharedStatsWith ? 0 : card.models.length

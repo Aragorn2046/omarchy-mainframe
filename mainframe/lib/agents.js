@@ -116,7 +116,6 @@ function sections(items) {
         var difference = rank(x) - rank(y) || x.localeCompare(y);
         if (difference) return difference;
       }
-      if (!!a.summary !== !!b.summary && provider(a) === provider(b)) return a.summary ? 1 : -1;
       return a.name.localeCompare(b.name, undefined, {sensitivity:'base'});
     });
     return {key:pair[0], heading:pair[1], cards:cards};
