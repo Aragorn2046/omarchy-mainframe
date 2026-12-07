@@ -291,6 +291,44 @@ TestCase {
     view.jevData = Jev.build([{name:'Day',jev:absent},{name:'Dusk',jev:null}],now,true)
     verify(jevCard() !== null)
   }
+  function test_jev_mixed_fleet_absence_and_offline() {
+    var now = Date.parse('2026-12-01T12:00:00Z')
+    var start = Date.parse('2026-12-01T00:00:00Z'), days = []
+    for (var i = 6; i >= 0; i--) days.push({date:new Date(start - i * 86400000).toISOString().slice(0,10),decisions:1})
+    var sample = {v:1,present:true,status:'ok',scanned_at:now/1000,day_utc:'2026-12-01',month_utc:'2026-12',complete:true,
+      monthly_cap_usd:10,cap_source:'config',month_to_date_usd:1,today:{decisions:1,provider_calls:1,cached:0,denied:0,cost_usd:1},days:days,error:null}
+    var absent = {v:1,present:false,status:'absent'}
+    var neverReported = {name:'Never',jev:null,connectedAt:now-90000}
+    view.jevData = Jev.build([neverReported,{name:'Day',jev:sample}],now,false)
+    verify(jevCard() !== null)
+    view.jevData = Jev.build([neverReported,{name:'Day',jev:absent,last:sample}],now,true)
+    verify(view.jevData.clearPresence)
+    compare(jevCard(),null)
+    view.jevData = Jev.build([neverReported,{name:'Day',connected:false,last:sample}],now,true)
+    verify(!view.jevData.clearPresence)
+    verify(jevCard() !== null)
+  }
+  function test_jev_overflow_is_visible_as_unknown() {
+    var now = Date.parse('2026-12-01T12:00:00Z')
+    var start = Date.parse('2026-12-01T00:00:00Z'), days = []
+    for (var i = 6; i >= 0; i--) days.push({date:new Date(start - i * 86400000).toISOString().slice(0,10),decisions:1})
+    var sample = {v:1,present:true,status:'ok',scanned_at:now/1000,day_utc:'2026-12-01',month_utc:'2026-12',complete:true,
+      monthly_cap_usd:1e307,cap_source:'config',month_to_date_usd:1e308,today:{decisions:1,provider_calls:1,cached:0,denied:0,cost_usd:1},days:days,error:null}
+    view.jevData = Jev.build([{name:'Day',jev:sample},{name:'Dusk',jev:sample}],now)
+    var card = jevCard()
+    compare(view.jevData.month_usd,null)
+    verify(findChild(card,'agents-limit-reset').text.indexOf('— of ') === 0)
+    verify(findChild(card,'agents-jev-incomplete').text.indexOf('overflow: month to date') >= 0)
+    verify(findChild(card,'agents-limit-reset').text.indexOf('Infinity') < 0)
+    sample.today.decisions = 1e308
+    sample.days[0].decisions = 1e308
+    view.jevData = Jev.build([{name:'Day',jev:sample},{name:'Dusk',jev:sample}],now)
+    card = jevCard()
+    compare(findChild(card,'agents-jev-today').text,'Today  —')
+    compare(findChild(card,'agents-jev-bars').count,0)
+    verify(findChild(card,'agents-jev-incomplete').text.indexOf('today decisions') >= 0)
+    verify(findChild(card,'agents-jev-incomplete').text.indexOf('decisions on 2026-11-25') >= 0)
+  }
   function test_jev_card_click_keyboard_and_tooltip_bounds() {
     failOnWarning(/.?/)
     view.rows = [{name:'Account',category:'llm',provider:'claude'}]

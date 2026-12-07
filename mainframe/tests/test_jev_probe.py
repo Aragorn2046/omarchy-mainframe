@@ -215,6 +215,22 @@ class JevProbe(unittest.TestCase):
         cli.chmod(0o700)
         self.assertEqual(c._jev_presence(self.home, self.env), ('unconfigured', None))
 
+    def test_cli_ignores_empty_and_relative_path_entries(self):
+        self.file(self.home / 'jev').chmod(0o700)
+        self.file(self.home / 'relative/jev').chmod(0o700)
+        original_cwd = os.getcwd()
+        self.addCleanup(os.chdir, original_cwd)
+        os.chdir(self.home)
+        isfile = os.path.isfile
+        # Do not depend on whether this machine happens to have /usr/bin/jev.
+        with mock.patch.object(c.os.path, 'isfile', side_effect=lambda path: path != '/usr/bin/jev' and isfile(path)):
+            for path in (':/usr/bin', 'relative:/usr/bin', '.:/usr/bin'):
+                with self.subTest(path=path):
+                    self.env['PATH'] = path
+                    self.assertFalse(c._jev_cli_exists(self.home, self.env))
+                    self.assertEqual(c._jev_presence(self.home, self.env), ('absent', None))
+                    self.assertEqual(self.discover()['status'], 'absent')
+
     def test_cap_precedence_and_invalid_values(self):
         self.file(self.ledger)
         self.file(self.state / 'config.json', '{"monthly_cap_usd": 30}')

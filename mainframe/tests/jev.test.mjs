@@ -81,6 +81,41 @@ test('aggregates current hosts and includes waiting machines in coverage', () =>
   assert.equal(Jev.build([entry('Large',record({month_to_date_usd:1e308,monthly_cap_usd:null}))],now).month_usd,1e308);
 });
 
+test('marks overflowing fleet figures unknown without emitting non-finite numbers', () => {
+  const marker = result => result.markers.find(item => item.state === 'overflow')?.word || '';
+  const assertFinite = value => {
+    if (typeof value === 'number') assert.equal(Number.isFinite(value),true);
+    else if (value && typeof value === 'object') Object.values(value).forEach(assertFinite);
+  };
+  const largeMoney = record({month_to_date_usd:1e308,monthly_cap_usd:1e307});
+  let result = Jev.build([entry('A',largeMoney),entry('B',largeMoney),entry('C',record())],now);
+  assert.equal(result.month_usd,null); assert.equal(result.cap,2e307); assert.equal(result.percent,null);
+  assert.match(marker(result),/month to date/); assertFinite(result);
+
+  const largeCap = record({month_to_date_usd:1,monthly_cap_usd:1e308});
+  result = Jev.build([entry('A',largeCap),entry('B',largeCap),entry('C',record())],now);
+  assert.equal(result.cap,null); assert.equal(result.capState,'unknown'); assert.equal(result.month_usd,3);
+  assert.match(marker(result),/fleet cap/); assertFinite(result);
+
+  for (const key of ['decisions','provider_calls','cached','denied']) {
+    const largeCount = record({today:{...record().today,[key]:1e308}});
+    result = Jev.build([entry('A',largeCount),entry('B',largeCount),entry('C',record())],now);
+    assert.equal(result.today,null,key);
+    assert.match(marker(result),new RegExp('today ' + key.replace('_',' '))); assertFinite(result);
+  }
+  const largeDays = record({days:record().days.map((day,i) => i === 3 ? {...day,decisions:1e308} : day)});
+  result = Jev.build([entry('A',largeDays),entry('B',largeDays),entry('C',record())],now);
+  assert.equal(result.days,null); assert.match(marker(result),/decisions on 2026-11-28/); assertFinite(result);
+  // Even one finite, very large count would overflow the card's chart-height calculation.
+  result = Jev.build([entry('A',largeDays)],now);
+  assert.equal(result.days,null); assert.match(marker(result),/decisions on 2026-11-28/); assertFinite(result);
+
+  result = Jev.build([entry('A',record({month_to_date_usd:1e308,monthly_cap_usd:1}))],now);
+  assert.equal(result.hosts[0].percent,null); assert.equal(result.percent,null);
+  assert.equal(result.level,'Critical'); assert.match(marker(result),/A percentage/);
+  assert.match(marker(result),/fleet percentage/); assertFinite(result);
+});
+
 test('sums partial hosts and excludes stale, invalid, error, waiting and setup', () => {
   const result = Jev.build([
     entry('Fresh',record()), entry('Stale',record({scanned_at:now/1000-901})),
@@ -260,23 +295,33 @@ test('disconnect and reconnect never reuse the previous live record', () => {
   assert.equal(onlyAbsent.present,false); assert.equal(onlyAbsent.allExplicitlyAbsent,true); assert.equal(onlyAbsent.month_usd,null);
 });
 
-test('only explicit current absence across the fleet clears latched presence', () => {
+test('explicit absence and timed-out missing reports clear latched presence', () => {
   const previous = record();
   const allAbsent = [{name:'Day',jev:absent,last:previous},{name:'Dusk',jev:absent,last:previous}];
   let result = Jev.build(allAbsent,now,true);
-  assert.equal(result.present,false); assert.equal(result.allExplicitlyAbsent,true);
+  assert.equal(result.present,false); assert.equal(result.allExplicitlyAbsent,true); assert.equal(result.clearPresence,true);
   result = Jev.build([allAbsent[0],{name:'Dusk',jev:null,last:previous}],now,false);
   assert.equal(result.present,false); assert.equal(result.allExplicitlyAbsent,false);
+  const neverReported = {name:'Dusk',jev:null,connectedAt:now-90000};
+  result = Jev.build([allAbsent[0],neverReported],now,true);
+  assert.equal(result.present,false); assert.equal(result.clearPresence,true); assert.equal(result.allExplicitlyAbsent,false);
+  // An explicit absence earlier in this session remains evidence after a reconnect.
+  result = Jev.build([{name:'Day',jev:null,connectedAt:now-90000},neverReported],now,true,true);
+  assert.equal(result.present,false); assert.equal(result.clearPresence,true);
+  result = Jev.build([{name:'Day',jev:null,connectedAt:now-90000},neverReported],now,true,false);
+  assert.equal(result.present,true); assert.equal(result.clearPresence,false);
   for (const entryValue of [
     {name:'Dusk',connected:false,last:absent}, {name:'Dusk',jev:null},
-    {name:'Dusk',jev:null,connectedAt:now-90000},
+    {name:'Dusk',jev:null,connectedAt:now-89999},
     {name:'Dusk',jev:record({scanned_at:now/1000-901})},
     {name:'Dusk',jev:record({status:'error',complete:false,error:'scan_failed'})},
+    {name:'Dusk',jev:record({status:'unconfigured',complete:false})},
+    {name:'Dusk',jev:record({complete:false})},
     {name:'Dusk',jev:{bad:true}}
   ]) {
     result = Jev.build([allAbsent[0],entryValue],now,true);
     assert.equal(result.present,true,JSON.stringify(entryValue));
-    assert.equal(result.allExplicitlyAbsent,false,JSON.stringify(entryValue));
+    assert.equal(result.clearPresence,false,JSON.stringify(entryValue));
   }
   result = Jev.build([allAbsent[0],entry('Dusk',record())],now,false);
   assert.equal(result.present,true); assert.equal(result.allExplicitlyAbsent,false);
@@ -295,7 +340,7 @@ test('formats units like the account cards', () => {
 test('shell ingests only current remote generations and preserves omitted updates', () => {
   const source = readFileSync(new URL('../shell.qml', import.meta.url), 'utf8');
   const fn = source.match(/  function ingestRemote\(mark, line\) \{[\s\S]*?\n  \}/)[0];
-  const context = {quitting:false, remoteJev:{}, remoteJevConnectedAt:{}, jevEverPresent:false, Jev, remoteLiveAgents:{}, remoteUsage:{}, remoteBuckets:{}, fleet:{sessions:{remote:{since:12345}}},
+  const context = {quitting:false, remoteJev:{}, remoteJevConnectedAt:{}, jevEverPresent:false, jevEverAbsent:false, Jev, remoteLiveAgents:{}, remoteUsage:{}, remoteBuckets:{}, fleet:{sessions:{remote:{since:12345}}},
     currentMark:() => ({token:'active',stopping:false}), copyMap:map=>({...map}), setRemoteLine:()=>{}, setRemoteError:()=>{}, sampleHasErrors:()=>false, refreshChrome:()=>{},
     Hosts:{noteSample:(_fleet,_ssh,gen)=>gen === 2}, LiveAgents:{remember:()=>{}},
     Metrics:{emptyState:()=>({}),step:()=>({skip:true})}, Date};
@@ -313,6 +358,10 @@ test('shell ingests only current remote generations and preserves omitted update
   context.mark = mark; context.line = '{}'; runInNewContext('ingestRemote(mark,line)',context);
   assert.equal(context.remoteJev.remote.jev.status,'ok');
   assert.equal(context.remoteJevConnectedAt.remote.at,12345);
+  assert.equal(context.jevEverAbsent,false);
+  context.line = JSON.stringify({jev:absent}); runInNewContext('ingestRemote(mark,line)',context);
+  assert.equal(context.jevEverAbsent,true);
+  context.line = JSON.stringify({jev:record()}); runInNewContext('ingestRemote(mark,line)',context);
   const stop = source.match(/  function stopSlot\(index, hard\) \{[\s\S]*?\n  \}/)[0];
   Object.assign(context, {remoteJevLast:{}, currentMark:()=>mark, slotProc:()=>({running:false}), Slotbind:{stopping:()=>{}},
     storeMark:()=>{}, slotPid:()=>0, startGroupCleanup:()=>{}, slotKillTimer:{running:true}});
@@ -322,7 +371,8 @@ test('shell ingests only current remote generations and preserves omitted update
   assert.match(source,/jevData:\s*shell\.fleetJev/);
   assert.match(source,/hasOwnProperty\.call\(raw,\s*"jev"\)\) \{ localJevReceivedAt = Date\.now\(\); localJev = raw\.jev/);
   assert.match(source,/Jev\.retireRemote\(remoteJev, remoteJevLast, mark\.ssh, mark\.gen\)/);
-  assert.match(source,/onFleetJevChanged:\s*if\s*\(fleetJev\.allExplicitlyAbsent\s*&&\s*jevEverPresent\)\s*jevEverPresent\s*=\s*false/);
+  assert.match(source,/onFleetJevChanged:\s*if\s*\(fleetJev\.clearPresence\s*&&\s*jevEverPresent\)\s*jevEverPresent\s*=\s*false/);
+  assert.match(source,/Jev\.build\(entries,\s*liveAgentsClock,\s*jevEverPresent,\s*jevEverAbsent\)/);
 });
 
 test('pure library also runs in a QML-style global context', () => {

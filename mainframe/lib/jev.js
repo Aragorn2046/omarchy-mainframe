@@ -85,18 +85,31 @@ function retireRemote(live, last, ssh, generation) {
   delete nextLive[ssh];
   return {live:nextLive, last:nextLast};
 }
-function build(entries, now, everPresent) {
+function build(entries, now, everPresent, everAbsent) {
   var clock = now === undefined ? Date.now() : new Date(now).getTime();
   var today = new Date(clock).toISOString().slice(0, 10), month = today.slice(0, 7);
   var start = dateValue(today), days = [];
   for (var i = 6; i >= 0; i--) days.push({date:new Date(start - i * 86400000).toISOString().slice(0, 10), decisions:0});
   var result = {present:everPresent === true, hosts:[], month_usd:null, cap:null, capState:'unknown', percent:null, level:'',
     today:null, days:null, reporting:0, counted:0, scope:'0 OF 0 MACHINES', markers:[], incomplete:[], setup:[], stale:false, age_s:null,
-    includesDefaultCaps:false, unverifiedCaps:[], allExplicitlyAbsent:false};
+    includesDefaultCaps:false, unverifiedCaps:[], allExplicitlyAbsent:false, clearPresence:false};
   var moneyTotal = 0, moneyCorrection = 0, capTotal = 0, capUnknown = false;
   var worstLevel = '';
   var moneySeen = false, todaySeen = false, daysSeen = false;
   var totals = {decisions:0, provider_calls:0, cached:0, denied:0};
+  var overflows = [];
+  function overflow(field) { if (overflows.indexOf(field) < 0) overflows.push(field); }
+  function addFinite(total, value, field) {
+    if (total === null) return null;
+    var sum = total + value;
+    if (!isFinite(sum)) { overflow(field); return null; }
+    return sum;
+  }
+  function percentage(amount, cap, field) {
+    var value = amount / cap * 100;
+    if (!isFinite(value)) { overflow(field); return null; }
+    return value;
+  }
   function rounded(value) { var scaled = value * 1e9; return isFinite(scaled) ? Math.round(scaled) / 1e9 : value; }
   function stateWord(state) { return state === 'old' ? 'earlier day' : state === 'unconfigured' ? 'setup' : state; }
   function worse(a, b) { var order = {'':0, 'Warning':1, 'Critical':2}; return order[a] >= order[b] ? a : b; }
@@ -133,8 +146,8 @@ function build(entries, now, everPresent) {
       host.skipped_lines = record.skipped_lines || 0;
       host.incomplete_reason = record.incomplete_reason || null;
       if (host.month_usd !== null && host.cap !== null && host.cap > 0) {
-        host.percent = host.month_usd / host.cap * 100;
-        if (state === 'ok' || state === 'partial') host.level = host.percent >= 95 ? 'Critical' : host.percent >= 80 ? 'Warning' : '';
+        host.percent = percentage(host.month_usd, host.cap, name + ' percentage');
+        if (state === 'ok' || state === 'partial') host.level = host.percent === null || host.percent >= 95 ? 'Critical' : host.percent >= 80 ? 'Warning' : '';
       }
       if ((state === 'ok' || state === 'partial') && verifiedCap(record) && host.month_usd !== null && host.cap === 0) host.level = 'Critical';
     }
@@ -159,40 +172,60 @@ function build(entries, now, everPresent) {
     result.age_s = result.age_s === null ? age : Math.min(result.age_s, age);
     if (record.cap_source === 'default') { result.includesDefaultCaps = true; result.unverifiedCaps.push(name); }
     if (record.month_to_date_usd !== null) {
-      var value = record.month_to_date_usd - moneyCorrection, next = moneyTotal + value;
-      moneyCorrection = (next - moneyTotal) - value; moneyTotal = next; moneySeen = true;
+      moneySeen = true;
+      if (moneyTotal !== null) {
+        var value = record.month_to_date_usd - moneyCorrection, next = moneyTotal + value;
+        if (!isFinite(value) || !isFinite(next)) { moneyTotal = null; overflow('month to date'); }
+        else { moneyCorrection = (next - moneyTotal) - value; moneyTotal = next; }
+      }
     }
     if (!verifiedCap(record)) capUnknown = true;
     else {
-      capTotal += record.monthly_cap_usd;
+      capTotal = addFinite(capTotal, record.monthly_cap_usd, 'fleet cap');
       worstLevel = worse(worstLevel, host.level);
       if (host.month_usd !== null && host.month_usd >= host.cap)
         result.markers.push({name:'', state:'at cap', word:name + ' at cap'});
     }
     if (record.today) {
       todaySeen = true;
-      ['decisions','provider_calls','cached','denied'].forEach(function(key) { totals[key] += record.today[key]; });
+      ['decisions','provider_calls','cached','denied'].forEach(function(key) {
+        totals[key] = addFinite(totals[key], record.today[key], 'today ' + key.replace('_', ' '));
+      });
     }
     if (record.days) {
       daysSeen = true;
-      record.days.forEach(function(day, index) { days[index].decisions += day.decisions; });
+      record.days.forEach(function(day, index) {
+        days[index].decisions = addFinite(days[index].decisions, day.decisions, 'decisions on ' + day.date);
+      });
     }
   });
   if (result.reporting) {
-    result.month_usd = moneySeen ? rounded(moneyTotal) : null;
-    result.today = todaySeen ? totals : null; result.days = daysSeen ? days : null;
-    if (!capUnknown && isFinite(capTotal)) { result.cap = rounded(capTotal); result.capState = 'ok'; }
+    result.month_usd = moneySeen && moneyTotal !== null ? rounded(moneyTotal) : null;
+    // The card cannot render individual unknown counts or bars, so hide the affected group.
+    result.today = todaySeen && Object.keys(totals).every(function(key) { return totals[key] !== null; }) ? totals : null;
+    days.forEach(function(day) {
+      // The card multiplies each count by its 25-pixel chart height before dividing by the peak.
+      if (day.decisions !== null && !isFinite(day.decisions * 25)) { day.decisions = null; overflow('decisions on ' + day.date); }
+    });
+    result.days = daysSeen && days.every(function(day) { return day.decisions !== null; }) ? days : null;
+    if (!capUnknown && capTotal !== null) { result.cap = rounded(capTotal); result.capState = 'ok'; }
     if (result.month_usd !== null && result.cap !== null && result.cap > 0) {
-      result.percent = result.month_usd / result.cap * 100;
-      result.level = result.percent >= 95 ? 'Critical' : result.percent >= 80 ? 'Warning' : '';
+      result.percent = percentage(result.month_usd, result.cap, 'fleet percentage');
+      result.level = result.percent === null || result.percent >= 95 ? 'Critical' : result.percent >= 80 ? 'Warning' : '';
     }
     result.level = worse(result.level, worstLevel);
   }
+  if (overflows.length) result.markers.push({name:'', state:'overflow', word:'overflow: ' + overflows.join(', ')});
   if (result.unverifiedCaps.length) result.markers.push({name:'', state:'cap unverified', word:'cap unverified on ' + result.unverifiedCaps.join(', ')});
   result.allExplicitlyAbsent = Array.isArray(entries) && entries.length > 0 && entries.every(function(entry) {
     return object(entry) && entry.connected !== false && validRecord(entry.jev) && !entry.jev.present;
   });
-  if (result.allExplicitlyAbsent) result.present = false;
+  var explicitAbsence = everAbsent === true || (Array.isArray(entries) && entries.some(function(entry) {
+    return object(entry) && entry.connected !== false && validRecord(entry.jev) && !entry.jev.present;
+  }));
+  result.clearPresence = explicitAbsence && Array.isArray(entries) && entries.length > 0 &&
+    result.hosts.length === entries.length && result.hosts.every(function(host) { return host.state === 'absent'; });
+  if (result.clearPresence) result.present = false;
   result.scope = result.counted && result.reporting === result.counted ? 'ALL MACHINES' : result.reporting + ' OF ' + result.counted + ' MACHINES';
   if (result.hosts.some(function(host) { return host.state === 'partial'; })) result.scope += ' · PARTIAL';
   return result;

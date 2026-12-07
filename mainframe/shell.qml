@@ -172,6 +172,7 @@ ShellRoot {
   property var remoteJevLast: ({})
   property var remoteJevConnectedAt: ({})
   property bool jevEverPresent: false
+  property bool jevEverAbsent: false
   property var localLiveAgents: null
   property var remoteLiveAgents: ({})
   property double liveAgentsClock: Date.now()
@@ -204,9 +205,9 @@ ShellRoot {
     var entries = Jev.entriesFor(fleet && fleet.localName, localJev, fleet && fleet.hosts, remoteJev,
       {sessions:fleet && fleet.sessions, last:remoteJevLast, localOnline:collectorUp && !localSilent, localLast:localJevLast,
        localConnectedAt:collectorStartedMs, localReceivedAt:localJevReceivedAt || undefined, remoteConnectedAt:remoteJevConnectedAt})
-    return Jev.build(entries, liveAgentsClock, jevEverPresent)
+    return Jev.build(entries, liveAgentsClock, jevEverPresent, jevEverAbsent)
   }
-  onFleetJevChanged: if (fleetJev.allExplicitlyAbsent && jevEverPresent) jevEverPresent = false
+  onFleetJevChanged: if (fleetJev.clearPresence && jevEverPresent) jevEverPresent = false
   readonly property var fleetAccountActivity: {
     var dependency = fleetAccountClock
     var entries = AccountActivity.entriesFor(fleet && fleet.localName, localUsage, fleet && fleet.hosts, remoteUsage)
@@ -975,7 +976,7 @@ ShellRoot {
     var jevStart = remoteJevConnectedAt[ssh]
     if (!jevStart || jevStart.generation !== gen) { var starts = copyMap(remoteJevConnectedAt); starts[ssh] = {generation:gen, at:connectedAt}; remoteJevConnectedAt = starts }
     if (Object.prototype.hasOwnProperty.call(raw, "agents_live")) { remoteLiveAgents = LiveAgents.remember(remoteLiveAgents, ssh, raw.agents_live, now, gen) }
-    if (Object.prototype.hasOwnProperty.call(raw, "jev")) { var jevMap = copyMap(remoteJev); jevMap[ssh] = {generation:gen, jev:raw.jev, at:now}; remoteJev = jevMap; if (Jev.validRecord(raw.jev) && raw.jev.present) jevEverPresent = true }
+    if (Object.prototype.hasOwnProperty.call(raw, "jev")) { var jevMap = copyMap(remoteJev); jevMap[ssh] = {generation:gen, jev:raw.jev, at:now}; remoteJev = jevMap; if (Jev.validRecord(raw.jev)) { if (raw.jev.present) jevEverPresent = true; else jevEverAbsent = true } }
     if (raw.usage) { var usageMap = copyMap(remoteUsage); usageMap[ssh] = {generation:gen, usage:raw.usage}; remoteUsage = usageMap }
     setRemoteLine(ssh, now)
     var buckets = remoteBuckets || {}
@@ -1013,7 +1014,7 @@ ShellRoot {
     }
     if (!raw || typeof raw !== "object") return
     if (Object.prototype.hasOwnProperty.call(raw, "agents_live")) localLiveAgents = LiveAgents.remember({}, "local", raw.agents_live, Date.now()).local
-    if (Object.prototype.hasOwnProperty.call(raw, "jev")) { localJevReceivedAt = Date.now(); localJev = raw.jev; if (Jev.validRecord(raw.jev) && raw.jev.present) jevEverPresent = true }
+    if (Object.prototype.hasOwnProperty.call(raw, "jev")) { localJevReceivedAt = Date.now(); localJev = raw.jev; if (Jev.validRecord(raw.jev)) { if (raw.jev.present) jevEverPresent = true; else jevEverAbsent = true } }
     if (raw.usage) localUsage = raw.usage
     if (smokeMode) console.log("SAMPLE t=" + Date.now())
     var now = Date.now()

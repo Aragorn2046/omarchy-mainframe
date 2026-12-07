@@ -301,7 +301,7 @@ The index is `$XDG_CACHE_HOME/mainframe/usage-index-v9.json`, defaulting to `~/.
 
 ### Jev decisions (optional)
 
-The Jev card shows month-to-date spend and verified monthly caps across fresh machines that report the current UTC day and month. Only those machines contribute to the totals, today's decisions, provider calls, cached and denied decisions, and seven UTC days of decisions. Incomplete scans contribute their available values and are marked `PARTIAL`, with the reason by machine. Machines with clocks more than five minutes ahead, or with a future UTC day, do not contribute. Other machine rows show dated last values. The card appears after a machine reports Jev in this Mainframe session and clears when every machine explicitly reports Jev absent. Offline, waiting, stale and error states keep the card visible. A connected machine that has not sent a Jev record shows as waiting for 90 seconds, then counts as absent until a record arrives. `ALL MACHINES` means every configured machine, except absent machines, contributes. Otherwise `N OF M MACHINES` shows how many contribute and the card names the others with their states.
+The Jev card shows month-to-date spend and verified monthly caps across fresh machines that report the current UTC day and month. Only those machines contribute to the totals, today's decisions, provider calls, cached and denied decisions, and seven UTC days of decisions. Incomplete scans contribute their available values and are marked `PARTIAL`, with the reason by machine. Machines with clocks more than five minutes ahead, or with a future UTC day, do not contribute. Other machine rows show dated last values. The card appears after a machine reports Jev in this Mainframe session. It clears when every current machine either reports Jev absent or has waited 90 seconds without a Jev record, provided at least one machine has explicitly reported absence this session. Offline, stale, error, partial and still-waiting machines keep the card visible. A connected machine that has not sent a Jev record shows as waiting for 90 seconds, then counts as absent until a record arrives. `ALL MACHINES` means every configured machine, except absent machines, contributes. Otherwise `N OF M MACHINES` shows how many contribute and the card names the others with their states.
 
 Mainframe looks for `JEV_LEDGER` first, then `ledger` in the manifest. Otherwise it looks for `ledger.jsonl` in `JEV_STATE_DIR`, then the manifest's `state_dir`. Paths must be absolute or start with `~/`. Put the manifest at `~/.config/mainframe/jev.json`, or under `$XDG_CONFIG_HOME/mainframe/jev.json`:
 
@@ -317,13 +317,25 @@ The manifest, `config.json`, and ledger must be owned by the user and must not b
 
 Days use UTC. Mock rows count in daily totals but do not count toward month-to-date spend. The collector refreshes every five minutes. Its `skipped_lines` field counts invalid timestamps, invalid costs on counted rows, and unreadable complete ledger lines next to the window. An incomplete scan reports `incomplete_reason`: `truncated` when the read limit discards leading bytes, `group_limit` when there are too many decision groups, `overflow` when a cost total overflows, or `unreadable_lines` for skipped lines. When several apply, they take precedence in that order. Older collectors may omit the reason. The reason is null when no scan ran, such as an error or an unconfigured host. An unfinished final line is ignored. Only aggregate counts and dollar amounts leave the machine. Paths, callers and prompts never leave it.
 
-Set `MAINFRAME_JEV_SCAN=0` where the collector process runs to disable the probe. For a remote host, set it in that host's environment for non-interactive SSH, or remove that host's manifest. Run `python3 mainframe/collect.py --jev-once` to print one local summary. To check a remote host with the environment the SSH collector sees, run:
+Set `MAINFRAME_JEV_SCAN=0` in the collector's environment on a machine to disable its Jev probe. For a remote host, set it in that host's environment for non-interactive SSH. Removing a machine's manifest removes its manifest configuration and stops scans based on that manifest. The card can still show a `setup` row if the `jev` CLI is found, and scanning continues if `JEV_LEDGER` or `JEV_STATE_DIR` is set in that machine's non-interactive SSH environment. Run `python3 mainframe/collect.py --jev-once` to print one local summary. To check a remote host with the environment the SSH collector sees, run:
 
 ```bash
 ssh <host> env -i HOME="\$HOME" PATH=/usr/bin:/bin python3 - --jev-once < mainframe/collect.py
 ```
 
-For a fleet rollback, remove the manifests or check out the previous release.
+To disable Jev for the whole fleet, roll back from the repository directory to the previous release, run the refresh, and restart Mainframe:
+
+```bash
+git checkout v1.9.0
+python3 mainframe/config_manager.py refresh
+```
+
+To return later, check out the current release and refresh again, then restart Mainframe:
+
+```bash
+git checkout main && git pull --ff-only
+python3 mainframe/config_manager.py refresh
+```
 
 ### What each number means and where it comes from
 

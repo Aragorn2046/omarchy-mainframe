@@ -4785,7 +4785,8 @@ def _jev_cli_exists(home, env):
     directories = env.get('PATH', os.defpath).split(os.pathsep)
     directories += [os.path.join(home, '.local/bin'), os.path.join(home, 'bin')]
     return any(os.path.isfile(path) and os.access(path, os.X_OK)
-               for path in (os.path.join(directory, 'jev') for directory in directories))
+               for path in (os.path.join(directory, 'jev') for directory in directories
+                            if os.path.isabs(directory)))
 
 
 def _jev_presence(home=None, env=None):
