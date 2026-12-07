@@ -19,7 +19,7 @@ SPEC.loader.exec_module(c)
 UTC = datetime.timezone.utc
 NOW = datetime.datetime(2026, 3, 3, 12, 0, tzinfo=UTC)
 KEYS = {'v', 'present', 'status', 'scanned_at', 'day_utc', 'month_utc', 'complete',
-        'monthly_cap_usd', 'cap_source', 'month_to_date_usd', 'today', 'days', 'error'}
+        'monthly_cap_usd', 'cap_source', 'month_to_date_usd', 'today', 'days', 'error', 'skipped_lines'}
 
 
 def reference(rows, now):
@@ -163,6 +163,26 @@ class JevProbe(unittest.TestCase):
         self.env['JEV_LEDGER'] = str(self.state)
         self.assertEqual(self.discover()['error'], 'ledger_unsafe')
 
+    def test_fifo_swap_does_not_block(self):
+        self.file(self.ledger)
+        fifo = self.state / 'replacement'
+        os.mkfifo(fifo, 0o600)
+        original_open = os.open
+        def swap(path, flags, *args):
+            self.assertTrue(flags & os.O_NONBLOCK)
+            os.replace(fifo, self.ledger)
+            return original_open(path, flags, *args)
+        with mock.patch.object(c.os, 'open', side_effect=swap):
+            self.assertEqual(c._jev_open(str(self.ledger)), (None, 'ledger_unsafe'))
+        self.assertEqual(c._jev_open(str(self.ledger)), (None, 'ledger_unsafe'))
+        self.file(self.home / 'regular')
+        fd, error = c._jev_open(str(self.home / 'regular'))
+        try:
+            self.assertIsNone(error)
+            self.assertFalse(c.fcntl.fcntl(fd, c.fcntl.F_GETFL) & os.O_NONBLOCK)
+        finally:
+            os.close(fd)
+
     def test_absent_and_cli_only(self):
         self.assertEqual(self.scan(), {'v': 1, 'present': False, 'status': 'absent'})
         self.file(self.home / '.local/bin/jev')
@@ -180,8 +200,11 @@ class JevProbe(unittest.TestCase):
         self.manifest_data({'state_dir': str(self.state), 'monthly_cap_usd': 20})
         self.assertEqual((self.scan()['monthly_cap_usd'], self.scan()['cap_source']), (40.0, 'env'))
         del self.env['JEV_MONTHLY_CAP_USD']
+        self.assertEqual((self.scan()['monthly_cap_usd'], self.scan()['cap_source']), (30.0, 'config'))
+        self.file(self.state / 'config.json', '{}')
         self.assertEqual((self.scan()['monthly_cap_usd'], self.scan()['cap_source']), (20.0, 'manifest'))
         self.manifest_data({})
+        self.file(self.state / 'config.json', '{"monthly_cap_usd": 30}')
         self.assertEqual((self.scan()['monthly_cap_usd'], self.scan()['cap_source']), (30.0, 'config'))
         self.file(self.state / 'config.json', '{}')
         self.assertEqual((self.scan()['monthly_cap_usd'], self.scan()['cap_source']), (10.0, 'default'))
@@ -250,6 +273,44 @@ class JevProbe(unittest.TestCase):
         self.assertTrue(result['complete'])
         self.assertEqual(result['days'][1]['decisions'], 1)
         self.assertEqual(result['today']['provider_calls'], 1)
+
+    def test_old_row_between_current_rows_and_consecutive_old_cutoff(self):
+        current = {'ts': '2026-03-03T01:00:00Z', 'n_calls': 1, 'mock': False, 'cost_usd': 1}
+        old = {'ts': '2020-01-01T00:00:00Z', 'n_calls': 1}
+        self.rows([current, old, current])
+        with mock.patch.object(c, '_JEV_CHUNK_SIZE', 31):
+            result = self.scan()
+        self.assertEqual(result['today']['decisions'], 2)
+        self.assertEqual(result['month_to_date_usd'], 2)
+        self.rows([current] + [old] * 500 + [{'ts': 'bad'}] + [old] * 500 + [current])
+        result = self.scan()
+        self.assertEqual(result['today']['decisions'], 1)
+        self.rows([current] + [old] * 999 + [{'ts': 'bad'}] + [current])
+        self.assertEqual(self.scan()['today']['decisions'], 2)
+
+    def test_corrupt_lines_and_unfinished_tail(self):
+        current = {'ts': '2026-03-03T01:00:00Z', 'n_calls': 1}
+        self.rows([current], partial='{"private":')
+        result = self.scan()
+        self.assertTrue(result['complete'])
+        self.assertEqual(result['skipped_lines'], 0)
+        with self.ledger.open('a', encoding='utf-8') as stream:
+            stream.write('\n[]\n{"cost_usd":NaN}\n{"ts":"bad"}\n' + json.dumps(current) + '\n{"partial":')
+        with mock.patch.object(c, '_JEV_CHUNK_SIZE', 11):
+            result = self.scan()
+        self.assertFalse(result['complete'])
+        self.assertEqual(result['skipped_lines'], 3)
+        self.assertEqual(result['today']['decisions'], 2)
+        self.assertNotIn('private', json.dumps(result))
+        self.assertTrue(c._jev_valid_record(result))
+        self.assertFalse(c._jev_valid_record(dict(result, complete=True)))
+        for invalid in (-1, True, 1.5, None):
+            self.assertFalse(c._jev_valid_record(dict(result, skipped_lines=invalid)))
+        self.rows([current], partial='x' * 200)
+        with mock.patch.object(c, '_JEV_LINE_LIMIT', 128), mock.patch.object(c, '_JEV_CHUNK_SIZE', 47):
+            result = self.scan()
+        self.assertTrue(result['complete'])
+        self.assertEqual(result['skipped_lines'], 0)
 
     def test_scan_stops_at_captured_eof(self):
         first = {'ts': '2026-03-03T00:00:00Z', 'n_calls': 1}
@@ -340,16 +401,20 @@ class JevProbe(unittest.TestCase):
         with mock.patch.object(c, 'jev_discover', return_value={'status': 'absent'}), mock.patch.object(c, '_run_tracked') as run:
             self.assertEqual(c.jev_probe()['status'], 'absent')
             run.assert_not_called()
+        with mock.patch.object(c, 'jev_discover', return_value={'status': 'unconfigured'}), mock.patch.object(c, '_run_tracked') as run:
+            self.assertEqual(c.jev_probe()['status'], 'unconfigured')
+            run.assert_not_called()
         for output in ('garbage', '{"private":"ledger content"}', 'x' * (16 * 1024 + 1), '{"v":NaN}'):
             with mock.patch.object(c, 'jev_discover', return_value={'status': 'ok'}), mock.patch.object(c, '_run_tracked', return_value=output):
                 self.assertEqual(c.jev_probe()['error'], 'scan_failed')
         with mock.patch.object(c, 'jev_discover', return_value={'status': 'ok'}), mock.patch.object(c, '_run_tracked', side_effect=subprocess.TimeoutExpired('helper', 60)):
             self.assertEqual(c.jev_probe()['error'], 'scan_timeout')
 
-    def test_emitter_only_sends_presence_and_one_disappearance(self):
+    def test_emitter_sends_first_absence_and_changes(self):
         emitter = c._UsageEmitter()
         absent = c._jev_record('absent')
         present = c._jev_record('error', NOW, 'scan_failed')
+        self.assertEqual(emitter.filter({'jev': absent, '_jev_generation': 1})['jev'], absent)
         self.assertNotIn('jev', emitter.filter({'jev': absent, '_jev_generation': 1}))
         self.assertEqual(emitter.filter({'jev': present, '_jev_generation': 2})['jev'], present)
         self.assertNotIn('jev', emitter.filter({'jev': present, '_jev_generation': 2}))
@@ -366,12 +431,12 @@ class JevProbe(unittest.TestCase):
             c._background_probe('jev', lambda: absent)
         self.assertEqual(state['jev_generation'], first_generation)
 
-    def test_once_sample_omits_absent_jev_and_private_fields(self):
+    def test_once_sample_includes_absent_jev_and_omits_private_fields(self):
         sample = {'jev': c._jev_record('absent'), '_jev_generation': 1,
                   '_jev_ever_present': False, 'usage': None, '_usage_generation': 0}
         with mock.patch.object(c, 'collect_sample', return_value=sample), mock.patch.object(c, 'emit_sample') as emit:
             c.emit(True)
-        self.assertEqual(emit.call_args.args[0], {'usage': None, '_usage_generation': 0})
+        self.assertEqual(emit.call_args.args[0], {'jev': c._jev_record('absent'), 'usage': None, '_usage_generation': 0})
 
     def test_scheduler_enabled_disabled_and_background_failure(self):
         for enabled in (True, False):
@@ -386,6 +451,12 @@ class JevProbe(unittest.TestCase):
             if enabled:
                 self.assertEqual(thread.call_args.kwargs['args'], ('jev', c.jev_probe))
                 self.assertTrue(state['jev_busy'])
+        state = {'jev': c._jev_record('absent'), 'jev_snapshot': (c._jev_record('absent'), 1),
+                 'storage': [], 'storage_at': 5, 'windows': None, 'windows_at': 5, 'usage': None}
+        with mock.patch.object(c, '_probe', state), mock.patch.object(c.time, 'monotonic', return_value=5), \
+                mock.patch.dict(os.environ, {'MAINFRAME_JEV_SCAN': '0', 'MAINFRAME_AGENTS_SCAN': '0',
+                                             'MAINFRAME_USAGE_SCAN': '0'}, clear=True):
+            self.assertNotIn('jev', c._UsageEmitter().filter(c.slow_probes({})))
         state = {'jev': None}
         def fail():
             raise RuntimeError('private error')

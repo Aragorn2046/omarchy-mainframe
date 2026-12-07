@@ -301,7 +301,7 @@ The index is `$XDG_CACHE_HOME/mainframe/usage-index-v9.json`, defaulting to `~/.
 
 ### Jev decisions (optional)
 
-The Jev card shows month-to-date spend and monthly caps summed across reporting machines. It also shows today's decisions, provider calls, cached and denied decisions, seven UTC days of decisions, and per-machine rows. The card appears only when a Jev ledger is configured or found.
+The Jev card shows month-to-date spend and monthly caps summed across fresh machines that report the current UTC day and month. Only those machines contribute to the totals, today's decisions, provider calls, cached and denied decisions, and seven UTC days of decisions. Per-machine rows also show the last values for stale and offline machines. The card appears after a machine reports Jev in this Mainframe session. `ALL MACHINES` means every configured machine, except those reporting Jev absent, contributes. Otherwise `N OF M MACHINES` shows how many contribute and the card names the others with their states.
 
 Mainframe looks for `JEV_LEDGER` first, then `ledger` in the manifest. Otherwise it looks for `ledger.jsonl` in `JEV_STATE_DIR`, then the manifest's `state_dir`. Paths must be absolute or start with `~/`. Put the manifest at `~/.config/mainframe/jev.json`, or under `$XDG_CONFIG_HOME/mainframe/jev.json`:
 
@@ -311,9 +311,9 @@ Mainframe looks for `JEV_LEDGER` first, then `ledger` in the manifest. Otherwise
 }
 ```
 
-SSH sessions do not get your shell environment. Configure the manifest on each remote machine. The cap comes from `JEV_MONTHLY_CAP_USD`, the manifest's `monthly_cap_usd`, or the state directory's `config.json`, in that order. The default is $10.00 only when the state directory is known. Machines with different caps show **caps differ**. Jev enforces its cap separately on each machine.
+SSH sessions do not get your shell environment. Configure the manifest on each remote machine. The cap comes from `JEV_MONTHLY_CAP_USD`, then `monthly_cap_usd` in the state directory's `config.json`, then the manifest's `monthly_cap_usd`. The default is $10.00 only when the state directory is known. If a contributing machine's cap is unknown, the fleet cap and percentage are unknown. Jev enforces its cap separately on each machine.
 
-Days use UTC. Mock rows count in daily totals but do not count toward month-to-date spend. The collector refreshes every five minutes. Only these aggregate counts and dollar amounts leave the machine. Paths, callers and prompts never leave it.
+Days use UTC. Mock rows count in daily totals but do not count toward month-to-date spend. The collector refreshes every five minutes. Its `skipped_lines` field counts unreadable complete ledger lines in the scanned window, and such a scan is marked incomplete. An unfinished final line is ignored. Only aggregate counts and dollar amounts leave the machine. Paths, callers and prompts never leave it.
 
 Set `MAINFRAME_JEV_SCAN=0` to disable the probe. Run `python3 mainframe/collect.py --jev-once` to print one local summary.
 

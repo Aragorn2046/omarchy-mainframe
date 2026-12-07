@@ -166,7 +166,10 @@ ShellRoot {
   property var localUsage: null
   property var remoteUsage: ({})
   property var localJev: null
+  property var localJevLast: null
   property var remoteJev: ({})
+  property var remoteJevLast: ({})
+  property bool jevEverPresent: false
   property var localLiveAgents: null
   property var remoteLiveAgents: ({})
   property double liveAgentsClock: Date.now()
@@ -194,7 +197,12 @@ ShellRoot {
   }
   property double fleetAccountClock: Date.now()
   Timer { interval: 60000; repeat: true; running: !shell.quitting; onTriggered: shell.fleetAccountClock = Date.now() }
-  readonly property var fleetJev: Jev.build(Jev.entriesFor(fleet && fleet.localName, localJev, fleet && fleet.hosts, remoteJev), fleetAccountClock)
+  readonly property var fleetJev: {
+    var dependency = tabs
+    var entries = Jev.entriesFor(fleet && fleet.localName, localJev, fleet && fleet.hosts, remoteJev,
+      {sessions:fleet && fleet.sessions, last:remoteJevLast, localOnline:collectorUp && !localSilent, localLast:localJevLast})
+    return Jev.build(entries, fleetAccountClock, jevEverPresent)
+  }
   readonly property var fleetAccountActivity: {
     var dependency = fleetAccountClock
     var entries = AccountActivity.entriesFor(fleet && fleet.localName, localUsage, fleet && fleet.hosts, remoteUsage)
@@ -785,6 +793,8 @@ ShellRoot {
     var mark = currentMark(index)
     var proc = slotProc(index)
     if (mark) {
+      var jev = Jev.retireRemote(remoteJev, remoteJevLast, mark.ssh, mark.gen)
+      remoteJev = jev.live; remoteJevLast = jev.last
       mark.stopping = true
       mark.hard = mark.hard || hard
       Slotbind.stopping(mark.ssh, mark.token)
@@ -956,7 +966,7 @@ ShellRoot {
     var now = Date.now()
     if (!Hosts.noteSample(fleet, ssh, gen, raw, now)) return
     if (Object.prototype.hasOwnProperty.call(raw, "agents_live")) { remoteLiveAgents = LiveAgents.remember(remoteLiveAgents, ssh, raw.agents_live, now, gen) }
-    if (Object.prototype.hasOwnProperty.call(raw, "jev")) { var jevMap = copyMap(remoteJev); jevMap[ssh] = {generation:gen, jev:raw.jev, at:now}; remoteJev = jevMap }
+    if (Object.prototype.hasOwnProperty.call(raw, "jev")) { var jevMap = copyMap(remoteJev); jevMap[ssh] = {generation:gen, jev:raw.jev, at:now}; remoteJev = jevMap; if (Jev.validRecord(raw.jev) && raw.jev.present) jevEverPresent = true }
     if (raw.usage) { var usageMap = copyMap(remoteUsage); usageMap[ssh] = {generation:gen, usage:raw.usage}; remoteUsage = usageMap }
     setRemoteLine(ssh, now)
     var buckets = remoteBuckets || {}
@@ -994,7 +1004,7 @@ ShellRoot {
     }
     if (!raw || typeof raw !== "object") return
     if (Object.prototype.hasOwnProperty.call(raw, "agents_live")) localLiveAgents = LiveAgents.remember({}, "local", raw.agents_live, Date.now()).local
-    if (Object.prototype.hasOwnProperty.call(raw, "jev")) localJev = raw.jev
+    if (Object.prototype.hasOwnProperty.call(raw, "jev")) { localJev = raw.jev; if (Jev.validRecord(raw.jev) && raw.jev.present) jevEverPresent = true }
     if (raw.usage) localUsage = raw.usage
     if (smokeMode) console.log("SAMPLE t=" + Date.now())
     var now = Date.now()
@@ -1320,6 +1330,7 @@ ShellRoot {
       }
     }
     onStarted: {
+      shell.localJev = null
       // The 5 s grace belongs to this process. A line from the previous one does not count.
       shell.collectorStarts = shell.collectorStarts + 1
       shell.collectorUp = true
@@ -1333,6 +1344,8 @@ ShellRoot {
       shell.collectorExits = shell.collectorExits + 1
       // A newer child is already up, or this exit has no matching start.
       if (Metrics.collectorExitIgnored(shell.collectorStarts, shell.collectorExits)) return
+      if (shell.localJev !== null) shell.localJevLast = shell.localJev
+      shell.localJev = null
       shell.collectorUp = false
       if (shell.quitting) return
       if (shell.collectorStopped) return

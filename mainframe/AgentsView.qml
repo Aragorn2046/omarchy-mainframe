@@ -20,10 +20,9 @@ Item {
     var minutes = jevData.age_s == null ? null : Math.floor(jevData.age_s / 60)
     var age = minutes === null ? 'Update time unknown' : minutes < 1 ? 'Updated just now' : 'Updated ' + minutes + ' min ago'
     var cost = Jev.money(jevData.month_usd)
-    var reset = jevData.capState === 'ok' ? cost + ' of ' + Jev.money(jevData.cap) + ' cap' :
-                jevData.capState === 'differ' ? cost + ' · caps differ' : cost + ' · cap unknown'
-    return {kind:'jev', category:'llm', provider:'jev', name:'Jev', tier:'decisions', age:age, stale:jevData.stale,
-      limits:[{label:'Month to date · all machines', percent:jevData.percent, level:jevData.level, reset:reset}], activity:[], models:[]}
+    var reset = jevData.capState === 'ok' ? cost + ' of ' + Jev.money(jevData.cap) + ' cap' : cost + ' · cap unknown'
+    return {kind:'jev', category:'llm', provider:'jev', name:'Jev', tier:'decisions', age:age,
+      limits:[{label:'Month to date · ' + (jevData.scope || '0 OF 0 MACHINES'), percent:jevData.percent, level:jevData.level, reset:reset}], activity:[], models:[]}
   }
   readonly property var sectionData: Agents.sections(rows.slice().concat(jevRow ? [jevRow] : []))
   readonly property var reportingHosts: (fleetLiveAgents.hosts || []).filter(function(host) { return host.status === 'reporting' })
@@ -214,7 +213,7 @@ Item {
                         Layout.fillWidth: true; spacing: 3
                         RowLayout {
                           Layout.fillWidth: true
-                          Text { objectName: 'agents-limit-title'; Layout.fillWidth: true; text: modelData.label || ''; textFormat: Text.PlainText; color: root.ink; font.family: 'monospace'; font.pixelSize: 11; elide: Text.ElideRight }
+                          Text { objectName: 'agents-limit-title'; Layout.fillWidth: true; Layout.minimumWidth: 0; text: modelData.label || ''; textFormat: Text.PlainText; color: root.ink; font.family: 'monospace'; font.pixelSize: 11; wrapMode: card.modelData.kind === 'jev' ? Text.Wrap : Text.NoWrap; elide: card.modelData.kind === 'jev' ? Text.ElideNone : Text.ElideRight }
                           Text { objectName: 'agents-limit-percent'; textFormat: Text.PlainText; text: (modelData.level ? modelData.level + ' · ' : '') + (modelData.percent == null ? '—' : Agents.percent(modelData.percent)); color: root.ink; font.family: 'monospace'; font.pixelSize: 11 }
                         }
                         Meter { objectName: 'agents-limit-meter'; cyberStyle: root.cyberStyle; Layout.fillWidth: true; implicitHeight: 6; fraction: modelData.percent == null ? 0 : modelData.percent / 100; fill: modelData.level === 'Critical' ? root.critical : modelData.level === 'Warning' ? root.warning : root.accent; track: root.track; critical: modelData.level === 'Critical'; warningInk: root.ink }
@@ -267,21 +266,18 @@ Item {
                       sourceComponent: ColumnLayout {
                         id: jevContent
                         spacing: 7
-                        readonly property var snapshot: root.jevData || ({today:{}, days:[], hosts:[], incomplete:[], setup:[]})
+                        readonly property var snapshot: root.jevData || ({today:null, days:null, hosts:[], markers:[]})
                         readonly property var countedHosts: (snapshot.hosts || []).filter(function(host) {
-                          return ['ok','stale','incomplete'].indexOf(host.state) >= 0 && (host.month_usd != null || host.today_decisions != null)
+                          return host.state !== 'absent'
                         })
-                        readonly property int knownHosts: (snapshot.hosts || []).filter(function(host) {
-                          return host.state !== 'missing' || (snapshot.incomplete || []).indexOf(host.name) >= 0
-                        }).length
                         Text {
                           objectName: 'agents-jev-today'; textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap
-                          text: 'Today  ' + Agents.units(jevContent.snapshot.today.decisions) + ' decisions · ' + Agents.units(jevContent.snapshot.today.provider_calls) + ' provider calls · ' + Agents.units(jevContent.snapshot.today.cached) + ' cached · ' + Agents.units(jevContent.snapshot.today.denied) + ' denied'
+                          text: !jevContent.snapshot.today ? 'Today  —' : 'Today  ' + Agents.units(jevContent.snapshot.today.decisions) + ' decisions · ' + Agents.units(jevContent.snapshot.today.provider_calls) + ' provider calls · ' + Agents.units(jevContent.snapshot.today.cached) + ' cached · ' + Agents.units(jevContent.snapshot.today.denied) + ' denied'
                           color: root.ink; font.family: 'monospace'; font.pixelSize: 11
                         }
                         Text {
                           objectName: 'agents-jev-label'; textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap
-                          text: 'DECISIONS · 7 DAYS (UTC) · ' + ((jevContent.snapshot.incomplete || []).length || (jevContent.snapshot.setup || []).length || jevContent.snapshot.stale ? (jevContent.snapshot.reporting || 0) + ' OF ' + jevContent.knownHosts + ' MACHINES' : 'ALL MACHINES')
+                          text: 'DECISIONS · 7 DAYS (UTC) · ' + (jevContent.snapshot.scope || '0 OF 0 MACHINES')
                           color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10
                         }
                         Row {
@@ -296,23 +292,26 @@ Item {
                               Rectangle { objectName: 'agents-jev-bar'; anchors.bottom: parent.bottom; width: parent.width; height: Math.max(2, parent.height * (Number(modelData.decisions) || 0) / parent.parent.peak); color: root.accent; opacity: modelData.decisions ? 0.8 : 0.2; radius: 1 }
                               MouseArea { id: jevHover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton; onEntered: { card.z = 10; section.z = 10 } onExited: { card.z = 0; section.z = 0 } }
                               Rectangle {
-                                visible: jevHover.containsMouse; z: 10; y: -20; width: jevTip.implicitWidth + 8; height: 20; color: root.cardColor; border.color: root.borderColor
-                                Text { id: jevTip; objectName: 'agents-jev-tooltip'; textFormat: Text.PlainText; anchors.centerIn: parent; text: (modelData.date || '') + ' UTC: ' + Agents.units(modelData.decisions) + ' decisions'; color: root.ink; font.pixelSize: 10 }
+                                readonly property real cardX: {
+                                  var geometry = parent.x + parent.width + parent.parent.x + jevContent.x + jevContent.width + content.x + card.width
+                                  return parent.mapToItem(card, 0, 0).x
+                                }
+                                visible: jevHover.containsMouse; z: 10; y: -20; width: Math.min(jevTip.implicitWidth + 8, Math.max(0, card.width)); height: 20; x: Math.max(-cardX, Math.min(0, card.width - cardX - width)); color: root.cardColor; border.color: root.borderColor
+                                Text { id: jevTip; objectName: 'agents-jev-tooltip'; textFormat: Text.PlainText; anchors.centerIn: parent; width: Math.max(0, parent.width - 8); elide: Text.ElideRight; text: (modelData.date || '') + ' UTC: ' + Agents.units(modelData.decisions) + ' decisions'; color: root.ink; font.pixelSize: 10 }
                               }
                             }
                           }
                         }
                         Repeater {
-                          objectName: 'agents-jev-hosts'; model: jevContent.countedHosts.length >= 2 ? jevContent.countedHosts : []
+                          objectName: 'agents-jev-hosts'; model: jevContent.countedHosts
                           delegate: Text {
                             required property var modelData
                             objectName: 'agents-jev-host'; textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap
-                            text: modelData.name + '  ' + Jev.money(modelData.month_usd) + ' · ' + (modelData.today_decisions == null ? '—' : String(modelData.today_decisions).replace(/\B(?=(\d{3})+(?!\d))/g, ',')) + ' today' + (modelData.state === 'stale' || modelData.state === 'incomplete' ? ' · ' + modelData.state : '')
-                            color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10
+                            text: modelData.name + '  ' + Jev.money(modelData.month_usd) + (modelData.cap == null ? ' · cap unknown' : ' of ' + Jev.money(modelData.cap)) + (modelData.percent == null ? '' : ' · ' + Agents.percent(modelData.percent)) + ' · ' + (modelData.today_decisions == null ? '—' : String(modelData.today_decisions).replace(/\B(?=(\d{3})+(?!\d))/g, ',')) + ' today' + (modelData.state === 'ok' ? '' : ' · ' + (modelData.state === 'old' ? 'earlier day' : modelData.state === 'unconfigured' ? 'setup' : modelData.state))
+                            color: modelData.level === 'Critical' ? root.critical : modelData.level === 'Warning' ? root.warning : root.mutedInk; opacity: modelData.state === 'stale' || modelData.state === 'offline' ? 0.55 : 1; font.family: 'monospace'; font.pixelSize: 10
                           }
                         }
-                        Text { objectName: 'agents-jev-incomplete'; textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; visible: (jevContent.snapshot.incomplete || []).length > 0; text: 'incomplete: ' + (jevContent.snapshot.incomplete || []).join(', '); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10 }
-                        Text { objectName: 'agents-jev-setup'; textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; visible: (jevContent.snapshot.setup || []).length > 0; text: 'setup needed: ' + (jevContent.snapshot.setup || []).join(', '); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10 }
+                        Text { objectName: 'agents-jev-incomplete'; textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; visible: (jevContent.snapshot.markers || []).length > 0; text: (jevContent.snapshot.markers || []).map(function(marker) { return marker.name + ': ' + marker.word }).join(' · '); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10 }
                       }
                     }
                   }
