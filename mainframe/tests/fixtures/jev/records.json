@@ -1,0 +1,1903 @@
+[
+  {
+    "name": "complete",
+    "valid": true,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "legacy without skipped_lines",
+    "valid": true,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null
+    }
+  },
+  {
+    "name": "extra top-level key",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": 0,
+      "new_field": "accepted"
+    }
+  },
+  {
+    "name": "integral numeric fields",
+    "valid": true,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400.0,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": 0.0
+    }
+  },
+  {
+    "name": "partial with skipped line",
+    "valid": true,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": false,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": 1
+    }
+  },
+  {
+    "name": "partial without aggregates",
+    "valid": true,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": false,
+      "monthly_cap_usd": null,
+      "cap_source": null,
+      "month_to_date_usd": null,
+      "today": null,
+      "days": null,
+      "error": null,
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "error record",
+    "valid": true,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "error",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": false,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": null,
+      "days": null,
+      "error": "scan_failed",
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "unconfigured record",
+    "valid": true,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "unconfigured",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": false,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": null,
+      "days": null,
+      "error": null,
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "absent",
+    "valid": true,
+    "record": {
+      "v": 1,
+      "present": false,
+      "status": "absent"
+    }
+  },
+  {
+    "name": "null",
+    "valid": false,
+    "record": null
+  },
+  {
+    "name": "empty object",
+    "valid": false,
+    "record": {}
+  },
+  {
+    "name": "array",
+    "valid": false,
+    "record": []
+  },
+  {
+    "name": "absent extra",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": false,
+      "status": "absent",
+      "extra": 0
+    }
+  },
+  {
+    "name": "boolean version",
+    "valid": false,
+    "record": {
+      "v": true,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "wrong version",
+    "valid": false,
+    "record": {
+      "v": 2,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "bad presence",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": "true",
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "bad status",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "absent",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "negative scan",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": -1,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "fractional scan",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1.5,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "invalid date",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-02-29",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "zero year",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "0000-01-01",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "unicode digits in date",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "\uff12\uff10\uff12\uff16-\uff11\uff12-\uff10\uff11",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "invalid month",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-13",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "invalid complete",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": 1,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "negative skipped",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": -1
+    }
+  },
+  {
+    "name": "boolean skipped",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": true
+    }
+  },
+  {
+    "name": "fractional skipped",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": 0.5
+    }
+  },
+  {
+    "name": "null skipped",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": null
+    }
+  },
+  {
+    "name": "complete with skipped",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": 1
+    }
+  },
+  {
+    "name": "negative cap",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": -1,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "boolean cost",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": true,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "unknown source",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "other",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "non-string error",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": 5,
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "negative today cost",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": -1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "fractional today count",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 1.5,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "today extra",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1,
+        "extra": 0
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "wrong day count",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [],
+      "error": null,
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "wrong day sequence",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-20",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "negative day count",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": -1
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "missing required field",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "ok",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": true,
+      "monthly_cap_usd": 10,
+      "month_to_date_usd": 1,
+      "today": {
+        "decisions": 3,
+        "provider_calls": 2,
+        "cached": 1,
+        "denied": 0,
+        "cost_usd": 0.1
+      },
+      "days": [
+        {
+          "date": "2026-11-25",
+          "decisions": 0
+        },
+        {
+          "date": "2026-11-26",
+          "decisions": 1
+        },
+        {
+          "date": "2026-11-27",
+          "decisions": 2
+        },
+        {
+          "date": "2026-11-28",
+          "decisions": 3
+        },
+        {
+          "date": "2026-11-29",
+          "decisions": 4
+        },
+        {
+          "date": "2026-11-30",
+          "decisions": 5
+        },
+        {
+          "date": "2026-12-01",
+          "decisions": 6
+        }
+      ],
+      "error": null,
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "unknown error code",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "error",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": false,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": null,
+      "days": null,
+      "error": "unknown_code",
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "optional null reason without skipped lines",
+    "valid": true,
+    "record": {"v": 1, "present": true, "status": "ok", "scanned_at": 1796126400,
+      "day_utc": "2026-12-01", "month_utc": "2026-12", "complete": true,
+      "monthly_cap_usd": 10, "cap_source": "config", "month_to_date_usd": 1,
+      "today": null, "days": null, "error": null, "incomplete_reason": null}
+  },
+  {
+    "name": "unreadable lines reason",
+    "valid": true,
+    "record": {"v": 1, "present": true, "status": "ok", "scanned_at": 1796126400,
+      "day_utc": "2026-12-01", "month_utc": "2026-12", "complete": false,
+      "monthly_cap_usd": 10, "cap_source": "config", "month_to_date_usd": 1,
+      "today": null, "days": null, "error": null, "skipped_lines": 2, "incomplete_reason": "unreadable_lines"}
+  },
+  {
+    "name": "truncated reason",
+    "valid": true,
+    "record": {"v": 1, "present": true, "status": "ok", "scanned_at": 1796126400,
+      "day_utc": "2026-12-01", "month_utc": "2026-12", "complete": false,
+      "monthly_cap_usd": 10, "cap_source": "config", "month_to_date_usd": 1,
+      "today": null, "days": null, "error": null, "incomplete_reason": "truncated"}
+  },
+  {
+    "name": "group limit reason",
+    "valid": true,
+    "record": {"v": 1, "present": true, "status": "ok", "scanned_at": 1796126400,
+      "day_utc": "2026-12-01", "month_utc": "2026-12", "complete": false,
+      "monthly_cap_usd": 10, "cap_source": "config", "month_to_date_usd": 1,
+      "today": null, "days": null, "error": null, "skipped_lines": 0, "incomplete_reason": "group_limit"}
+  },
+  {
+    "name": "overflow reason",
+    "valid": true,
+    "record": {"v": 1, "present": true, "status": "ok", "scanned_at": 1796126400,
+      "day_utc": "2026-12-01", "month_utc": "2026-12", "complete": false,
+      "monthly_cap_usd": 10, "cap_source": "config", "month_to_date_usd": 1,
+      "today": null, "days": null, "error": null, "incomplete_reason": "overflow"}
+  },
+  {
+    "name": "invalid incomplete reason",
+    "valid": false,
+    "record": {"v": 1, "present": true, "status": "ok", "scanned_at": 1796126400,
+      "day_utc": "2026-12-01", "month_utc": "2026-12", "complete": false,
+      "monthly_cap_usd": 10, "cap_source": "config", "month_to_date_usd": 1,
+      "today": null, "days": null, "error": null, "incomplete_reason": "unknown"}
+  },
+  {
+    "name": "invalid incomplete reason type",
+    "valid": false,
+    "record": {"v": 1, "present": true, "status": "ok", "scanned_at": 1796126400,
+      "day_utc": "2026-12-01", "month_utc": "2026-12", "complete": false,
+      "monthly_cap_usd": 10, "cap_source": "config", "month_to_date_usd": 1,
+      "today": null, "days": null, "error": null, "incomplete_reason": ["truncated"]}
+  }
+]

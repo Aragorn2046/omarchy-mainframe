@@ -5,6 +5,7 @@ import "../lib/navigation.js" as Navigation
 import "../lib/agents.js" as Agents
 import "../lib/account_activity.js" as AccountActivity
 import "../lib/live_agents.js" as LiveAgents
+import "../lib/jev.js" as Jev
 
 TestCase {
   id: testCase
@@ -19,6 +20,7 @@ TestCase {
     return {totals:{today:amount,seven:0,thirty:0}, providers:{claude:{today:amount,seven:0,thirty:0},codex:{today:0,seven:0,thirty:0}}, hosts:hosts, unpriced:[], unpricedTokens:{}, partial:false, excluded:0}
   }
   function init() {
+    view.jevData = null
     view.fleetLiveAgents = {total:0, reporting:0, hostsTotal:0, hosts:[], accounts:[]}
     view.cyberStyle = null
     view.expandedHosts = ({})
@@ -28,6 +30,7 @@ TestCase {
     testCase.width = 900
   }
   function cleanup() {
+    view.jevData = null
     view.fleetLiveAgents = {total:0, reporting:0, hostsTotal:0, hosts:[], accounts:[]}
     testCase.width = 900
     view.rows = []
@@ -36,6 +39,320 @@ TestCase {
     view.cyberStyle = null
     view.flick.cancelFlick()
     view.flick.contentY = 0
+  }
+  function jevSample() {
+    return {present:true, stale:false, age_s:120, month_usd:1.55, cap:2, capState:'ok', percent:77.5, level:'', reporting:2, scope:'ALL MACHINES', markers:[],
+      today:{decisions:1234,provider_calls:5,cached:4,denied:1},
+      days:[{date:'2026-11-25',decisions:0},{date:'2026-11-26',decisions:1},{date:'2026-11-27',decisions:2},
+            {date:'2026-11-28',decisions:3},{date:'2026-11-29',decisions:4},{date:'2026-11-30',decisions:5},{date:'2026-12-01',decisions:10}],
+      hosts:[{name:'Alpha',state:'ok',month_usd:0.62,cap:2,percent:31,level:'',today_decisions:1234,last_date:'2026-12-01'}, {name:'Beta',state:'ok',month_usd:0.93,cap:2,percent:46.5,level:'',today_decisions:0,last_date:'2026-12-01'}],
+      incomplete:[], setup:[]}
+  }
+  function jevCard() {
+    var sections = findChild(view, 'agents-sections-repeater')
+    for (var i = 0; i < sections.count; i++) {
+      var section = sections.itemAt(i)
+      for (var j = 0; j < section.cardRepeater.count; j++) {
+        var card = section.cardRepeater.itemAt(j)
+        if (card.modelData.kind === 'jev') return card
+      }
+    }
+    return null
+  }
+  function test_jev_absent_and_account_cards_unchanged() {
+    view.rows = [{name:'Alpha account',category:'llm',provider:'claude'}, {name:'Beta account',category:'llm',provider:'codex'}]
+    var section = findChild(view, 'agents-sections-repeater').itemAt(0)
+    compare(section.cardRepeater.count, 2)
+    compare(jevCard(), null)
+    view.jevData = {present:false}
+    compare(section.cardRepeater.count, 2)
+    compare(jevCard(), null)
+    compare(section.cardRepeater.itemAt(0).rowIndex, 0)
+    compare(section.cardRepeater.itemAt(1).rowIndex, 1)
+    view.jevData = jevSample()
+    compare(section.cardRepeater.count, 3)
+    verify(jevCard() !== null)
+    compare(section.cardRepeater.itemAt(0).rowIndex, 0)
+    compare(section.cardRepeater.itemAt(1).rowIndex, 1)
+    compare(jevCard().rowIndex, -1)
+    view.jevData = null
+    compare(section.cardRepeater.count, 2)
+    tryVerify(function() { return view.checkLayout() === 0 })
+  }
+  function test_jev_card_content_and_layout() {
+    view.rows = []
+    verify(findChild(view, 'agents-empty').visible)
+    view.jevData = jevSample()
+    var section = findChild(view, 'agents-sections-repeater').itemAt(0)
+    compare(section.modelData.heading, 'Language models')
+    compare(section.cardRepeater.count, 1)
+    var card = jevCard()
+    verify(card !== null)
+    compare(card.modelData.name, 'Jev')
+    compare(card.modelData.tier, 'decisions')
+    compare(card.modelData.age, 'Updated 2 min ago')
+    verify(!findChild(view, 'agents-empty').visible)
+    compare(findChild(card, 'agents-limit-title').text, 'Month to date · ALL MACHINES')
+    compare(findChild(card, 'agents-limit-percent').text, '78%')
+    compare(findChild(card, 'agents-limit-reset').text, '$1.55 of $2.00 cap')
+    verify(findChild(card, 'agents-limit-meter').visible)
+    compare(findChild(card, 'agents-jev-today').text, 'Today  1.2K decisions · 5 provider calls · 4 cached · 1 denied')
+    compare(findChild(card, 'agents-jev-label').text, 'DECISIONS · 7 DAYS (UTC) · ALL MACHINES')
+    var bars = findChild(card, 'agents-jev-bars')
+    compare(bars.count, 7)
+    compare(findChild(bars.itemAt(0), 'agents-jev-bar').height, 2)
+    compare(findChild(bars.itemAt(0), 'agents-jev-bar').opacity, 0.2)
+    compare(findChild(bars.itemAt(6), 'agents-jev-bar').height, 25)
+    compare(findChild(bars.itemAt(6), 'agents-jev-tooltip').text, '2026-12-01 UTC: 10 decisions')
+    var hosts = findChild(card, 'agents-jev-hosts')
+    compare(hosts.count, 2)
+    compare(hosts.itemAt(0).objectName, 'agents-jev-host')
+    compare(hosts.itemAt(0).text, 'Alpha  $0.62 of $2.00 · 31% · 1,234 today')
+    verify(!findChild(card, 'agents-jev-incomplete').visible)
+    testCase.width = 412
+    tryVerify(function() { return card.height === card.contentHeight && view.checkLayout() === 0 })
+    testCase.width = 1600
+    tryVerify(function() { return card.height === card.contentHeight && view.checkLayout() === 0 })
+  }
+  function test_jev_partial_marks_and_null_meter() {
+    var data = jevSample()
+    data.capState = 'unknown'; data.cap = null; data.percent = null
+    data.stale = true; data.scope = '1 OF 3 MACHINES'
+    data.markers = [{name:'Beta',word:'stale'}, {name:'Gamma',word:'setup'}]
+    data.hosts[1].state = 'stale'
+    data.hosts[1].percent = 95; data.hosts[1].level = 'Critical'
+    data.hosts.push({name:'Gamma',state:'unconfigured',month_usd:null,cap:null,percent:null,level:'',today_decisions:null})
+    view.jevData = data
+    var card = jevCard()
+    compare(findChild(card, 'agents-limit-percent').text, '—')
+    compare(findChild(card, 'agents-limit-meter').fraction, 0)
+    verify(!findChild(card, 'agents-limit-meter').visible)
+    compare(findChild(card, 'agents-limit-reset').text, '$1.55 · cap unknown')
+    compare(findChild(card, 'agents-limit-title').text, 'Month to date · 1 OF 3 MACHINES')
+    compare(findChild(card, 'agents-jev-label').text, 'DECISIONS · 7 DAYS (UTC) · 1 OF 3 MACHINES')
+    compare(findChild(card, 'agents-jev-hosts').itemAt(1).text, 'Beta  last 2026-12-01: $0.93 of $2.00 · 95% · 0 decisions · stale')
+    compare(findChild(card, 'agents-jev-hosts').itemAt(1).opacity, 0.55)
+    compare(findChild(card, 'agents-jev-hosts').itemAt(1).color, view.mutedInk)
+    compare(findChild(card, 'agents-jev-incomplete').text, 'Beta: stale · Gamma: setup')
+    verify(findChild(card, 'agents-jev-incomplete').visible)
+    var one = jevSample()
+    one.hosts = [one.hosts[0]]; one.reporting = 1; one.capState = 'unknown'; one.percent = null
+    view.jevData = one
+    card = jevCard()
+    compare(findChild(card, 'agents-jev-hosts').count, 1)
+    compare(findChild(card, 'agents-limit-reset').text, '$1.55 · cap unknown')
+    tryVerify(function() { return card.height === card.contentHeight && view.checkLayout() === 0 })
+  }
+  function test_jev_qml_aggregation() {
+    var now = Date.parse('2026-12-01T12:00:00Z')
+    var start = Date.parse('2026-12-01T00:00:00Z'), days = []
+    for (var i = 6; i >= 0; i--) days.push({date:new Date(start - i * 86400000).toISOString().slice(0, 10), decisions:6-i})
+    var sample = {v:1,present:true,status:'ok',scanned_at:now/1000,day_utc:'2026-12-01',month_utc:'2026-12',complete:true,
+      monthly_cap_usd:5,cap_source:'config',month_to_date_usd:0.76,today:{decisions:6,provider_calls:4,cached:2,denied:0,cost_usd:0.76},days:days,error:null}
+    verify(Jev.validRecord(sample))
+    view.jevData = Jev.build(Jev.entriesFor('Alpha',sample,[],{}),now)
+    compare(view.jevData.today.decisions,6)
+    compare(findChild(jevCard(),'agents-limit-reset').text,'$0.76 of $5.00 cap')
+    compare(findChild(jevCard(),'agents-jev-bars').count,7)
+    tryVerify(function() { return view.checkLayout() === 0 })
+  }
+  function test_jev_partial_error_and_clock_ahead_rows() {
+    var now = Date.parse('2026-12-01T12:00:00Z')
+    var start = Date.parse('2026-12-01T00:00:00Z'), days = []
+    for (var i = 6; i >= 0; i--) days.push({date:new Date(start - i * 86400000).toISOString().slice(0, 10),decisions:1})
+    var sample = {v:1,present:true,status:'ok',scanned_at:now/1000,day_utc:'2026-12-01',month_utc:'2026-12',complete:true,
+      monthly_cap_usd:10,cap_source:'config',month_to_date_usd:1,today:{decisions:2,provider_calls:1,cached:0,denied:0,cost_usd:1},days:days,error:null,skipped_lines:0}
+    var partial = Object.assign({},sample,{complete:false,skipped_lines:2,incomplete_reason:'unreadable_lines',month_to_date_usd:2})
+    var error = Object.assign({},sample,{status:'error',complete:false,error:'manifest_invalid',today:null,days:null,month_to_date_usd:null})
+    var ahead = Object.assign({},sample,{scanned_at:now/1000+301})
+    view.jevData = Jev.build([{name:'Local',jev:sample},{name:'Day',jev:partial}],now)
+    var card = jevCard(), hosts = findChild(card,'agents-jev-hosts')
+    compare(findChild(card,'agents-limit-reset').text,'$3.00 of $20.00 cap')
+    compare(findChild(card,'agents-jev-label').text,'DECISIONS · 7 DAYS (UTC) · ALL MACHINES · PARTIAL')
+    compare(hosts.itemAt(1).text,'Day  $2.00 of $10.00 · 20% · 2 decisions · partial (2 unreadable lines)')
+    compare(hosts.itemAt(1).opacity,1)
+    compare(findChild(card,'agents-jev-incomplete').text,'Day: partial (2 unreadable lines)')
+    var reasons = [['truncated','partial (truncated)'], ['group_limit','partial (too many decisions)'], ['overflow','partial (overflow)']]
+    for (var r = 0; r < reasons.length; r++) {
+      partial = Object.assign({},partial,{incomplete_reason:reasons[r][0]})
+      view.jevData = Jev.build([{name:'Local',jev:sample},{name:'Day',jev:partial}],now)
+      card = jevCard(); hosts = findChild(card,'agents-jev-hosts')
+      verify(hosts.itemAt(1).text.indexOf(reasons[r][1]) >= 0)
+      compare(findChild(card,'agents-jev-incomplete').text,'Day: ' + reasons[r][1])
+    }
+    view.jevData = Jev.build([{name:'Local',jev:sample},{name:'Day',jev:error},{name:'Future',jev:ahead}],now)
+    card = jevCard(); hosts = findChild(card,'agents-jev-hosts')
+    verify(hosts.itemAt(1).text.indexOf('error · manifest_invalid') >= 0)
+    compare(hosts.itemAt(2).opacity,0.55)
+    verify(hosts.itemAt(2).text.indexOf('clock ahead') >= 0)
+    compare(findChild(card,'agents-jev-incomplete').text,'Day: error · manifest_invalid · Future: clock ahead')
+    tryVerify(function() { return view.checkLayout() === 0 })
+  }
+  function test_jev_offline_rows_and_own_warning_level() {
+    var data = jevSample()
+    data.scope = '1 OF 2 MACHINES'
+    data.hosts[0].month_usd = 1.6; data.hosts[0].percent = 80; data.hosts[0].level = 'Warning'
+    data.hosts[1].state = 'offline'
+    data.markers = [{name:'Beta',word:'offline'}]
+    view.jevData = data
+    var card = jevCard(), hosts = findChild(card,'agents-jev-hosts')
+    compare(hosts.itemAt(0).color, view.warning)
+    compare(hosts.itemAt(0).text, 'Alpha  $1.60 of $2.00 · 80% · 1,234 today')
+    compare(hosts.itemAt(1).opacity, 0.55)
+    compare(hosts.itemAt(1).text, 'Beta  last 2026-12-01: $0.93 of $2.00 · 47% · 0 decisions · offline')
+    compare(hosts.itemAt(1).color, view.mutedInk)
+    compare(findChild(card,'agents-jev-incomplete').text, 'Beta: offline')
+  }
+  function test_jev_empty_headlines_and_waiting_scope() {
+    var now = Date.parse('2026-12-01T12:00:00Z')
+    var start = Date.parse('2026-12-01T00:00:00Z'), days = []
+    for (var i = 6; i >= 0; i--) days.push({date:new Date(start - i * 86400000).toISOString().slice(0, 10), decisions:1})
+    var sample = {v:1,present:true,status:'ok',scanned_at:now/1000,day_utc:'2026-12-01',month_utc:'2026-12',complete:true,
+      monthly_cap_usd:10,cap_source:'config',month_to_date_usd:5,today:{decisions:1,provider_calls:1,cached:0,denied:0,cost_usd:5},days:days,error:null,skipped_lines:0}
+    var cases = [Object.assign({},sample,{status:'error',complete:false}), Object.assign({},sample,{status:'unconfigured',complete:false}),
+      Object.assign({},sample,{day_utc:'2026-11-30',month_utc:'2026-11',days:days.map(function(day) { return {date:new Date(Date.parse(day.date + 'T00:00:00Z')-86400000).toISOString().slice(0,10),decisions:1} })})]
+    for (var j = 0; j < cases.length; j++) {
+      view.jevData = Jev.build([{name:'Alpha',jev:cases[j]}],now)
+      var card = jevCard()
+      compare(card.modelData.age,'Updated —')
+      compare(findChild(card,'agents-limit-reset').text,'— · cap unknown')
+      compare(findChild(card,'agents-limit-percent').text,'—')
+      compare(findChild(card,'agents-jev-today').text,'Today  —')
+      compare(findChild(card,'agents-jev-bars').count,0)
+    }
+    view.jevData = Jev.build([{name:'Alpha',jev:sample},{name:'Beta',jev:null}],now)
+    compare(findChild(jevCard(),'agents-jev-label').text,'DECISIONS · 7 DAYS (UTC) · 1 OF 2 MACHINES')
+    compare(findChild(jevCard(),'agents-jev-incomplete').text,'Beta: waiting')
+  }
+  function test_jev_default_caps_and_non_ok_dates() {
+    var now = Date.parse('2026-12-01T12:00:00Z')
+    var start = Date.parse('2026-12-01T00:00:00Z'), days = []
+    for (var i = 6; i >= 0; i--) days.push({date:new Date(start - i * 86400000).toISOString().slice(0, 10),decisions:1})
+    var sample = {v:1,present:true,status:'ok',scanned_at:now/1000,day_utc:'2026-12-01',month_utc:'2026-12',complete:true,
+      monthly_cap_usd:10,cap_source:'default',month_to_date_usd:9.5,today:{decisions:1,provider_calls:1,cached:0,denied:0,cost_usd:9.5},days:days,error:null,skipped_lines:0}
+    var priorDays = days.map(function(day) { return {date:new Date(Date.parse(day.date + 'T00:00:00Z')-86400000).toISOString().slice(0,10),decisions:1} })
+    var old = Object.assign({},sample,{day_utc:'2026-11-30',month_utc:'2026-11',days:priorDays})
+    var stale = Object.assign({},sample,{scanned_at:now/1000-901})
+    var normal = Object.assign({},sample,{cap_source:'config',monthly_cap_usd:20,month_to_date_usd:1})
+    view.jevData = Jev.build([{name:'Default',jev:sample},{name:'Normal',jev:normal},{name:'Old',jev:old},
+      {name:'Stale',jev:stale},{name:'Offline',connected:false,last:old}],now)
+    var card = jevCard(), hosts = findChild(card,'agents-jev-hosts')
+    compare(findChild(card,'agents-limit-reset').text,'$10.50 · cap unknown')
+    verify(!findChild(card,'agents-limit-meter').visible)
+    verify(findChild(card,'agents-jev-incomplete').text.indexOf('cap unverified on Default') >= 0)
+    compare(hosts.itemAt(0).text,'Default  $9.50 of $10.00 (Jev default, unverified) · 95% · 1 today')
+    compare(hosts.itemAt(0).color,view.critical)
+    var dates = ['2026-11','2026-12-01','2026-11']
+    for (var j = 2; j < 5; j++) {
+      var row = hosts.itemAt(j)
+      verify(row.text.indexOf('last ' + dates[j-2] + ':') >= 0, row.text)
+      verify(row.text.indexOf('today') < 0, row.text)
+      compare(row.color,view.mutedInk); compare(row.opacity,0.55)
+    }
+    tryVerify(function() { return view.checkLayout() === 0 })
+    var nextDay = now + 86400000
+    var yesterday = Object.assign({},sample,{scanned_at:nextDay/1000})
+    view.jevData = Jev.build([{name:'Earlier',jev:yesterday}],nextDay)
+    var earlier = findChild(jevCard(),'agents-jev-hosts').itemAt(0)
+    verify(earlier.text.indexOf('last 2026-12-01:') >= 0, earlier.text)
+    verify(earlier.text.indexOf('today') < 0, earlier.text)
+    compare(earlier.color,view.mutedInk); compare(earlier.opacity,0.55)
+    var confirmed = Object.assign({},sample,{cap_source:'manifest'})
+    view.jevData = Jev.build([{name:'Confirmed',jev:confirmed},{name:'Normal',jev:normal}],now)
+    card = jevCard()
+    compare(findChild(card,'agents-limit-reset').text,'$10.50 of $30.00 cap')
+    verify(findChild(card,'agents-limit-meter').visible)
+    verify(!findChild(card,'agents-jev-incomplete').visible)
+  }
+  function test_jev_worst_machine_controls_meter_and_at_cap_marker() {
+    var now = Date.parse('2026-12-01T12:00:00Z')
+    var start = Date.parse('2026-12-01T00:00:00Z'), days = []
+    for (var i = 6; i >= 0; i--) days.push({date:new Date(start - i * 86400000).toISOString().slice(0,10),decisions:1})
+    var sample = {v:1,present:true,status:'ok',scanned_at:now/1000,day_utc:'2026-12-01',month_utc:'2026-12',complete:true,
+      monthly_cap_usd:10,cap_source:'config',month_to_date_usd:10,today:{decisions:1,provider_calls:1,cached:0,denied:0,cost_usd:10},days:days,error:null}
+    var other = Object.assign({},sample,{monthly_cap_usd:30,cap_source:'env',month_to_date_usd:0})
+    view.jevData = Jev.build([{name:'Day',jev:sample},{name:'Dusk',jev:other}],now)
+    var card = jevCard(), meter = findChild(card,'agents-limit-meter')
+    compare(meter.fraction,0.25)
+    compare(meter.fill,view.critical)
+    compare(findChild(card,'agents-limit-percent').text,'Critical · 25%')
+    compare(findChild(card,'agents-jev-incomplete').text,'Day at cap')
+  }
+  function test_jev_explicit_absence_clears_the_card() {
+    var absent = {v:1,present:false,status:'absent'}
+    var now = Date.parse('2026-12-01T12:00:00Z')
+    view.jevData = jevSample()
+    verify(jevCard() !== null)
+    view.jevData = Jev.build([{name:'Day',jev:absent},{name:'Dusk',jev:absent}],now,true)
+    verify(view.jevData.allExplicitlyAbsent)
+    compare(jevCard(),null)
+    view.jevData = Jev.build([{name:'Day',jev:absent},{name:'Dusk',jev:null}],now,false)
+    compare(jevCard(),null)
+    view.jevData = Jev.build([{name:'Day',jev:absent},{name:'Dusk',jev:null}],now,true)
+    verify(jevCard() !== null)
+  }
+  function test_jev_mixed_fleet_absence_and_offline() {
+    var now = Date.parse('2026-12-01T12:00:00Z')
+    var start = Date.parse('2026-12-01T00:00:00Z'), days = []
+    for (var i = 6; i >= 0; i--) days.push({date:new Date(start - i * 86400000).toISOString().slice(0,10),decisions:1})
+    var sample = {v:1,present:true,status:'ok',scanned_at:now/1000,day_utc:'2026-12-01',month_utc:'2026-12',complete:true,
+      monthly_cap_usd:10,cap_source:'config',month_to_date_usd:1,today:{decisions:1,provider_calls:1,cached:0,denied:0,cost_usd:1},days:days,error:null}
+    var absent = {v:1,present:false,status:'absent'}
+    var neverReported = {name:'Never',jev:null,connectedAt:now-90000}
+    view.jevData = Jev.build([neverReported,{name:'Day',jev:sample}],now,false)
+    verify(jevCard() !== null)
+    view.jevData = Jev.build([neverReported,{name:'Day',jev:absent,last:sample}],now,true)
+    verify(view.jevData.clearPresence)
+    compare(jevCard(),null)
+    view.jevData = Jev.build([neverReported,{name:'Day',connected:false,last:sample}],now,true)
+    verify(!view.jevData.clearPresence)
+    verify(jevCard() !== null)
+  }
+  function test_jev_overflow_is_visible_as_unknown() {
+    var now = Date.parse('2026-12-01T12:00:00Z')
+    var start = Date.parse('2026-12-01T00:00:00Z'), days = []
+    for (var i = 6; i >= 0; i--) days.push({date:new Date(start - i * 86400000).toISOString().slice(0,10),decisions:1})
+    var sample = {v:1,present:true,status:'ok',scanned_at:now/1000,day_utc:'2026-12-01',month_utc:'2026-12',complete:true,
+      monthly_cap_usd:1e307,cap_source:'config',month_to_date_usd:1e308,today:{decisions:1,provider_calls:1,cached:0,denied:0,cost_usd:1},days:days,error:null}
+    view.jevData = Jev.build([{name:'Day',jev:sample},{name:'Dusk',jev:sample}],now)
+    var card = jevCard()
+    compare(view.jevData.month_usd,null)
+    verify(findChild(card,'agents-limit-reset').text.indexOf('— of ') === 0)
+    verify(findChild(card,'agents-jev-incomplete').text.indexOf('overflow: month to date') >= 0)
+    verify(findChild(card,'agents-limit-reset').text.indexOf('Infinity') < 0)
+    sample.today.decisions = 1e308
+    sample.days[0].decisions = 1e308
+    view.jevData = Jev.build([{name:'Day',jev:sample},{name:'Dusk',jev:sample}],now)
+    card = jevCard()
+    compare(findChild(card,'agents-jev-today').text,'Today  —')
+    compare(findChild(card,'agents-jev-bars').count,0)
+    verify(findChild(card,'agents-jev-incomplete').text.indexOf('today decisions') >= 0)
+    verify(findChild(card,'agents-jev-incomplete').text.indexOf('decisions on 2026-11-25') >= 0)
+  }
+  function test_jev_card_click_keyboard_and_tooltip_bounds() {
+    failOnWarning(/.?/)
+    view.rows = [{name:'Account',category:'llm',provider:'claude'}]
+    view.jevData = jevSample()
+    var card = jevCard()
+    tryVerify(function() { return card && card.width > 0 && card.height > 0 && view.checkLayout() === 0 })
+    compare(card.rowIndex,-1)
+    mouseClick(card, 10, 10)
+    card.forceActiveFocus()
+    keyClick(Qt.Key_Tab)
+    keyClick(Qt.Key_Down)
+    keyClick(Qt.Key_Return)
+    for (var width of [120, 260, 412, 900, 1600]) {
+      testCase.width = width
+      tryVerify(function() { return view.checkLayout() === 0 })
+      wait(0)
+      var bars = findChild(card,'agents-jev-bars')
+      for (var i = 0; i < bars.count; i++) {
+        var tooltip = findChild(bars.itemAt(i),'agents-jev-tooltip').parent
+        var x = tooltip.mapToItem(card,0,0).x
+        verify(x >= -0.01 && x + tooltip.width <= card.width + 0.01,
+          'tooltip ' + i + ': x=' + x + ', width=' + tooltip.width + ', card=' + card.width + ', window=' + width)
+      }
+    }
   }
   function test_live_card() {
     compare(view.checkLayout(), 0)
