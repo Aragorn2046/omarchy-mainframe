@@ -18,7 +18,7 @@ Item {
   readonly property var jevRow: {
     if (!jevData || !jevData.present) return null
     var minutes = jevData.age_s == null ? null : Math.floor(jevData.age_s / 60)
-    var age = minutes === null ? 'Update time unknown' : minutes < 1 ? 'Updated just now' : 'Updated ' + minutes + ' min ago'
+    var age = minutes === null ? 'Updated —' : minutes < 1 ? 'Updated just now' : 'Updated ' + minutes + ' min ago'
     var cost = Jev.money(jevData.month_usd)
     var reset = jevData.capState === 'ok' ? cost + ' of ' + Jev.money(jevData.cap) + ' cap' : cost + ' · cap unknown'
     return {kind:'jev', category:'llm', provider:'jev', name:'Jev', tier:'decisions', age:age,
@@ -222,6 +222,7 @@ Item {
                           Text { objectName: 'agents-limit-reset'; textFormat: Text.PlainText; text: modelData.reset || ''; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: Math.max(0, parent.width - (forecastText.visible ? Math.min(parent.width, forecastText.implicitWidth) : 0)) }
                           Text { id: forecastText; objectName: 'agents-limit-forecast'; textFormat: Text.PlainText; visible: !!modelData.forecast; Layout.minimumWidth: 0; Layout.preferredWidth: Math.min(parent.width, implicitWidth); Layout.maximumWidth: implicitWidth; text: modelData.forecast ? modelData.forecast.text : ''; color: modelData.forecast && modelData.forecast.warn ? root.warning : root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; elide: Text.ElideRight }
                         }
+                        Text { objectName: 'agents-jev-default-caps'; textFormat: Text.PlainText; visible: card.modelData.kind === 'jev' && !!root.jevData && !!root.jevData.includesDefaultCaps; text: 'incl. default caps'; color: root.mutedInk; opacity: 0.7; font.family: 'monospace'; font.pixelSize: 10 }
                       }
                     }
                     Text { textFormat: Text.PlainText; visible: !!card.modelData.sharedStatsWith; Layout.fillWidth: true; text: 'Local stats shared with ' + (card.modelData.sharedStatsWith || '') + (card.modelData.sharedProjectsFolder ? ' (same projects folder)' : ''); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
@@ -293,6 +294,7 @@ Item {
                               MouseArea { id: jevHover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton; onEntered: { card.z = 10; section.z = 10 } onExited: { card.z = 0; section.z = 0 } }
                               Rectangle {
                                 readonly property real cardX: {
+                                  // mapToItem does not track ancestor geometry. These reads update the clamp after layout changes.
                                   var geometry = parent.x + parent.width + parent.parent.x + jevContent.x + jevContent.width + content.x + card.width
                                   return parent.mapToItem(card, 0, 0).x
                                 }
@@ -307,8 +309,8 @@ Item {
                           delegate: Text {
                             required property var modelData
                             objectName: 'agents-jev-host'; textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap
-                            text: modelData.name + '  ' + Jev.money(modelData.month_usd) + (modelData.cap == null ? ' · cap unknown' : ' of ' + Jev.money(modelData.cap)) + (modelData.percent == null ? '' : ' · ' + Agents.percent(modelData.percent)) + ' · ' + (modelData.today_decisions == null ? '—' : String(modelData.today_decisions).replace(/\B(?=(\d{3})+(?!\d))/g, ',')) + ' today' + (modelData.state === 'ok' ? '' : ' · ' + (modelData.state === 'old' ? 'earlier day' : modelData.state === 'unconfigured' ? 'setup' : modelData.state))
-                            color: modelData.level === 'Critical' ? root.critical : modelData.level === 'Warning' ? root.warning : root.mutedInk; opacity: modelData.state === 'stale' || modelData.state === 'offline' ? 0.55 : 1; font.family: 'monospace'; font.pixelSize: 10
+                            text: modelData.name + '  ' + (modelData.state === 'ok' ? '' : 'last ' + (modelData.last_date || modelData.day_utc || '—') + ': ') + Jev.money(modelData.month_usd) + (modelData.cap == null ? ' · cap unknown' : ' of ' + Jev.money(modelData.cap) + (modelData.cap_source === 'default' ? ' (Jev default)' : '')) + (modelData.percent == null ? '' : ' · ' + Agents.percent(modelData.percent)) + ' · ' + (modelData.today_decisions == null ? '—' : String(modelData.today_decisions).replace(/\B(?=(\d{3})+(?!\d))/g, ',')) + (modelData.state === 'ok' ? ' today' : ' decisions · ' + (modelData.state === 'old' ? 'earlier day' : modelData.state === 'unconfigured' ? 'setup' : modelData.state))
+                            color: modelData.state !== 'ok' ? root.mutedInk : modelData.level === 'Critical' ? root.critical : modelData.level === 'Warning' ? root.warning : root.mutedInk; opacity: modelData.state === 'ok' ? 1 : 0.55; font.family: 'monospace'; font.pixelSize: 10
                           }
                         }
                         Text { objectName: 'agents-jev-incomplete'; textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; visible: (jevContent.snapshot.markers || []).length > 0; text: (jevContent.snapshot.markers || []).map(function(marker) { return marker.name + ': ' + marker.word }).join(' · '); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10 }

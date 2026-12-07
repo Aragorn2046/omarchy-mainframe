@@ -45,7 +45,7 @@ TestCase {
       today:{decisions:1234,provider_calls:5,cached:4,denied:1},
       days:[{date:'2026-11-25',decisions:0},{date:'2026-11-26',decisions:1},{date:'2026-11-27',decisions:2},
             {date:'2026-11-28',decisions:3},{date:'2026-11-29',decisions:4},{date:'2026-11-30',decisions:5},{date:'2026-12-01',decisions:10}],
-      hosts:[{name:'Alpha',state:'ok',month_usd:0.62,cap:2,percent:31,level:'',today_decisions:1234}, {name:'Beta',state:'ok',month_usd:0.93,cap:2,percent:46.5,level:'',today_decisions:0}],
+      hosts:[{name:'Alpha',state:'ok',month_usd:0.62,cap:2,percent:31,level:'',today_decisions:1234,last_date:'2026-12-01'}, {name:'Beta',state:'ok',month_usd:0.93,cap:2,percent:46.5,level:'',today_decisions:0,last_date:'2026-12-01'}],
       incomplete:[], setup:[]}
   }
   function jevCard() {
@@ -95,6 +95,7 @@ TestCase {
     compare(findChild(card, 'agents-limit-title').text, 'Month to date · ALL MACHINES')
     compare(findChild(card, 'agents-limit-percent').text, '78%')
     compare(findChild(card, 'agents-limit-reset').text, '$1.55 of $2.00 cap')
+    verify(!findChild(card, 'agents-jev-default-caps').visible)
     compare(findChild(card, 'agents-jev-today').text, 'Today  1.2K decisions · 5 provider calls · 4 cached · 1 denied')
     compare(findChild(card, 'agents-jev-label').text, 'DECISIONS · 7 DAYS (UTC) · ALL MACHINES')
     var bars = findChild(card, 'agents-jev-bars')
@@ -128,9 +129,9 @@ TestCase {
     compare(findChild(card, 'agents-limit-reset').text, '$1.55 · cap unknown')
     compare(findChild(card, 'agents-limit-title').text, 'Month to date · 1 OF 3 MACHINES')
     compare(findChild(card, 'agents-jev-label').text, 'DECISIONS · 7 DAYS (UTC) · 1 OF 3 MACHINES')
-    compare(findChild(card, 'agents-jev-hosts').itemAt(1).text, 'Beta  $0.93 of $2.00 · 95% · 0 today · stale')
+    compare(findChild(card, 'agents-jev-hosts').itemAt(1).text, 'Beta  last 2026-12-01: $0.93 of $2.00 · 95% · 0 decisions · stale')
     compare(findChild(card, 'agents-jev-hosts').itemAt(1).opacity, 0.55)
-    compare(findChild(card, 'agents-jev-hosts').itemAt(1).color, view.critical)
+    compare(findChild(card, 'agents-jev-hosts').itemAt(1).color, view.mutedInk)
     compare(findChild(card, 'agents-jev-incomplete').text, 'Beta: stale · Gamma: setup')
     verify(findChild(card, 'agents-jev-incomplete').visible)
     var one = jevSample()
@@ -165,7 +166,8 @@ TestCase {
     compare(hosts.itemAt(0).color, view.warning)
     compare(hosts.itemAt(0).text, 'Alpha  $1.60 of $2.00 · 80% · 1,234 today')
     compare(hosts.itemAt(1).opacity, 0.55)
-    compare(hosts.itemAt(1).text, 'Beta  $0.93 of $2.00 · 47% · 0 today · offline')
+    compare(hosts.itemAt(1).text, 'Beta  last 2026-12-01: $0.93 of $2.00 · 47% · 0 decisions · offline')
+    compare(hosts.itemAt(1).color, view.mutedInk)
     compare(findChild(card,'agents-jev-incomplete').text, 'Beta: offline')
   }
   function test_jev_empty_headlines_and_waiting_scope() {
@@ -179,6 +181,7 @@ TestCase {
     for (var j = 0; j < cases.length; j++) {
       view.jevData = Jev.build([{name:'Alpha',jev:cases[j]}],now)
       var card = jevCard()
+      compare(card.modelData.age,'Updated —')
       compare(findChild(card,'agents-limit-reset').text,'— · cap unknown')
       compare(findChild(card,'agents-limit-percent').text,'—')
       compare(findChild(card,'agents-jev-today').text,'Today  —')
@@ -187,6 +190,40 @@ TestCase {
     view.jevData = Jev.build([{name:'Alpha',jev:sample},{name:'Beta',jev:null}],now)
     compare(findChild(jevCard(),'agents-jev-label').text,'DECISIONS · 7 DAYS (UTC) · 1 OF 2 MACHINES')
     compare(findChild(jevCard(),'agents-jev-incomplete').text,'Beta: waiting')
+  }
+  function test_jev_default_caps_and_non_ok_dates() {
+    var now = Date.parse('2026-12-01T12:00:00Z')
+    var start = Date.parse('2026-12-01T00:00:00Z'), days = []
+    for (var i = 6; i >= 0; i--) days.push({date:new Date(start - i * 86400000).toISOString().slice(0, 10),decisions:1})
+    var sample = {v:1,present:true,status:'ok',scanned_at:now/1000,day_utc:'2026-12-01',month_utc:'2026-12',complete:true,
+      monthly_cap_usd:10,cap_source:'default',month_to_date_usd:9.5,today:{decisions:1,provider_calls:1,cached:0,denied:0,cost_usd:9.5},days:days,error:null,skipped_lines:0}
+    var priorDays = days.map(function(day) { return {date:new Date(Date.parse(day.date + 'T00:00:00Z')-86400000).toISOString().slice(0,10),decisions:1} })
+    var old = Object.assign({},sample,{day_utc:'2026-11-30',month_utc:'2026-11',days:priorDays})
+    var stale = Object.assign({},sample,{scanned_at:now/1000-901})
+    var normal = Object.assign({},sample,{cap_source:'config',monthly_cap_usd:20,month_to_date_usd:1})
+    view.jevData = Jev.build([{name:'Default',jev:sample},{name:'Normal',jev:normal},{name:'Old',jev:old},
+      {name:'Stale',jev:stale},{name:'Offline',connected:false,last:old}],now)
+    var card = jevCard(), hosts = findChild(card,'agents-jev-hosts')
+    compare(findChild(card,'agents-limit-reset').text,'$10.50 of $30.00 cap')
+    var label = findChild(card,'agents-jev-default-caps')
+    verify(label.visible); compare(label.text,'incl. default caps'); compare(label.color,view.mutedInk)
+    compare(hosts.itemAt(0).text,'Default  $9.50 of $10.00 (Jev default) · 95% · 1 today')
+    compare(hosts.itemAt(0).color,view.critical)
+    var dates = ['2026-11','2026-12-01','2026-11']
+    for (var j = 2; j < 5; j++) {
+      var row = hosts.itemAt(j)
+      verify(row.text.indexOf('last ' + dates[j-2] + ':') >= 0, row.text)
+      verify(row.text.indexOf('today') < 0, row.text)
+      compare(row.color,view.mutedInk); compare(row.opacity,0.55)
+    }
+    tryVerify(function() { return view.checkLayout() === 0 })
+    var nextDay = now + 86400000
+    var yesterday = Object.assign({},sample,{scanned_at:nextDay/1000})
+    view.jevData = Jev.build([{name:'Earlier',jev:yesterday}],nextDay)
+    var earlier = findChild(jevCard(),'agents-jev-hosts').itemAt(0)
+    verify(earlier.text.indexOf('last 2026-12-01:') >= 0, earlier.text)
+    verify(earlier.text.indexOf('today') < 0, earlier.text)
+    compare(earlier.color,view.mutedInk); compare(earlier.opacity,0.55)
   }
   function test_jev_card_click_keyboard_and_tooltip_bounds() {
     failOnWarning(/.?/)

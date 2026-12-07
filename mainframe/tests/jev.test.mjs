@@ -19,6 +19,11 @@ function record(changes = {}) {
 const absent = {v:1, present:false, status:'absent'};
 const entry = (name, jev) => ({name, jev});
 
+test('shared record fixtures match the collector contract', () => {
+  const cases = JSON.parse(readFileSync(new URL('./fixtures/jev/records.json', import.meta.url), 'utf8'));
+  for (const {name, valid, record:sample} of cases) assert.equal(Jev.validRecord(sample), valid, name);
+});
+
 test('validates complete, partial, error, unconfigured and absent contracts', () => {
   const examples = [record(), record({complete:false, monthly_cap_usd:null, cap_source:null, month_to_date_usd:null, today:null, days:null}),
     record({status:'error', complete:false, today:null, days:null, error:'unreadable'}),
@@ -87,10 +92,37 @@ test('excludes stale, partial, invalid, error, waiting and setup from totals', (
   assert.deepEqual(result.incomplete, ['Stale','Partial','Error','Invalid','Unknown']); assert.deepEqual(result.setup,['Setup']);
   assert.deepEqual(result.hosts.map(h=>h.state), ['ok','stale','error','error','unconfigured','error','waiting','absent']);
   assert.deepEqual(result.markers.map(m=>m.word), ['stale','error','error','setup','error','waiting']);
-  assert.equal(result.stale, true); assert.equal(result.age_s, 901);
+  assert.equal(result.stale, true); assert.equal(result.age_s, 0);
   assert.equal(Jev.build([entry('Boundary',record({scanned_at:now/1000-900}))],now).stale,false);
   assert.equal(Jev.build([entry('Boundary',record({scanned_at:now/1000-900}))],now+1).stale,true);
   assert.equal(Jev.build([{name:'Null report',jev:null,reported:true}],now).hosts[0].state,'waiting');
+});
+
+test('waiting times out at 90 seconds and a late record immediately contributes', () => {
+  const local = record(), hosts = [{name:'Remote',ssh:'r'}];
+  const sessions = {r:{phase:'connected',samples:10,generation:4}};
+  const options = {sessions, localConnectedAt:now - 200000, remoteConnectedAt:{r:{generation:4,at:now - 89999}}};
+  let entries = Jev.entriesFor('Local',local,hosts,{},options);
+  let result = Jev.build(entries,now);
+  assert.equal(result.hosts[1].state,'waiting'); assert.equal(result.scope,'1 OF 2 MACHINES');
+  result = Jev.build(entries,now + 1);
+  assert.equal(result.hosts[1].state,'absent'); assert.equal(result.scope,'ALL MACHINES');
+  entries = Jev.entriesFor('Local',local,hosts,{r:{generation:4,jev:record()}},options);
+  result = Jev.build(entries,now + 300000);
+  assert.equal(result.hosts[1].state,'ok'); assert.equal(result.reporting,2);
+  const missingLocal = Jev.entriesFor('Local',null,[],{},{localConnectedAt:now - 90000});
+  assert.equal(Jev.build(missingLocal,now).hosts[0].state,'absent');
+  sessions.r.generation = 5;
+  assert.equal(Jev.build(Jev.entriesFor('Local',local,hosts,{},options),now).hosts[1].state,'waiting');
+});
+
+test('age uses the newest ok scan and ignores all other states', () => {
+  const entries = [entry('Slow',record({scanned_at:now/1000-60})), entry('Fast',record({scanned_at:now/1000-3})),
+    entry('Stale',record({scanned_at:now/1000-901})),
+    entry('Error',record({status:'error', complete:false, scanned_at:now/1000})),
+    {name:'Offline',connected:false,last:record({scanned_at:now/1000})}];
+  assert.equal(Jev.build(entries,now).age_s,3);
+  assert.equal(Jev.build(entries.slice(2),now).age_s,null);
 });
 
 test('uses current UTC date for daily totals and current month for money', () => {
@@ -119,6 +151,10 @@ test('fleet sums equal and different caps and applies threshold boundaries', () 
   assert.equal(unknown.capState,'unknown'); assert.equal(unknown.cap,null); assert.equal(unknown.percent,null);
   const zero = Jev.build([make(1,0)],now);
   assert.equal(zero.capState,'ok'); assert.equal(zero.percent,null); assert.equal(zero.level,'');
+  const defaults = Jev.build([entry('Default',record({cap_source:'default'})),make(1,20)],now);
+  assert.equal(defaults.includesDefaultCaps,true); assert.equal(defaults.cap,30);
+  assert.equal(defaults.hosts[0].cap_source,'default');
+  assert.equal(Jev.build([entry('Stale default',record({cap_source:'default',scanned_at:now/1000-901})),make(1,20)],now).includesDefaultCaps,false);
 });
 
 test('all error, setup or earlier day fleets have no headline values', () => {
@@ -172,7 +208,7 @@ test('formats units like the account cards', () => {
 test('shell ingests only current remote generations and preserves omitted updates', () => {
   const source = readFileSync(new URL('../shell.qml', import.meta.url), 'utf8');
   const fn = source.match(/  function ingestRemote\(mark, line\) \{[\s\S]*?\n  \}/)[0];
-  const context = {quitting:false, remoteJev:{}, jevEverPresent:false, Jev, remoteLiveAgents:{}, remoteUsage:{}, remoteBuckets:{}, fleet:{},
+  const context = {quitting:false, remoteJev:{}, remoteJevConnectedAt:{}, jevEverPresent:false, Jev, remoteLiveAgents:{}, remoteUsage:{}, remoteBuckets:{}, fleet:{sessions:{remote:{since:12345}}},
     currentMark:() => ({token:'active',stopping:false}), copyMap:map=>({...map}), setRemoteLine:()=>{}, setRemoteError:()=>{}, sampleHasErrors:()=>false, refreshChrome:()=>{},
     Hosts:{noteSample:(_fleet,_ssh,gen)=>gen === 2}, LiveAgents:{remember:()=>{}},
     Metrics:{emptyState:()=>({}),step:()=>({skip:true})}, Date};
@@ -182,11 +218,14 @@ test('shell ingests only current remote generations and preserves omitted update
   assert.equal(context.remoteJev.remote.generation,2); assert.equal(context.remoteJev.remote.jev.status,'ok');
   assert.equal(context.jevEverPresent,true);
   assert.equal(typeof context.remoteJev.remote.at,'number');
+  assert.equal(context.remoteJevConnectedAt.remote.at,12345);
+  context.fleet.sessions.remote.since = 23456;
   context.mark = {...mark,gen:1}; context.line = JSON.stringify({jev:absent});
   runInNewContext('ingestRemote(mark,line)',context);
   assert.equal(context.remoteJev.remote.jev.status,'ok');
   context.mark = mark; context.line = '{}'; runInNewContext('ingestRemote(mark,line)',context);
   assert.equal(context.remoteJev.remote.jev.status,'ok');
+  assert.equal(context.remoteJevConnectedAt.remote.at,12345);
   const stop = source.match(/  function stopSlot\(index, hard\) \{[\s\S]*?\n  \}/)[0];
   Object.assign(context, {remoteJevLast:{}, currentMark:()=>mark, slotProc:()=>({running:false}), Slotbind:{stopping:()=>{}},
     storeMark:()=>{}, slotPid:()=>0, startGroupCleanup:()=>{}, slotKillTimer:{running:true}});

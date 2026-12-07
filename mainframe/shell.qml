@@ -169,6 +169,7 @@ ShellRoot {
   property var localJevLast: null
   property var remoteJev: ({})
   property var remoteJevLast: ({})
+  property var remoteJevConnectedAt: ({})
   property bool jevEverPresent: false
   property var localLiveAgents: null
   property var remoteLiveAgents: ({})
@@ -200,8 +201,9 @@ ShellRoot {
   readonly property var fleetJev: {
     var dependency = tabs
     var entries = Jev.entriesFor(fleet && fleet.localName, localJev, fleet && fleet.hosts, remoteJev,
-      {sessions:fleet && fleet.sessions, last:remoteJevLast, localOnline:collectorUp && !localSilent, localLast:localJevLast})
-    return Jev.build(entries, fleetAccountClock, jevEverPresent)
+      {sessions:fleet && fleet.sessions, last:remoteJevLast, localOnline:collectorUp && !localSilent, localLast:localJevLast,
+       localConnectedAt:collectorStartedMs, remoteConnectedAt:remoteJevConnectedAt})
+    return Jev.build(entries, liveAgentsClock, jevEverPresent)
   }
   readonly property var fleetAccountActivity: {
     var dependency = fleetAccountClock
@@ -964,7 +966,12 @@ ShellRoot {
     }
     if (!raw || typeof raw !== "object") return
     var now = Date.now()
+    // Hosts.noteSample updates session.since on every line, so capture the connection start first.
+    var session = fleet.sessions && fleet.sessions[ssh]
+    var connectedAt = session && session.since > 0 ? session.since : now
     if (!Hosts.noteSample(fleet, ssh, gen, raw, now)) return
+    var jevStart = remoteJevConnectedAt[ssh]
+    if (!jevStart || jevStart.generation !== gen) { var starts = copyMap(remoteJevConnectedAt); starts[ssh] = {generation:gen, at:connectedAt}; remoteJevConnectedAt = starts }
     if (Object.prototype.hasOwnProperty.call(raw, "agents_live")) { remoteLiveAgents = LiveAgents.remember(remoteLiveAgents, ssh, raw.agents_live, now, gen) }
     if (Object.prototype.hasOwnProperty.call(raw, "jev")) { var jevMap = copyMap(remoteJev); jevMap[ssh] = {generation:gen, jev:raw.jev, at:now}; remoteJev = jevMap; if (Jev.validRecord(raw.jev) && raw.jev.present) jevEverPresent = true }
     if (raw.usage) { var usageMap = copyMap(remoteUsage); usageMap[ssh] = {generation:gen, usage:raw.usage}; remoteUsage = usageMap }
