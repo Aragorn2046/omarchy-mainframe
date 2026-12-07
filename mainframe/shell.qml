@@ -13,6 +13,7 @@ import "lib/account_activity.js" as AccountActivity
 import "lib/slotbind.js" as Slotbind
 import "lib/agents.js" as Agents
 import "lib/live_agents.js" as LiveAgents
+import "lib/jev.js" as Jev
 import "lib/navigation.js" as Navigation
 
 ShellRoot {
@@ -164,6 +165,8 @@ ShellRoot {
   property var localView: Metrics.emptyView()
   property var localUsage: null
   property var remoteUsage: ({})
+  property var localJev: null
+  property var remoteJev: ({})
   property var localLiveAgents: null
   property var remoteLiveAgents: ({})
   property double liveAgentsClock: Date.now()
@@ -191,6 +194,7 @@ ShellRoot {
   }
   property double fleetAccountClock: Date.now()
   Timer { interval: 60000; repeat: true; running: !shell.quitting; onTriggered: shell.fleetAccountClock = Date.now() }
+  readonly property var fleetJev: Jev.build(Jev.entriesFor(fleet && fleet.localName, localJev, fleet && fleet.hosts, remoteJev), fleetAccountClock)
   readonly property var fleetAccountActivity: {
     var dependency = fleetAccountClock
     var entries = AccountActivity.entriesFor(fleet && fleet.localName, localUsage, fleet && fleet.hosts, remoteUsage)
@@ -952,6 +956,7 @@ ShellRoot {
     var now = Date.now()
     if (!Hosts.noteSample(fleet, ssh, gen, raw, now)) return
     if (Object.prototype.hasOwnProperty.call(raw, "agents_live")) { remoteLiveAgents = LiveAgents.remember(remoteLiveAgents, ssh, raw.agents_live, now, gen) }
+    if (Object.prototype.hasOwnProperty.call(raw, "jev")) { var jevMap = copyMap(remoteJev); jevMap[ssh] = {generation:gen, jev:raw.jev, at:now}; remoteJev = jevMap }
     if (raw.usage) { var usageMap = copyMap(remoteUsage); usageMap[ssh] = {generation:gen, usage:raw.usage}; remoteUsage = usageMap }
     setRemoteLine(ssh, now)
     var buckets = remoteBuckets || {}
@@ -989,6 +994,7 @@ ShellRoot {
     }
     if (!raw || typeof raw !== "object") return
     if (Object.prototype.hasOwnProperty.call(raw, "agents_live")) localLiveAgents = LiveAgents.remember({}, "local", raw.agents_live, Date.now()).local
+    if (Object.prototype.hasOwnProperty.call(raw, "jev")) localJev = raw.jev
     if (raw.usage) localUsage = raw.usage
     if (smokeMode) console.log("SAMPLE t=" + Date.now())
     var now = Date.now()
@@ -2007,6 +2013,7 @@ ShellRoot {
         rows: shell.agentRows
         valueData: shell.fleetUsageValue
         accountActivity: shell.fleetAccountActivity
+        jevData: shell.fleetJev
         fleetLiveAgents: shell.fleetLiveAgents
         ink: shell.themeFg; mutedInk: shell.themeLabel; accent: shell.themeAccent
         warning: Metrics.qtColor(shell.themeColors.yellow || "#e0c36a")

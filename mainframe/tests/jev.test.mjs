@@ -1,0 +1,154 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+
+const Jev = createRequire(import.meta.url)('../lib/jev.js');
+const now = Date.parse('2026-12-01T12:00:00Z');
+const dayMs = 86400000;
+function record(changes = {}) {
+  const day = changes.day_utc || '2026-12-01';
+  const start = Date.parse(day + 'T00:00:00Z');
+  return {v:1, present:true, status:'ok', scanned_at:now / 1000, day_utc:day, month_utc:day.slice(0, 7),
+    complete:true, monthly_cap_usd:10, cap_source:'config', month_to_date_usd:1,
+    today:{decisions:3, provider_calls:2, cached:1, denied:0, cost_usd:0.1},
+    days:Array.from({length:7}, (_, i) => ({date:new Date(start - (6-i)*dayMs).toISOString().slice(0, 10), decisions:i})),
+    error:null, ...changes};
+}
+const absent = {v:1, present:false, status:'absent'};
+const entry = (name, jev) => ({name, jev});
+
+test('validates complete, partial, error, unconfigured and absent contracts', () => {
+  const examples = [record(), record({complete:false, monthly_cap_usd:null, cap_source:null, month_to_date_usd:null, today:null, days:null}),
+    record({status:'error', complete:false, today:null, days:null, error:'unreadable'}),
+    record({status:'unconfigured', complete:false, today:null, days:null}), absent];
+  for (const value of examples) assert.equal(Jev.validRecord(value), true, JSON.stringify(value));
+});
+
+test('rejects invalid shapes, fields, numbers and calendar sequences', () => {
+  const invalid = [null, [], {}, {...absent, extra:1}, {...absent, status:'ok'},
+    record({v:2}), record({present:'yes'}), record({status:'absent'}), record({scanned_at:-1}),
+    record({scanned_at:1.5}), record({scanned_at:Infinity}), record({day_utc:'2026-02-29'}),
+    record({month_utc:'2026-13'}), record({complete:1}), record({monthly_cap_usd:-1}),
+    record({monthly_cap_usd:NaN}), record({cap_source:'other'}), record({month_to_date_usd:Infinity}),
+    record({error:3}), record({today:{decisions:1,provider_calls:1,cached:1,denied:1,cost_usd:-1}}),
+    record({today:{decisions:0.5,provider_calls:1,cached:1,denied:1,cost_usd:0}}),
+    record({today:{decisions:1,provider_calls:1,cached:1,denied:1}}),
+    record({days:[]}), record({days:record().days.slice(1).concat([{date:'2026-12-02',decisions:1}])}),
+    record({days:record().days.map((d,i)=>i === 3 ? {...d, decisions:-1} : d)}),
+    record({days:record().days.map((d,i)=>i === 3 ? {...d, date:'2026-11-31'} : d)}),
+    record({days:record().days.map((d,i)=>i === 3 ? {...d, extra:true} : d)})];
+  for (const value of invalid) assert.equal(Jev.validRecord(value), false, JSON.stringify(value));
+  const missing = record(); delete missing.cap_source;
+  assert.equal(Jev.validRecord(missing), false);
+});
+
+test('entries deduplicate local and remote names by newest valid scan', () => {
+  const local = record({scanned_at:1000}), older = record({scanned_at:900}), newer = record({scanned_at:1001});
+  const hosts = [{name:'ALPHA', ssh:'a'}, {name:'Beta', ssh:'b'}];
+  let entries = Jev.entriesFor('Alpha', local, hosts, {a:{generation:1,jev:older,at:1},b:{generation:1,jev:absent,at:1}});
+  assert.equal(entries.length, 2); assert.equal(entries[0].jev, local); assert.equal(entries[0].name, 'Alpha');
+  entries = Jev.entriesFor('Alpha', local, hosts, {a:{generation:2,jev:newer,at:2}});
+  assert.equal(entries.length, 2); assert.equal(entries[0].jev, newer); assert.equal(entries[0].name, 'Alpha');
+  assert.equal(Jev.entriesFor('', null, [], {})[0].name, 'this machine');
+  assert.equal(Jev.entriesFor('Alpha', local, hosts, {a:{jev:{bad:true}}})[0].jev, local);
+  assert.equal(Jev.entriesFor('Alpha', null, hosts, {a:{jev:newer}})[0].jev, newer);
+  assert.deepEqual(Jev.build(Jev.entriesFor('Alpha', null, hosts, {a:{jev:{bad:true}}}),now).incomplete,['Alpha']);
+});
+
+test('aggregates three current hosts and excludes absent and unknown machines', () => {
+  const first = record({month_to_date_usd:0.1, today:{decisions:10,provider_calls:5,cached:2,denied:1,cost_usd:0.1}});
+  const second = record({month_to_date_usd:0.2, today:{decisions:20,provider_calls:6,cached:3,denied:2,cost_usd:0.2}});
+  const third = record({month_to_date_usd:0.3, today:{decisions:30,provider_calls:7,cached:4,denied:3,cost_usd:0.3}});
+  const result = Jev.build([entry('Alpha', first),entry('Beta', second),entry('Gamma', third),entry('Absent', absent),entry('Unknown', null)], now);
+  assert.equal(result.present, true); assert.equal(result.reporting, 3); assert.equal(result.month_usd, 0.6);
+  assert.deepEqual(result.today, {decisions:60,provider_calls:18,cached:9,denied:6});
+  assert.deepEqual(result.days.map(d=>d.decisions), [0,3,6,9,12,15,18]);
+  assert.equal(result.hosts.some(h=>h.name === 'Absent'), false);
+  assert.deepEqual(result.incomplete, []); assert.deepEqual(result.setup, []);
+  assert.equal(result.cap, 10); assert.equal(result.capState, 'ok'); assert.equal(result.percent, 6);
+  assert.equal(result.age_s, 0); assert.equal(result.stale, false);
+  assert.equal(Jev.build([entry('Absent', absent),entry('Unknown', null)], now).present, false);
+  assert.equal(Jev.build([entry('Large',record({month_to_date_usd:1e308,monthly_cap_usd:null}))],now).month_usd,1e308);
+});
+
+test('marks stale, partial, invalid, error and setup while preserving counted data', () => {
+  const result = Jev.build([
+    entry('Fresh',record()), entry('Stale',record({scanned_at:now/1000-901})),
+    entry('Partial',record({complete:false})), entry('Error',record({status:'error', complete:false, today:null, days:null})),
+    entry('Setup',record({status:'unconfigured', complete:false, today:null, days:null})),
+    entry('Invalid',{v:4}), entry('Unknown',null), entry('Absent',absent)
+  ],now);
+  assert.equal(result.month_usd, 3); assert.equal(result.today.decisions, 9); assert.equal(result.reporting, 3);
+  assert.deepEqual(result.incomplete, ['Stale','Partial','Error','Invalid']); assert.deepEqual(result.setup,['Setup']);
+  assert.deepEqual(result.hosts.map(h=>h.state), ['ok','stale','incomplete','error','unconfigured','missing','missing']);
+  assert.equal(result.stale, true); assert.equal(result.age_s, 901);
+  assert.equal(Jev.build([entry('Boundary',record({scanned_at:now/1000-900}))],now).stale,false);
+  assert.equal(Jev.build([entry('Boundary',record({scanned_at:now/1000-900}))],now+1).stale,true);
+  assert.deepEqual(Jev.build([{name:'Null report',jev:null,reported:true}],now).incomplete,['Null report']);
+});
+
+test('uses current UTC date for daily totals and current month for money', () => {
+  const yesterday = record({day_utc:'2026-11-30', scanned_at:now/1000, month_to_date_usd:9});
+  const sameMonthYesterday = record({day_utc:'2026-11-30', month_utc:'2026-12', scanned_at:now/1000, month_to_date_usd:4});
+  let result = Jev.build([entry('Current',record()),entry('Previous',yesterday)],now);
+  assert.equal(result.month_usd,1); assert.equal(result.today.decisions,3); assert.deepEqual(result.days.map(d=>d.decisions),[0,1,2,3,4,5,6]);
+  assert.deepEqual(result.incomplete,['Previous']); assert.equal(result.hosts[1].today_decisions,null); assert.equal(result.hosts[1].month_usd,null);
+  result = Jev.build([entry('Previous',sameMonthYesterday)],now);
+  assert.equal(result.month_usd,4); assert.equal(result.today.decisions,0); assert.ok(result.days.every(d=>d.decisions===0));
+  assert.deepEqual(result.incomplete,['Previous']);
+});
+
+test('cap agreement, disagreement, missing caps and threshold boundaries', () => {
+  const make = (cost, cap) => entry('A',record({month_to_date_usd:cost, monthly_cap_usd:cap}));
+  for (const [cost,level] of [[7.999,''],[8,'Warning'],[9.499,'Warning'],[9.5,'Critical']])
+    assert.equal(Jev.build([make(cost,10)],now).level,level);
+  assert.equal(Jev.build([make(1,10),make(1,10+1e-10)],now).capState,'ok');
+  const disagree = Jev.build([make(1,10),make(1,11)],now);
+  assert.equal(disagree.capState,'differ'); assert.equal(disagree.cap,null); assert.equal(disagree.percent,null);
+  assert.equal(Jev.build([make(1,1),make(1,1+0.9e-9),make(1,1-0.9e-9)],now).capState,'differ');
+  const unknown = Jev.build([make(1,null)],now);
+  assert.equal(unknown.capState,'unknown'); assert.equal(unknown.cap,null); assert.equal(unknown.percent,null);
+  const zero = Jev.build([make(1,0)],now);
+  assert.equal(zero.capState,'ok'); assert.equal(zero.percent,null); assert.equal(zero.level,'');
+});
+
+test('formats money at the rounding boundary', () => {
+  for (const [value,expected] of [[0,'$0.00'],[0.001,'<$0.01'],[0.00499,'<$0.01'],[0.005,'$0.01'],[0.756,'$0.76'],[null,'—']])
+    assert.equal(Jev.money(value),expected);
+});
+
+test('formats units like the account cards', () => {
+  for (const [value,expected] of [[0,'0'],[999,'999'],[1234,'1.2K'],[1000000,'1M'],[-1,'0'],[null,'0']])
+    assert.equal(Jev.units(value),expected);
+});
+
+test('shell ingests only current remote generations and preserves omitted updates', () => {
+  const source = readFileSync(new URL('../shell.qml', import.meta.url), 'utf8');
+  const fn = source.match(/  function ingestRemote\(mark, line\) \{[\s\S]*?\n  \}/)[0];
+  const context = {quitting:false, remoteJev:{}, remoteLiveAgents:{}, remoteUsage:{}, remoteBuckets:{}, fleet:{},
+    currentMark:() => ({token:'active',stopping:false}), copyMap:map=>({...map}), setRemoteLine:()=>{}, setRemoteError:()=>{}, sampleHasErrors:()=>false, refreshChrome:()=>{},
+    Hosts:{noteSample:(_fleet,_ssh,gen)=>gen === 2}, LiveAgents:{remember:()=>{}},
+    Metrics:{emptyState:()=>({}),step:()=>({skip:true})}, Date};
+  const mark = {index:0,token:'active',ssh:'remote',gen:2};
+  context.mark = mark; context.line = JSON.stringify({jev:record()});
+  runInNewContext(fn + '\ningestRemote(mark,line)',context);
+  assert.equal(context.remoteJev.remote.generation,2); assert.equal(context.remoteJev.remote.jev.status,'ok');
+  assert.equal(typeof context.remoteJev.remote.at,'number');
+  context.mark = {...mark,gen:1}; context.line = JSON.stringify({jev:absent});
+  runInNewContext('ingestRemote(mark,line)',context);
+  assert.equal(context.remoteJev.remote.jev.status,'ok');
+  context.mark = mark; context.line = '{}'; runInNewContext('ingestRemote(mark,line)',context);
+  assert.equal(context.remoteJev.remote.jev.status,'ok');
+  assert.match(source,/jevData:\s*shell\.fleetJev/);
+  assert.match(source,/hasOwnProperty\.call\(raw,\s*"jev"\)\) localJev = raw\.jev/);
+});
+
+test('pure library also runs in a QML-style global context', () => {
+  const source = readFileSync(new URL('../lib/jev.js', import.meta.url), 'utf8');
+  const context = {Date, Object, Array, Math, isFinite};
+  runInNewContext(source,context);
+  assert.equal(context.validRecord(record()),true);
+  assert.equal(context.build([entry('Alpha',record())],now).today.decisions,3);
+});
