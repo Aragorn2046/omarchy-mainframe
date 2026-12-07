@@ -206,6 +206,7 @@ ShellRoot {
        localConnectedAt:collectorStartedMs, localReceivedAt:localJevReceivedAt || undefined, remoteConnectedAt:remoteJevConnectedAt})
     return Jev.build(entries, liveAgentsClock, jevEverPresent)
   }
+  onFleetJevChanged: if (fleetJev.allExplicitlyAbsent && jevEverPresent) jevEverPresent = false
   readonly property var fleetAccountActivity: {
     var dependency = fleetAccountClock
     var entries = AccountActivity.entriesFor(fleet && fleet.localName, localUsage, fleet && fleet.hosts, remoteUsage)

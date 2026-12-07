@@ -4695,6 +4695,7 @@ _JEV_LINE_LIMIT = 1024 * 1024
 _JEV_GROUP_LIMIT = 200000
 _JEV_OUTPUT_LIMIT = 16 * 1024
 _JEV_ERRORS = ('manifest_invalid', 'ledger_unsafe', 'ledger_unreadable', 'scan_failed', 'scan_timeout')
+_JEV_INCOMPLETE_REASONS = ('truncated', 'group_limit', 'overflow', 'unreadable_lines')
 _JEV_TS_PREFIX = re.compile(rb'"ts"\s*:\s*"([^"]{1,64})"')
 _JEV_FIRST_TS = re.compile(rb'^\s*\{\s*"ts"\s*:\s*"([^"]{1,64})"')
 _JEV_TIMESTAMP = re.compile(r'^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:?\d{2})$', re.ASCII)
@@ -4881,7 +4882,14 @@ def _jev_record(status, now=None, error=None):
     return {'v': 1, 'present': True, 'status': status, 'scanned_at': int(now.timestamp()),
             'day_utc': now.date().isoformat(), 'month_utc': now.strftime('%Y-%m'), 'complete': False,
             'monthly_cap_usd': None, 'cap_source': None, 'month_to_date_usd': None,
-            'today': None, 'days': None, 'error': error, 'skipped_lines': 0}
+            'today': None, 'days': None, 'error': error, 'skipped_lines': 0, 'incomplete_reason': None}
+
+
+def _jev_incomplete(state, reason):
+    state['complete'] = False
+    previous = state.get('incomplete_reason')
+    if previous is None or _JEV_INCOMPLETE_REASONS.index(reason) < _JEV_INCOMPLETE_REASONS.index(previous):
+        state['incomplete_reason'] = reason
 
 
 def _jev_timestamp(value):
@@ -4956,6 +4964,7 @@ def _jev_lines(stream, eof, state):
     discard = False
     if position:
         state['truncated'] = True
+        _jev_incomplete(state, 'truncated')
         stream.seek(position - 1)
         discard = stream.read(1) != b'\n'
     else:
@@ -5009,7 +5018,7 @@ def _jev_rows(stream, eof, cutoff, state):
     def skip(count):
         if count:
             state['skipped_lines'] += count
-            state['complete'] = False
+            _jev_incomplete(state, 'unreadable_lines')
 
     for offset, line, oversized in _jev_lines(stream, eof, state):
         first = _JEV_FIRST_TS.match(line, 0, 256)
@@ -5036,8 +5045,6 @@ def _jev_rows(stream, eof, cutoff, state):
         skip(corrupt if previous_in_window or current_in_window else prefix_in_window)
         corrupt = 0
         prefix_in_window = 0
-        if not seen_readable and state.get('truncated') and current_in_window:
-            state['complete'] = False
         seen_readable = True
         previous_in_window = current_in_window
         if current_in_window:
@@ -5080,15 +5087,17 @@ def _jev_count_rows(rows, now, state):
             valid_cost = False
         if (day is not None or (in_month and row.get('mock') is False)) and not valid_cost:
             state['skipped_lines'] += 1
-            state['complete'] = False
+            _jev_incomplete(state, 'unreadable_lines')
         if not valid_cost:
             cost = None
         if in_month and row.get('mock') is False and cost is not None and not _jev_add(mtd, cost):
             complete = False
+            _jev_incomplete(state, 'overflow')
         if day is None:
             continue
         if cost is not None and not _jev_add(day['cost'], cost):
             complete = False
+            _jev_incomplete(state, 'overflow')
         legacy = 'n_calls' not in row
         try:
             calls = 1 if legacy else max(0, int(row['n_calls']))
@@ -5108,6 +5117,7 @@ def _jev_count_rows(rows, now, state):
         if bits is None:
             if len(groups) >= _JEV_GROUP_LIMIT:
                 complete = False
+                _jev_incomplete(state, 'group_limit')
                 continue
             day['decisions'] += 1
             bits = 0
@@ -5143,7 +5153,7 @@ def jev_scan(now=None, home=None, env=None, discovery=None):
             metrics = _jev_count_rows(_jev_rows(stream, eof, cutoff, state), now, state)
         record = _jev_record('ok', now)
         record.update(metrics, monthly_cap_usd=discovery['monthly_cap_usd'], cap_source=discovery['cap_source'],
-                      skipped_lines=state['skipped_lines'])
+                      skipped_lines=state['skipped_lines'], incomplete_reason=state.get('incomplete_reason'))
         record['complete'] = record['complete'] and state['complete']
         return record
     except Exception:
@@ -5171,7 +5181,7 @@ def _jev_valid_record(record):
         return set(record) == {'v', 'present', 'status'} and record.get('status') == 'absent'
     expected = {'v', 'present', 'status', 'scanned_at', 'day_utc', 'month_utc', 'complete',
                 'monthly_cap_usd', 'cap_source', 'month_to_date_usd', 'today', 'days', 'error'}
-    if set(record) not in (expected, expected | {'skipped_lines'}):
+    if not expected <= set(record) or set(record) - expected - {'skipped_lines', 'incomplete_reason'}:
         return False
     if record['status'] not in ('ok', 'error', 'unconfigured') or not integer(record['scanned_at']):
         return False
@@ -5185,6 +5195,8 @@ def _jev_valid_record(record):
     if 'skipped_lines' in record and not integer(record['skipped_lines']):
         return False
     if record.get('skipped_lines', 0) > 0 and record['complete']:
+        return False
+    if record.get('incomplete_reason') not in (None,) + _JEV_INCOMPLETE_REASONS:
         return False
     if record['error'] is not None and record['error'] not in _JEV_ERRORS:
         return False

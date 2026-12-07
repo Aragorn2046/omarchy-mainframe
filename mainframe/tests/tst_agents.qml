@@ -95,7 +95,7 @@ TestCase {
     compare(findChild(card, 'agents-limit-title').text, 'Month to date · ALL MACHINES')
     compare(findChild(card, 'agents-limit-percent').text, '78%')
     compare(findChild(card, 'agents-limit-reset').text, '$1.55 of $2.00 cap')
-    verify(!findChild(card, 'agents-jev-default-caps').visible)
+    verify(findChild(card, 'agents-limit-meter').visible)
     compare(findChild(card, 'agents-jev-today').text, 'Today  1.2K decisions · 5 provider calls · 4 cached · 1 denied')
     compare(findChild(card, 'agents-jev-label').text, 'DECISIONS · 7 DAYS (UTC) · ALL MACHINES')
     var bars = findChild(card, 'agents-jev-bars')
@@ -126,6 +126,7 @@ TestCase {
     var card = jevCard()
     compare(findChild(card, 'agents-limit-percent').text, '—')
     compare(findChild(card, 'agents-limit-meter').fraction, 0)
+    verify(!findChild(card, 'agents-limit-meter').visible)
     compare(findChild(card, 'agents-limit-reset').text, '$1.55 · cap unknown')
     compare(findChild(card, 'agents-limit-title').text, 'Month to date · 1 OF 3 MACHINES')
     compare(findChild(card, 'agents-jev-label').text, 'DECISIONS · 7 DAYS (UTC) · 1 OF 3 MACHINES')
@@ -161,16 +162,24 @@ TestCase {
     for (var i = 6; i >= 0; i--) days.push({date:new Date(start - i * 86400000).toISOString().slice(0, 10),decisions:1})
     var sample = {v:1,present:true,status:'ok',scanned_at:now/1000,day_utc:'2026-12-01',month_utc:'2026-12',complete:true,
       monthly_cap_usd:10,cap_source:'config',month_to_date_usd:1,today:{decisions:2,provider_calls:1,cached:0,denied:0,cost_usd:1},days:days,error:null,skipped_lines:0}
-    var partial = Object.assign({},sample,{complete:false,skipped_lines:2,month_to_date_usd:2})
+    var partial = Object.assign({},sample,{complete:false,skipped_lines:2,incomplete_reason:'unreadable_lines',month_to_date_usd:2})
     var error = Object.assign({},sample,{status:'error',complete:false,error:'manifest_invalid',today:null,days:null,month_to_date_usd:null})
     var ahead = Object.assign({},sample,{scanned_at:now/1000+301})
     view.jevData = Jev.build([{name:'Local',jev:sample},{name:'Day',jev:partial}],now)
     var card = jevCard(), hosts = findChild(card,'agents-jev-hosts')
     compare(findChild(card,'agents-limit-reset').text,'$3.00 of $20.00 cap')
     compare(findChild(card,'agents-jev-label').text,'DECISIONS · 7 DAYS (UTC) · ALL MACHINES · PARTIAL')
-    compare(hosts.itemAt(1).text,'Day  $2.00 of $10.00 · 20% · 2 decisions · partial')
+    compare(hosts.itemAt(1).text,'Day  $2.00 of $10.00 · 20% · 2 decisions · partial (2 unreadable lines)')
     compare(hosts.itemAt(1).opacity,1)
     compare(findChild(card,'agents-jev-incomplete').text,'Day: partial (2 unreadable lines)')
+    var reasons = [['truncated','partial (truncated)'], ['group_limit','partial (too many decisions)'], ['overflow','partial (overflow)']]
+    for (var r = 0; r < reasons.length; r++) {
+      partial = Object.assign({},partial,{incomplete_reason:reasons[r][0]})
+      view.jevData = Jev.build([{name:'Local',jev:sample},{name:'Day',jev:partial}],now)
+      card = jevCard(); hosts = findChild(card,'agents-jev-hosts')
+      verify(hosts.itemAt(1).text.indexOf(reasons[r][1]) >= 0)
+      compare(findChild(card,'agents-jev-incomplete').text,'Day: ' + reasons[r][1])
+    }
     view.jevData = Jev.build([{name:'Local',jev:sample},{name:'Day',jev:error},{name:'Future',jev:ahead}],now)
     card = jevCard(); hosts = findChild(card,'agents-jev-hosts')
     verify(hosts.itemAt(1).text.indexOf('error · manifest_invalid') >= 0)
@@ -228,10 +237,10 @@ TestCase {
     view.jevData = Jev.build([{name:'Default',jev:sample},{name:'Normal',jev:normal},{name:'Old',jev:old},
       {name:'Stale',jev:stale},{name:'Offline',connected:false,last:old}],now)
     var card = jevCard(), hosts = findChild(card,'agents-jev-hosts')
-    compare(findChild(card,'agents-limit-reset').text,'$10.50 of $30.00 cap')
-    var label = findChild(card,'agents-jev-default-caps')
-    verify(label.visible); compare(label.text,'incl. default caps'); compare(label.color,view.mutedInk)
-    compare(hosts.itemAt(0).text,'Default  $9.50 of $10.00 (Jev default) · 95% · 1 today')
+    compare(findChild(card,'agents-limit-reset').text,'$10.50 · cap unknown')
+    verify(!findChild(card,'agents-limit-meter').visible)
+    verify(findChild(card,'agents-jev-incomplete').text.indexOf('cap unverified on Default') >= 0)
+    compare(hosts.itemAt(0).text,'Default  $9.50 of $10.00 (Jev default, unverified) · 95% · 1 today')
     compare(hosts.itemAt(0).color,view.critical)
     var dates = ['2026-11','2026-12-01','2026-11']
     for (var j = 2; j < 5; j++) {
@@ -248,6 +257,39 @@ TestCase {
     verify(earlier.text.indexOf('last 2026-12-01:') >= 0, earlier.text)
     verify(earlier.text.indexOf('today') < 0, earlier.text)
     compare(earlier.color,view.mutedInk); compare(earlier.opacity,0.55)
+    var confirmed = Object.assign({},sample,{cap_source:'manifest'})
+    view.jevData = Jev.build([{name:'Confirmed',jev:confirmed},{name:'Normal',jev:normal}],now)
+    card = jevCard()
+    compare(findChild(card,'agents-limit-reset').text,'$10.50 of $30.00 cap')
+    verify(findChild(card,'agents-limit-meter').visible)
+    verify(!findChild(card,'agents-jev-incomplete').visible)
+  }
+  function test_jev_worst_machine_controls_meter_and_at_cap_marker() {
+    var now = Date.parse('2026-12-01T12:00:00Z')
+    var start = Date.parse('2026-12-01T00:00:00Z'), days = []
+    for (var i = 6; i >= 0; i--) days.push({date:new Date(start - i * 86400000).toISOString().slice(0,10),decisions:1})
+    var sample = {v:1,present:true,status:'ok',scanned_at:now/1000,day_utc:'2026-12-01',month_utc:'2026-12',complete:true,
+      monthly_cap_usd:10,cap_source:'config',month_to_date_usd:10,today:{decisions:1,provider_calls:1,cached:0,denied:0,cost_usd:10},days:days,error:null}
+    var other = Object.assign({},sample,{monthly_cap_usd:30,cap_source:'env',month_to_date_usd:0})
+    view.jevData = Jev.build([{name:'Day',jev:sample},{name:'Dusk',jev:other}],now)
+    var card = jevCard(), meter = findChild(card,'agents-limit-meter')
+    compare(meter.fraction,0.25)
+    compare(meter.fill,view.critical)
+    compare(findChild(card,'agents-limit-percent').text,'Critical · 25%')
+    compare(findChild(card,'agents-jev-incomplete').text,'Day at cap')
+  }
+  function test_jev_explicit_absence_clears_the_card() {
+    var absent = {v:1,present:false,status:'absent'}
+    var now = Date.parse('2026-12-01T12:00:00Z')
+    view.jevData = jevSample()
+    verify(jevCard() !== null)
+    view.jevData = Jev.build([{name:'Day',jev:absent},{name:'Dusk',jev:absent}],now,true)
+    verify(view.jevData.allExplicitlyAbsent)
+    compare(jevCard(),null)
+    view.jevData = Jev.build([{name:'Day',jev:absent},{name:'Dusk',jev:null}],now,false)
+    compare(jevCard(),null)
+    view.jevData = Jev.build([{name:'Day',jev:absent},{name:'Dusk',jev:null}],now,true)
+    verify(jevCard() !== null)
   }
   function test_jev_card_click_keyboard_and_tooltip_bounds() {
     failOnWarning(/.?/)

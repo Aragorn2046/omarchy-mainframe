@@ -21,7 +21,7 @@ SPEC.loader.exec_module(c)
 UTC = datetime.timezone.utc
 NOW = datetime.datetime(2026, 3, 3, 12, 0, tzinfo=UTC)
 KEYS = {'v', 'present', 'status', 'scanned_at', 'day_utc', 'month_utc', 'complete',
-        'monthly_cap_usd', 'cap_source', 'month_to_date_usd', 'today', 'days', 'error', 'skipped_lines'}
+        'monthly_cap_usd', 'cap_source', 'month_to_date_usd', 'today', 'days', 'error', 'skipped_lines', 'incomplete_reason'}
 
 
 def reference(rows, now):
@@ -230,6 +230,9 @@ class JevProbe(unittest.TestCase):
         self.assertEqual((self.scan()['monthly_cap_usd'], self.scan()['cap_source']), (30.0, 'config'))
         self.file(self.state / 'config.json', '{}')
         self.assertEqual((self.scan()['monthly_cap_usd'], self.scan()['cap_source']), (10.0, 'default'))
+        self.manifest_data({'state_dir': str(self.state), 'monthly_cap_usd': 10})
+        self.assertEqual((self.scan()['monthly_cap_usd'], self.scan()['cap_source']), (10.0, 'manifest'))
+        self.manifest_data({})
         self.env.pop('JEV_STATE_DIR')
         self.env['JEV_LEDGER'] = str(self.ledger)
         self.assertIsNone(self.scan()['monthly_cap_usd'])
@@ -396,7 +399,7 @@ class JevProbe(unittest.TestCase):
         self.assertEqual([call.args[0] for call in depth.call_args_list], checked_text)
         self.assertEqual([row['ts'] for _, row, _ in rows],
                          ['2026-03-03T00:00:00Z'] * 4 + ['2026-02-24T01:00:00+01:00', '2026-03-03T00:00:00Z'])
-        self.assertEqual(state, {'complete': False, 'skipped_lines': 4})
+        self.assertEqual(state, {'complete': False, 'skipped_lines': 4, 'incomplete_reason': 'unreadable_lines'})
 
     def test_oversized_old_prefixes_follow_readable_neighbours(self):
         current = b'{"ts":"2026-03-03T00:00:00Z"}'
@@ -412,7 +415,7 @@ class JevProbe(unittest.TestCase):
         self.assertEqual(loads.call_count, 3)
         self.assertTrue(all(call.args[0] == current.decode('ascii') for call in loads.call_args_list))
         self.assertEqual(len(rows), 3)
-        self.assertEqual(state, {'complete': False, 'skipped_lines': 3})
+        self.assertEqual(state, {'complete': False, 'skipped_lines': 3, 'incomplete_reason': 'unreadable_lines'})
 
     def test_skipped_old_prefix_breaks_corrupt_neighbour_runs(self):
         current = '{"ts":"2026-03-03T00:00:00Z"}'
@@ -472,6 +475,7 @@ class JevProbe(unittest.TestCase):
             result = self.scan()
         self.assertFalse(result['complete'])
         self.assertEqual(result['skipped_lines'], 4)
+        self.assertEqual(result['incomplete_reason'], 'unreadable_lines')
         self.assertEqual(result['today']['decisions'], 2)
         self.assertNotIn('private', json.dumps(result))
         self.assertTrue(c._jev_valid_record(result))
@@ -504,35 +508,74 @@ class JevProbe(unittest.TestCase):
         with mock.patch.object(c, '_JEV_GROUP_LIMIT', 2):
             result = self.scan()
             self.assertFalse(result['complete'])
+            self.assertEqual(result['incomplete_reason'], 'group_limit')
             self.assertEqual(result['today']['decisions'], 2)
             self.assertEqual(result['today']['provider_calls'], 12)
         with mock.patch.object(c, '_JEV_READ_LIMIT', 256):
             result = self.scan()
             self.assertFalse(result['complete'])
+            self.assertEqual(result['incomplete_reason'], 'truncated')
             self.assertGreater(result['today']['decisions'], 0)
         self.rows([rows[0], dict(rows[1], padding='x' * 300), rows[2]])
         with mock.patch.object(c, '_JEV_LINE_LIMIT', 128), mock.patch.object(c, '_JEV_CHUNK_SIZE', 47):
             result = self.scan()
             self.assertFalse(result['complete'])
+            self.assertEqual(result['incomplete_reason'], 'unreadable_lines')
             self.assertEqual(result['today']['decisions'], 2)
 
-    def test_read_limit_keeps_newest_rows_and_only_marks_relevant_truncation(self):
+    def test_read_limit_always_marks_discarded_bytes_incomplete(self):
         old = {'ts': '2020-01-01T00:00:00Z', 'padding': 'x' * 40}
         recent = {'ts': '2026-03-03T00:00:00Z', 'n_calls': 3, 'mock': False, 'cost_usd': 2}
         old_line = json.dumps(old, separators=(',', ':')) + '\n'
         recent_line = json.dumps(recent, separators=(',', ':')) + '\n'
-        self.rows([old] * 5 + [recent])
+        # A current row before the cut may precede older rows in the ledger.
+        self.rows([recent] + [old] * 5 + [recent])
         with mock.patch.object(c, '_JEV_READ_LIMIT', len(old_line) + len(recent_line) + 10):
             result = self.scan()
-        self.assertTrue(result['complete'])
+        self.assertFalse(result['complete'])
+        self.assertEqual(result['incomplete_reason'], 'truncated')
         self.assertEqual(result['today']['provider_calls'], 3)
         self.assertEqual(result['month_to_date_usd'], 2)
         self.rows([old] * 5 + [recent, recent, recent])
         with mock.patch.object(c, '_JEV_READ_LIMIT', len(recent_line) * 2 + 5):
             result = self.scan()
         self.assertFalse(result['complete'])
+        self.assertEqual(result['incomplete_reason'], 'truncated')
         self.assertEqual(result['today']['provider_calls'], 6)
         self.assertEqual(result['month_to_date_usd'], 4)
+
+        self.rows([recent])
+        with mock.patch.object(c, '_JEV_READ_LIMIT', len(recent_line)):
+            self.assertTrue(self.scan()['complete'])
+        with mock.patch.object(c, '_JEV_READ_LIMIT', len(recent_line) - 1):
+            self.assertEqual(self.scan()['incomplete_reason'], 'truncated')
+
+    def test_incomplete_reason_precedence(self):
+        large = {'ts': '2026-03-03T00:00:00Z', 'decision_group': 'a', 'n_calls': 1,
+                 'mock': False, 'cost_usd': 1e308}
+        other = dict(large, decision_group='b')
+        invalid = dict(large, decision_group='c', cost_usd='bad')
+        self.rows([large, other, invalid])
+        result = self.scan()
+        self.assertEqual(result['incomplete_reason'], 'overflow')
+        self.assertEqual(result['skipped_lines'], 1)
+        with mock.patch.object(c, '_JEV_GROUP_LIMIT', 1):
+            result = self.scan()
+        self.assertEqual(result['incomplete_reason'], 'group_limit')
+        self.assertEqual(result['skipped_lines'], 1)
+
+        prefix = {'ts': '2020-01-01T00:00:00Z', 'padding': 'x' * 200}
+        self.rows([prefix, large, other, invalid])
+        read_limit = self.ledger.stat().st_size - 10
+        with mock.patch.object(c, '_JEV_READ_LIMIT', read_limit), mock.patch.object(c, '_JEV_GROUP_LIMIT', 1):
+            result = self.scan()
+        self.assertFalse(result['complete'])
+        self.assertEqual(result['incomplete_reason'], 'truncated')
+        self.assertEqual(result['skipped_lines'], 1)
+        self.assertTrue(c._jev_valid_record(result))
+
+        self.rows([dict(large, cost_usd=1)])
+        self.assertIsNone(self.scan()['incomplete_reason'])
     def test_large_stream_matches_full_scan(self):
         old = {'ts': '2026-01-01T00:00:00Z', 'padding': 'x' * 250}
         recent = [{'ts': '2026-02-26T01:00:00Z', 'decision_group': 'a', 'n_calls': 1, 'mock': False, 'cost_usd': 0.3},

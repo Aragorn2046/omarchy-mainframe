@@ -84,7 +84,7 @@ test('aggregates current hosts and includes waiting machines in coverage', () =>
 test('sums partial hosts and excludes stale, invalid, error, waiting and setup', () => {
   const result = Jev.build([
     entry('Fresh',record()), entry('Stale',record({scanned_at:now/1000-901})),
-    entry('Partial',record({complete:false,skipped_lines:2})), entry('Error',record({status:'error', complete:false, today:null, days:null,error:'manifest_invalid'})),
+    entry('Partial',record({complete:false,skipped_lines:2,incomplete_reason:'unreadable_lines'})), entry('Error',record({status:'error', complete:false, today:null, days:null,error:'manifest_invalid'})),
     entry('Setup',record({status:'unconfigured', complete:false, today:null, days:null})),
     entry('Invalid',{v:4}), entry('Unknown',null), entry('Absent',absent)
   ],now);
@@ -100,7 +100,7 @@ test('sums partial hosts and excludes stale, invalid, error, waiting and setup',
 });
 
 test('shows complete coverage as partial when a reporting host is incomplete', () => {
-  const result = Jev.build([entry('Full',record()),entry('Day',record({complete:false,skipped_lines:3,month_to_date_usd:2}))],now);
+  const result = Jev.build([entry('Full',record()),entry('Day',record({complete:false,skipped_lines:3,incomplete_reason:'unreadable_lines',month_to_date_usd:2}))],now);
   assert.equal(result.scope,'ALL MACHINES · PARTIAL');
   assert.equal(result.month_usd,3); assert.equal(result.cap,20); assert.equal(result.today.decisions,6);
   assert.deepEqual(result.days.map(day=>day.decisions),[0,2,4,6,8,10,12]);
@@ -113,6 +113,19 @@ test('shows complete coverage as partial when a reporting host is incomplete', (
   assert.equal(missingToday.today.decisions,3); assert.equal(missingToday.days[6].decisions,12);
   const noMoney = Jev.build([entry('Day',record({complete:false,month_to_date_usd:null}))],now);
   assert.equal(noMoney.month_usd,null); assert.equal(noMoney.percent,null); assert.equal(noMoney.today.decisions,3);
+});
+
+test('describes each partial reason and does not invent a reason for legacy records', () => {
+  for (const [reason, word] of [['unreadable_lines','partial (3 unreadable lines)'],
+    ['truncated','partial (truncated)'], ['group_limit','partial (too many decisions)'], ['overflow','partial (overflow)'],
+    [null,'partial']]) {
+    const sample = record({complete:false, skipped_lines:3, incomplete_reason:reason});
+    const result = Jev.build([entry('Day',sample)],now);
+    assert.equal(result.hosts[0].state_word,word);
+    assert.equal(result.markers[0].word,word);
+  }
+  const legacy = record({complete:false,skipped_lines:3});
+  assert.equal(Jev.build([entry('Day',legacy)],now).markers[0].word,'partial');
 });
 
 test('rejects future clocks and retains the older of scan and receipt times', () => {
@@ -181,14 +194,32 @@ test('fleet sums equal and different caps and applies threshold boundaries', () 
   const different = Jev.build([make(8,10),make(19,20)],now);
   assert.equal(different.capState,'ok'); assert.equal(different.cap,30); assert.equal(different.percent,90);
   assert.deepEqual(different.hosts.map(h=>h.level),['Warning','Critical']);
+  assert.equal(different.level,'Critical');
   const unknown = Jev.build([make(1,10),make(1,null)],now);
   assert.equal(unknown.capState,'unknown'); assert.equal(unknown.cap,null); assert.equal(unknown.percent,null);
   const zero = Jev.build([make(1,0)],now);
-  assert.equal(zero.capState,'ok'); assert.equal(zero.percent,null); assert.equal(zero.level,'');
-  const defaults = Jev.build([entry('Default',record({cap_source:'default'})),make(1,20)],now);
-  assert.equal(defaults.includesDefaultCaps,true); assert.equal(defaults.cap,30);
+  assert.equal(zero.capState,'ok'); assert.equal(zero.percent,null); assert.equal(zero.level,'Critical');
+  assert.equal(zero.markers[0].word,'A at cap');
+  const defaults = Jev.build([entry('Day',record({cap_source:'default'})),entry('Dusk',record({cap_source:'default'})),make(1,20)],now);
+  assert.equal(defaults.includesDefaultCaps,true); assert.equal(defaults.cap,null); assert.equal(defaults.capState,'unknown');
+  assert.equal(defaults.month_usd,3); assert.equal(defaults.percent,null);
+  assert.equal(defaults.markers[0].word,'cap unverified on Day, Dusk');
   assert.equal(defaults.hosts[0].cap_source,'default');
+  assert.equal(Jev.build([entry('Unknown source',record({cap_source:null}))],now).cap,null);
   assert.equal(Jev.build([entry('Stale default',record({cap_source:'default',scanned_at:now/1000-901})),make(1,20)],now).includesDefaultCaps,false);
+});
+
+test('worst verified machine controls headline level and is named at its cap', () => {
+  const atCap = record({month_to_date_usd:10, monthly_cap_usd:10});
+  const belowCap = record({month_to_date_usd:0, monthly_cap_usd:30, cap_source:'manifest'});
+  const result = Jev.build([entry('Day',atCap),entry('Dusk',belowCap)],now);
+  assert.equal(result.month_usd,10); assert.equal(result.cap,40); assert.equal(result.percent,25);
+  assert.equal(result.level,'Critical'); assert.equal(result.markers[0].word,'Day at cap');
+  const unverified = Jev.build([entry('Default',record({month_to_date_usd:10,cap_source:'default'})),entry('Dusk',belowCap)],now);
+  assert.equal(unverified.level,''); assert.equal(unverified.percent,null);
+  assert.deepEqual(unverified.markers.map(marker=>marker.word),['cap unverified on Default']);
+  const unknownFleet = Jev.build([entry('Day',atCap),entry('Unknown',record({monthly_cap_usd:null}))],now);
+  assert.equal(unknownFleet.percent,null); assert.equal(unknownFleet.level,'Critical');
 });
 
 test('all error, setup or earlier day fleets have no headline values', () => {
@@ -226,7 +257,29 @@ test('disconnect and reconnect never reuse the previous live record', () => {
   assert.equal(result.scope,'ALL MACHINES'); assert.equal(result.counted,1);
   assert.equal(Jev.retireRemote(live,last,'r',1).live.r.jev,absent);
   const onlyAbsent = Jev.build(Jev.entriesFor('Local',absent,hosts,live,{sessions,last}),now,true);
-  assert.equal(onlyAbsent.present,true); assert.equal(onlyAbsent.month_usd,null);
+  assert.equal(onlyAbsent.present,false); assert.equal(onlyAbsent.allExplicitlyAbsent,true); assert.equal(onlyAbsent.month_usd,null);
+});
+
+test('only explicit current absence across the fleet clears latched presence', () => {
+  const previous = record();
+  const allAbsent = [{name:'Day',jev:absent,last:previous},{name:'Dusk',jev:absent,last:previous}];
+  let result = Jev.build(allAbsent,now,true);
+  assert.equal(result.present,false); assert.equal(result.allExplicitlyAbsent,true);
+  result = Jev.build([allAbsent[0],{name:'Dusk',jev:null,last:previous}],now,false);
+  assert.equal(result.present,false); assert.equal(result.allExplicitlyAbsent,false);
+  for (const entryValue of [
+    {name:'Dusk',connected:false,last:absent}, {name:'Dusk',jev:null},
+    {name:'Dusk',jev:null,connectedAt:now-90000},
+    {name:'Dusk',jev:record({scanned_at:now/1000-901})},
+    {name:'Dusk',jev:record({status:'error',complete:false,error:'scan_failed'})},
+    {name:'Dusk',jev:{bad:true}}
+  ]) {
+    result = Jev.build([allAbsent[0],entryValue],now,true);
+    assert.equal(result.present,true,JSON.stringify(entryValue));
+    assert.equal(result.allExplicitlyAbsent,false,JSON.stringify(entryValue));
+  }
+  result = Jev.build([allAbsent[0],entry('Dusk',record())],now,false);
+  assert.equal(result.present,true); assert.equal(result.allExplicitlyAbsent,false);
 });
 
 test('formats money at the rounding boundary', () => {
@@ -269,6 +322,7 @@ test('shell ingests only current remote generations and preserves omitted update
   assert.match(source,/jevData:\s*shell\.fleetJev/);
   assert.match(source,/hasOwnProperty\.call\(raw,\s*"jev"\)\) \{ localJevReceivedAt = Date\.now\(\); localJev = raw\.jev/);
   assert.match(source,/Jev\.retireRemote\(remoteJev, remoteJevLast, mark\.ssh, mark\.gen\)/);
+  assert.match(source,/onFleetJevChanged:\s*if\s*\(fleetJev\.allExplicitlyAbsent\s*&&\s*jevEverPresent\)\s*jevEverPresent\s*=\s*false/);
 });
 
 test('pure library also runs in a QML-style global context', () => {

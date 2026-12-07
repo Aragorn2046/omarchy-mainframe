@@ -8,6 +8,7 @@ function nonnegative(value) { return typeof value === 'number' && isFinite(value
 function integer(value) { return nonnegative(value) && Math.floor(value) === value; }
 function optionalNumber(value) { return value === null || nonnegative(value); }
 var JEV_ERRORS = ['manifest_invalid','ledger_unsafe','ledger_unreadable','scan_failed','scan_timeout'];
+var JEV_INCOMPLETE_REASONS = [null,'unreadable_lines','truncated','group_limit','overflow'];
 function dateValue(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
   if (value.slice(0, 4) === '0000') return null;
@@ -19,9 +20,12 @@ function validRecord(record) {
   if (!record.present) return keysAre(record, ['v', 'present', 'status']) && record.status === 'absent';
   var fields = ['v','present','status','scanned_at','day_utc','month_utc','complete','monthly_cap_usd',
     'cap_source','month_to_date_usd','today','days','error'];
-  // Older collectors do not yet send skipped_lines.
-  if (!keysAre(record, own(record, 'skipped_lines') ? fields.concat(['skipped_lines']) : fields) ||
+  // Older collectors may omit either optional field.
+  if (own(record, 'skipped_lines')) fields.push('skipped_lines');
+  if (own(record, 'incomplete_reason')) fields.push('incomplete_reason');
+  if (!keysAre(record, fields) ||
       (own(record, 'skipped_lines') && !integer(record.skipped_lines)) ||
+      (own(record, 'incomplete_reason') && JEV_INCOMPLETE_REASONS.indexOf(record.incomplete_reason) < 0) ||
       (record.skipped_lines > 0 && record.complete) ||
       ['ok','error','unconfigured'].indexOf(record.status) < 0 ||
       !integer(record.scanned_at) || dateValue(record.day_utc) === null ||
@@ -88,17 +92,20 @@ function build(entries, now, everPresent) {
   for (var i = 6; i >= 0; i--) days.push({date:new Date(start - i * 86400000).toISOString().slice(0, 10), decisions:0});
   var result = {present:everPresent === true, hosts:[], month_usd:null, cap:null, capState:'unknown', percent:null, level:'',
     today:null, days:null, reporting:0, counted:0, scope:'0 OF 0 MACHINES', markers:[], incomplete:[], setup:[], stale:false, age_s:null,
-    includesDefaultCaps:false};
+    includesDefaultCaps:false, unverifiedCaps:[], allExplicitlyAbsent:false};
   var moneyTotal = 0, moneyCorrection = 0, capTotal = 0, capUnknown = false;
+  var worstLevel = '';
   var moneySeen = false, todaySeen = false, daysSeen = false;
   var totals = {decisions:0, provider_calls:0, cached:0, denied:0};
   function rounded(value) { var scaled = value * 1e9; return isFinite(scaled) ? Math.round(scaled) / 1e9 : value; }
   function stateWord(state) { return state === 'old' ? 'earlier day' : state === 'unconfigured' ? 'setup' : state; }
+  function worse(a, b) { var order = {'':0, 'Warning':1, 'Critical':2}; return order[a] >= order[b] ? a : b; }
+  function verifiedCap(record) { return record.monthly_cap_usd !== null && ['env','config','manifest'].indexOf(record.cap_source) >= 0; }
   (Array.isArray(entries) ? entries : []).forEach(function(entry) {
     if (!object(entry)) return;
     var name = typeof entry.name === 'string' && entry.name ? entry.name : 'this machine';
     var live = entry.jev, last = entry.last, connected = entry.connected !== false;
-    if ((validRecord(live) && live.present) || (validRecord(last) && last.present)) result.present = true;
+    if ((validRecord(live) && live.present) || (everPresent !== false && validRecord(last) && last.present)) result.present = true;
     var record = connected ? live : last;
     var valid = validRecord(record), state;
     if (!connected) state = 'offline';
@@ -114,7 +121,7 @@ function build(entries, now, everPresent) {
     else if (!record.today || !record.days || record.month_to_date_usd === null) state = 'invalid';
     else state = 'ok';
     var host = {name:name, state:state, month_usd:null, cap:null, cap_source:null, day_utc:null, month_utc:null,
-      last_date:null, today_decisions:null, percent:null, level:'', error:null, skipped_lines:0};
+      last_date:null, today_decisions:null, percent:null, level:'', error:null, skipped_lines:0, incomplete_reason:null, state_word:stateWord(state)};
     if (valid && record.present) {
       host.month_usd = record.month_to_date_usd;
       host.cap = record.monthly_cap_usd;
@@ -124,16 +131,21 @@ function build(entries, now, everPresent) {
       host.today_decisions = record.today ? record.today.decisions : null;
       host.error = record.error;
       host.skipped_lines = record.skipped_lines || 0;
+      host.incomplete_reason = record.incomplete_reason || null;
       if (host.month_usd !== null && host.cap !== null && host.cap > 0) {
         host.percent = host.month_usd / host.cap * 100;
         if (state === 'ok' || state === 'partial') host.level = host.percent >= 95 ? 'Critical' : host.percent >= 80 ? 'Warning' : '';
       }
+      if ((state === 'ok' || state === 'partial') && verifiedCap(record) && host.month_usd !== null && host.cap === 0) host.level = 'Critical';
     }
     result.hosts.push(host);
     if (state === 'absent') return;
     result.counted++;
     if (state !== 'ok') {
-      var word = state === 'partial' ? 'partial (' + host.skipped_lines + ' unreadable lines)' : stateWord(state);
+      var reasons = {unreadable_lines:host.skipped_lines + ' unreadable lines', truncated:'truncated',
+        group_limit:'too many decisions', overflow:'overflow'};
+      var word = state === 'partial' ? 'partial' + (reasons[host.incomplete_reason] ? ' (' + reasons[host.incomplete_reason] + ')' : '') : stateWord(state);
+      host.state_word = word;
       if (state === 'error' && host.error) word += ' · ' + host.error;
       result.markers.push({name:name, state:state, word:word});
       if (state === 'unconfigured') result.setup.push(name); else result.incomplete.push(name);
@@ -145,12 +157,18 @@ function build(entries, now, everPresent) {
     var received = nonnegative(entry.receivedAt) ? entry.receivedAt : Infinity;
     var age = Math.max(0, Math.floor((clock - Math.min(record.scanned_at * 1000, received)) / 1000));
     result.age_s = result.age_s === null ? age : Math.min(result.age_s, age);
-    if (record.cap_source === 'default') result.includesDefaultCaps = true;
+    if (record.cap_source === 'default') { result.includesDefaultCaps = true; result.unverifiedCaps.push(name); }
     if (record.month_to_date_usd !== null) {
       var value = record.month_to_date_usd - moneyCorrection, next = moneyTotal + value;
       moneyCorrection = (next - moneyTotal) - value; moneyTotal = next; moneySeen = true;
     }
-    if (record.monthly_cap_usd === null) capUnknown = true; else capTotal += record.monthly_cap_usd;
+    if (!verifiedCap(record)) capUnknown = true;
+    else {
+      capTotal += record.monthly_cap_usd;
+      worstLevel = worse(worstLevel, host.level);
+      if (host.month_usd !== null && host.month_usd >= host.cap)
+        result.markers.push({name:'', state:'at cap', word:name + ' at cap'});
+    }
     if (record.today) {
       todaySeen = true;
       ['decisions','provider_calls','cached','denied'].forEach(function(key) { totals[key] += record.today[key]; });
@@ -168,7 +186,13 @@ function build(entries, now, everPresent) {
       result.percent = result.month_usd / result.cap * 100;
       result.level = result.percent >= 95 ? 'Critical' : result.percent >= 80 ? 'Warning' : '';
     }
+    result.level = worse(result.level, worstLevel);
   }
+  if (result.unverifiedCaps.length) result.markers.push({name:'', state:'cap unverified', word:'cap unverified on ' + result.unverifiedCaps.join(', ')});
+  result.allExplicitlyAbsent = Array.isArray(entries) && entries.length > 0 && entries.every(function(entry) {
+    return object(entry) && entry.connected !== false && validRecord(entry.jev) && !entry.jev.present;
+  });
+  if (result.allExplicitlyAbsent) result.present = false;
   result.scope = result.counted && result.reporting === result.counted ? 'ALL MACHINES' : result.reporting + ' OF ' + result.counted + ' MACHINES';
   if (result.hosts.some(function(host) { return host.state === 'partial'; })) result.scope += ' · PARTIAL';
   return result;
