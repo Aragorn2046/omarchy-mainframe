@@ -26,7 +26,7 @@ test('shared record fixtures match the collector contract', () => {
 
 test('validates complete, partial, error, unconfigured and absent contracts', () => {
   const examples = [record(), record({complete:false, monthly_cap_usd:null, cap_source:null, month_to_date_usd:null, today:null, days:null}),
-    record({status:'error', complete:false, today:null, days:null, error:'unreadable'}),
+    record({status:'error', complete:false, today:null, days:null, error:'ledger_unreadable'}),
     record({status:'unconfigured', complete:false, today:null, days:null}), absent];
   for (const value of examples) assert.equal(Jev.validRecord(value), true, JSON.stringify(value));
 });
@@ -81,21 +81,55 @@ test('aggregates current hosts and includes waiting machines in coverage', () =>
   assert.equal(Jev.build([entry('Large',record({month_to_date_usd:1e308,monthly_cap_usd:null}))],now).month_usd,1e308);
 });
 
-test('excludes stale, partial, invalid, error, waiting and setup from totals', () => {
+test('sums partial hosts and excludes stale, invalid, error, waiting and setup', () => {
   const result = Jev.build([
     entry('Fresh',record()), entry('Stale',record({scanned_at:now/1000-901})),
-    entry('Partial',record({complete:false})), entry('Error',record({status:'error', complete:false, today:null, days:null})),
+    entry('Partial',record({complete:false,skipped_lines:2})), entry('Error',record({status:'error', complete:false, today:null, days:null,error:'manifest_invalid'})),
     entry('Setup',record({status:'unconfigured', complete:false, today:null, days:null})),
     entry('Invalid',{v:4}), entry('Unknown',null), entry('Absent',absent)
   ],now);
-  assert.equal(result.month_usd, 1); assert.equal(result.today.decisions, 3); assert.equal(result.reporting, 1);
+  assert.equal(result.month_usd, 2); assert.equal(result.today.decisions, 6); assert.equal(result.reporting, 2);
+  assert.equal(result.scope,'2 OF 7 MACHINES · PARTIAL');
   assert.deepEqual(result.incomplete, ['Stale','Partial','Error','Invalid','Unknown']); assert.deepEqual(result.setup,['Setup']);
-  assert.deepEqual(result.hosts.map(h=>h.state), ['ok','stale','error','error','unconfigured','error','waiting','absent']);
-  assert.deepEqual(result.markers.map(m=>m.word), ['stale','error','error','setup','error','waiting']);
+  assert.deepEqual(result.hosts.map(h=>h.state), ['ok','stale','partial','error','unconfigured','invalid','waiting','absent']);
+  assert.deepEqual(result.markers.map(m=>m.word), ['stale','partial (2 unreadable lines)','error · manifest_invalid','setup','invalid','waiting']);
   assert.equal(result.stale, true); assert.equal(result.age_s, 0);
   assert.equal(Jev.build([entry('Boundary',record({scanned_at:now/1000-900}))],now).stale,false);
   assert.equal(Jev.build([entry('Boundary',record({scanned_at:now/1000-900}))],now+1).stale,true);
   assert.equal(Jev.build([{name:'Null report',jev:null,reported:true}],now).hosts[0].state,'waiting');
+});
+
+test('shows complete coverage as partial when a reporting host is incomplete', () => {
+  const result = Jev.build([entry('Full',record()),entry('Day',record({complete:false,skipped_lines:3,month_to_date_usd:2}))],now);
+  assert.equal(result.scope,'ALL MACHINES · PARTIAL');
+  assert.equal(result.month_usd,3); assert.equal(result.cap,20); assert.equal(result.today.decisions,6);
+  assert.deepEqual(result.days.map(day=>day.decisions),[0,2,4,6,8,10,12]);
+  assert.equal(result.markers[0].word,'partial (3 unreadable lines)');
+  assert.equal(result.hosts[1].state,'partial');
+  const withoutMetrics = Jev.build([entry('No values',record({complete:false,today:null,days:null,month_to_date_usd:null}))],now);
+  assert.equal(withoutMetrics.hosts[0].state,'partial'); assert.equal(withoutMetrics.reporting,0);
+  const missingToday = Jev.build([entry('Full',record()),entry('Day',record({complete:false,today:null,month_to_date_usd:2}))],now);
+  assert.equal(missingToday.scope,'ALL MACHINES · PARTIAL'); assert.equal(missingToday.month_usd,3);
+  assert.equal(missingToday.today.decisions,3); assert.equal(missingToday.days[6].decisions,12);
+  const noMoney = Jev.build([entry('Day',record({complete:false,month_to_date_usd:null}))],now);
+  assert.equal(noMoney.month_usd,null); assert.equal(noMoney.percent,null); assert.equal(noMoney.today.decisions,3);
+});
+
+test('rejects future clocks and retains the older of scan and receipt times', () => {
+  const futureScan = record({scanned_at:now/1000+301});
+  const futureDay = record({day_utc:'2026-12-02'});
+  let result = Jev.build([entry('Ahead',futureScan),entry('Tomorrow',futureDay),entry('Now',record())],now);
+  assert.deepEqual(result.hosts.map(host=>host.state),['clock ahead','clock ahead','ok']);
+  assert.equal(result.month_usd,1);
+  assert.equal(Jev.build([entry('Boundary',record({scanned_at:now/1000+300}))],now).hosts[0].state,'ok');
+  result = Jev.build([{name:'Replay',jev:record({scanned_at:now/1000-901}),receivedAt:now}],now);
+  assert.equal(result.hosts[0].state,'stale'); assert.equal(result.month_usd,null);
+  result = Jev.build([{name:'Older receipt',jev:record(),receivedAt:now-901000}],now);
+  assert.equal(result.hosts[0].state,'stale');
+  const hosts = [{name:'Remote',ssh:'r'}], report = {r:{generation:1,jev:record(),at:now-60000}};
+  const entries = Jev.entriesFor('Local',record(),hosts,report,{localReceivedAt:now-120000});
+  assert.equal(entries[0].receivedAt,now-120000); assert.equal(entries[1].receivedAt,now-60000);
+  assert.equal(Jev.build(entries.slice(1),now).age_s,60);
 });
 
 test('waiting times out at 90 seconds and a late record immediately contributes', () => {
@@ -233,7 +267,7 @@ test('shell ingests only current remote generations and preserves omitted update
   assert.equal(context.remoteJev.remote,undefined);
   assert.equal(context.remoteJevLast.remote.jev.status,'ok');
   assert.match(source,/jevData:\s*shell\.fleetJev/);
-  assert.match(source,/hasOwnProperty\.call\(raw,\s*"jev"\)\) \{ localJev = raw\.jev/);
+  assert.match(source,/hasOwnProperty\.call\(raw,\s*"jev"\)\) \{ localJevReceivedAt = Date\.now\(\); localJev = raw\.jev/);
   assert.match(source,/Jev\.retireRemote\(remoteJev, remoteJevLast, mark\.ssh, mark\.gen\)/);
 });
 

@@ -4696,6 +4696,7 @@ _JEV_GROUP_LIMIT = 200000
 _JEV_OUTPUT_LIMIT = 16 * 1024
 _JEV_ERRORS = ('manifest_invalid', 'ledger_unsafe', 'ledger_unreadable', 'scan_failed', 'scan_timeout')
 _JEV_TS_PREFIX = re.compile(rb'"ts"\s*:\s*"([^"]{1,64})"')
+_JEV_FIRST_TS = re.compile(rb'^\s*\{\s*"ts"\s*:\s*"([^"]{1,64})"')
 _JEV_TIMESTAMP = re.compile(r'^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:?\d{2})$', re.ASCII)
 
 
@@ -4779,6 +4780,45 @@ def _jev_cap(value, source):
         return None, source
 
 
+def _jev_cli_exists(home, env):
+    directories = env.get('PATH', os.defpath).split(os.pathsep)
+    directories += [os.path.join(home, '.local/bin'), os.path.join(home, 'bin')]
+    return any(os.path.isfile(path) and os.access(path, os.X_OK)
+               for path in (os.path.join(directory, 'jev') for directory in directories))
+
+
+def _jev_presence(home=None, env=None):
+    """Use metadata only to decide whether a timed discovery is needed."""
+    env = os.environ if env is None else env
+    home = os.fspath(env.get('HOME') or os.path.expanduser('~')) if home is None else os.fspath(home)
+    config_home = _jev_path(env.get('XDG_CONFIG_HOME'), home) or os.path.join(home, '.config')
+    ledger = _jev_path(env.get('JEV_LEDGER'), home)
+    state_dir = _jev_path(env.get('JEV_STATE_DIR'), home)
+
+    def ledger_status(path):
+        try:
+            return None if _jev_safe_stat(os.stat(path)) else 'ledger_unsafe'
+        except (OSError, ValueError):
+            return 'ledger_unreadable'
+
+    if ledger:
+        error = ledger_status(ledger)
+        return ('error', error) if error else ('scan', None)
+    try:
+        os.lstat(os.path.join(config_home, 'mainframe', 'jev.json'))
+        return 'scan', None
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError):
+        if not state_dir:
+            return 'error', 'manifest_invalid'
+        return 'scan', None
+    if state_dir:
+        error = ledger_status(os.path.join(state_dir, 'ledger.jsonl'))
+        return ('error', error) if error else ('scan', None)
+    return ('unconfigured', None) if _jev_cli_exists(home, env) else ('absent', None)
+
+
 def jev_discover(home=None, env=None):
     """Find local configuration and check its ledger without executing Jev."""
     env = os.environ if env is None else env
@@ -4789,8 +4829,7 @@ def jev_discover(home=None, env=None):
     state_dir = _jev_path(env.get('JEV_STATE_DIR'), home) or _jev_path(manifest.get('state_dir'), home)
     ledger = (_jev_path(env.get('JEV_LEDGER'), home) or _jev_path(manifest.get('ledger'), home)
               or (_jev_path(os.path.join(state_dir, 'ledger.jsonl'), home) if state_dir else None))
-    cli = bool(shutil.which('jev', path=env.get('PATH', os.defpath))) or any(
-        os.path.exists(os.path.join(home, directory, 'jev')) for directory in ('.local/bin', 'bin'))
+    cli = _jev_cli_exists(home, env)
     result = {'status': 'absent', 'ledger': None, 'monthly_cap_usd': None, 'cap_source': None, 'error': None}
     if ledger:
         fd, error = _jev_open(ledger)
@@ -4809,14 +4848,14 @@ def jev_discover(home=None, env=None):
         return result
     if 'JEV_MONTHLY_CAP_USD' in env:
         cap, source = _jev_cap(env['JEV_MONTHLY_CAP_USD'], 'env')
-    elif 'monthly_cap_usd' in manifest:
-        cap, source = _jev_cap(manifest['monthly_cap_usd'], 'manifest')
     else:
         config_status, config = _jev_json_file(os.path.join(state_dir, 'config.json')) if state_dir else ('missing', None)
         if config_status == 'invalid':
             cap, source = None, 'config'
         elif config_status == 'ok' and 'monthly_cap_usd' in config:
             cap, source = _jev_cap(config['monthly_cap_usd'], 'config')
+        elif 'monthly_cap_usd' in manifest:
+            cap, source = _jev_cap(manifest['monthly_cap_usd'], 'manifest')
         elif state_dir:
             cap, source = 10.0, 'default'
         else:
@@ -4883,17 +4922,47 @@ def _jev_parse_line(line):
         return None
 
 
+def _jev_prefix_timestamp(raw):
+    # The common fixed-width UTC form can use the C parser without relaxing the wire format.
+    fixed_utc = ((len(raw) == 20 and raw[19] == 90) or
+                 (len(raw) == 25 and raw[19:] in (b'+00:00', b'-00:00')))
+    if fixed_utc:
+        if not (raw[4] == 45 and raw[7] == 45 and raw[10] == 84 and raw[13] == 58 and raw[16] == 58):
+            return None
+        try:
+            return datetime.datetime.fromisoformat(raw[:19].decode('ascii') + '+00:00')
+        except (ValueError, UnicodeError):
+            return None
+    if (len(raw) >= 20 and raw[4] == 45 and raw[7] == 45 and raw[10] == 84 and
+            raw[13] == 58 and raw[16] == 58):
+        zone_size = (1 if raw[-1:] == b'Z' else 6 if raw[-6:] in (b'+00:00', b'-00:00')
+                     else 5 if raw[-5:] in (b'+0000', b'-0000') else 0)
+        body = raw[:-zone_size] if zone_size else b''
+        fraction = body[20:]
+        if len(body) != 19 and not (body[19:20] == b'.' and 1 <= len(fraction) <= 9 and fraction.isdigit()):
+            return _jev_timestamp(raw.decode('ascii', 'replace'))
+        try:
+            return datetime.datetime.fromisoformat(body[:26].decode('ascii') + '+00:00')
+        except (ValueError, UnicodeError):
+            return None
+    return _jev_timestamp(raw.decode('ascii', 'replace'))
+
+
 def _jev_lines(stream, eof, state):
     """Stream complete lines, keeping the prefix when a line exceeds the limit."""
     pending = bytearray()
     oversized = False
-    position = 0
-    line_start = 0
-    limit = min(eof, _JEV_READ_LIMIT)
-    if eof > limit:
-        state['complete'] = False
-    while position < limit:
-        size = min(_JEV_CHUNK_SIZE, limit - position)
+    position = max(0, eof - _JEV_READ_LIMIT)
+    discard = False
+    if position:
+        state['truncated'] = True
+        stream.seek(position - 1)
+        discard = stream.read(1) != b'\n'
+    else:
+        stream.seek(0)
+    line_start = position
+    while position < eof:
+        size = min(_JEV_CHUNK_SIZE, eof - position)
         chunk = stream.read(size)
         if len(chunk) != size:
             raise OSError('ledger changed during scan')
@@ -4901,6 +4970,13 @@ def _jev_lines(stream, eof, state):
         while index < len(chunk):
             newline = chunk.find(b'\n', index)
             end = len(chunk) if newline < 0 else newline
+            if discard:
+                if newline < 0:
+                    break
+                discard = False
+                line_start = position + newline + 1
+                index = newline + 1
+                continue
             part = chunk[index:end]
             if oversized:
                 pending.extend(part[:max(0, 256 - len(pending))])
@@ -4926,6 +5002,9 @@ def _jev_rows(stream, eof, cutoff, state):
     """Count corrupt runs only when a neighbouring timestamp falls in the window."""
     previous_in_window = False
     corrupt = 0
+    prefix_in_window = 0
+    seen_readable = False
+    stamp_cache = {}
 
     def skip(count):
         if count:
@@ -4933,39 +5012,37 @@ def _jev_rows(stream, eof, cutoff, state):
             state['complete'] = False
 
     for offset, line, oversized in _jev_lines(stream, eof, state):
-        match = _JEV_TS_PREFIX.search(line, 0, 256)
-        stamp = _jev_timestamp(match.group(1).decode('ascii', 'replace')) if match else None
-        if stamp is not None and stamp < cutoff:
-            # Treat the prefix as an old row, even if the remaining bytes are malformed.
-            if previous_in_window:
-                skip(corrupt)
-            corrupt = 0
-            previous_in_window = False
-            continue
-        if oversized:
-            corrupt += 1
-            continue
-        stripped = line.strip(b' \t\r')
-        if not stripped.startswith(b'{') or not stripped.endswith(b'}'):
-            corrupt += 1
-            continue
-        row = _jev_parse_line(line)
-        if row is None:
-            corrupt += 1
-            continue
-        stamp = _jev_timestamp(row.get('ts'))
+        first = _JEV_FIRST_TS.match(line, 0, 256)
+        match = first or _JEV_TS_PREFIX.search(line, 0, 256)
+        raw_stamp = match.group(1) if match else None
+        if raw_stamp is not None:
+            if raw_stamp not in stamp_cache:
+                if len(stamp_cache) >= 4096:
+                    stamp_cache.clear()
+                stamp_cache[raw_stamp] = _jev_prefix_timestamp(raw_stamp)
+            prefix_stamp = stamp_cache[raw_stamp]
+        else:
+            prefix_stamp = None
+        fast_old = (first is not None and not oversized and prefix_stamp is not None and prefix_stamp < cutoff and
+                    line.count(b'"ts"') == 1)
+        row = None if oversized or fast_old else _jev_parse_line(line)
+        stamp = prefix_stamp if fast_old else _jev_timestamp(row.get('ts')) if row is not None else None
         if stamp is None:
-            skip(1)
+            corrupt += 1
+            if prefix_stamp is not None and prefix_stamp >= cutoff:
+                prefix_in_window += 1
             continue
         current_in_window = stamp >= cutoff
-        if previous_in_window or current_in_window:
-            skip(corrupt)
+        skip(corrupt if previous_in_window or current_in_window else prefix_in_window)
         corrupt = 0
+        prefix_in_window = 0
+        if not seen_readable and state.get('truncated') and current_in_window:
+            state['complete'] = False
+        seen_readable = True
         previous_in_window = current_in_window
         if current_in_window:
             yield offset, row, stamp
-    if previous_in_window:
-        skip(corrupt)
+    skip(corrupt if previous_in_window or not seen_readable else prefix_in_window)
 
 
 def _jev_add(partials, value):
@@ -5094,7 +5171,7 @@ def _jev_valid_record(record):
         return set(record) == {'v', 'present', 'status'} and record.get('status') == 'absent'
     expected = {'v', 'present', 'status', 'scanned_at', 'day_utc', 'month_utc', 'complete',
                 'monthly_cap_usd', 'cap_source', 'month_to_date_usd', 'today', 'days', 'error'}
-    if not expected.issubset(record):
+    if set(record) not in (expected, expected | {'skipped_lines'}):
         return False
     if record['status'] not in ('ok', 'error', 'unconfigured') or not integer(record['scanned_at']):
         return False
@@ -5109,7 +5186,7 @@ def _jev_valid_record(record):
         return False
     if record.get('skipped_lines', 0) > 0 and record['complete']:
         return False
-    if record['error'] is not None and not isinstance(record['error'], str):
+    if record['error'] is not None and record['error'] not in _JEV_ERRORS:
         return False
     if any(value is not None and not number(value) for value in (record['monthly_cap_usd'], record['month_to_date_usd'])):
         return False
@@ -5135,9 +5212,9 @@ def _jev_valid_record(record):
 
 def jev_probe():
     try:
-        discovery = jev_discover()
-        if discovery['status'] in ('absent', 'unconfigured'):
-            return _jev_record(discovery['status'])
+        status, error = _jev_presence()
+        if status != 'scan':
+            return _jev_record(status, error=error)
         source = globals().get('_SCRIPT_SOURCE')
         if source is None:
             with open(__file__, encoding='utf-8') as stream:

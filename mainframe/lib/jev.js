@@ -7,6 +7,7 @@ function keysAre(value, keys) {
 function nonnegative(value) { return typeof value === 'number' && isFinite(value) && value >= 0; }
 function integer(value) { return nonnegative(value) && Math.floor(value) === value; }
 function optionalNumber(value) { return value === null || nonnegative(value); }
+var JEV_ERRORS = ['manifest_invalid','ledger_unsafe','ledger_unreadable','scan_failed','scan_timeout'];
 function dateValue(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
   if (value.slice(0, 4) === '0000') return null;
@@ -19,7 +20,7 @@ function validRecord(record) {
   var fields = ['v','present','status','scanned_at','day_utc','month_utc','complete','monthly_cap_usd',
     'cap_source','month_to_date_usd','today','days','error'];
   // Older collectors do not yet send skipped_lines.
-  if (!fields.every(function(key) { return own(record, key); }) ||
+  if (!keysAre(record, own(record, 'skipped_lines') ? fields.concat(['skipped_lines']) : fields) ||
       (own(record, 'skipped_lines') && !integer(record.skipped_lines)) ||
       (record.skipped_lines > 0 && record.complete) ||
       ['ok','error','unconfigured'].indexOf(record.status) < 0 ||
@@ -27,7 +28,7 @@ function validRecord(record) {
       typeof record.month_utc !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(record.month_utc) ||
       typeof record.complete !== 'boolean' || !optionalNumber(record.monthly_cap_usd) ||
       [null,'env','manifest','config','default'].indexOf(record.cap_source) < 0 ||
-      !optionalNumber(record.month_to_date_usd) || !(record.error === null || typeof record.error === 'string')) return false;
+      !optionalNumber(record.month_to_date_usd) || !(record.error === null || JEV_ERRORS.indexOf(record.error) >= 0)) return false;
   if (record.today !== null && (!keysAre(record.today, ['decisions','provider_calls','cached','denied','cost_usd']) ||
       !integer(record.today.decisions) || !integer(record.today.provider_calls) || !integer(record.today.cached) ||
       !integer(record.today.denied) || !nonnegative(record.today.cost_usd))) return false;
@@ -44,7 +45,7 @@ function validRecord(record) {
 function entriesFor(localName, localJev, hosts, remoteJev, options) {
   var name = typeof localName === 'string' && localName ? localName : 'this machine';
   options = object(options) ? options : {};
-  var entries = [{name:name, jev:localJev, last:options.localLast, connected:options.localOnline !== false,
+  var entries = [{name:name, jev:localJev, last:options.localLast, receivedAt:options.localReceivedAt, connected:options.localOnline !== false,
     connectedAt:options.localConnectedAt}],
     remote = object(remoteJev) ? remoteJev : {}, sessions = options.sessions, last = options.last || {};
   (Array.isArray(hosts) ? hosts : []).forEach(function(host) {
@@ -58,7 +59,7 @@ function entriesFor(localName, localJev, hosts, remoteJev, options) {
     var started = options.remoteConnectedAt && options.remoteConnectedAt[host.ssh];
     var candidate = {name:typeof host.name === 'string' && host.name ? host.name : 'unknown',
       jev:connected && current && own(report, 'jev') ? report.jev : undefined,
-      last:previous && own(previous, 'jev') ? previous.jev : undefined,
+      last:previous && own(previous, 'jev') ? previous.jev : undefined, receivedAt:report && report.at,
       connected:connected, connectedAt:started && session && started.generation === session.generation ? started.at : undefined};
     if (candidate.name.toLowerCase() !== name.toLowerCase()) { entries.push(candidate); return; }
     var existing = entries[0], a = validRecord(existing.jev), b = validRecord(candidate.jev);
@@ -89,6 +90,7 @@ function build(entries, now, everPresent) {
     today:null, days:null, reporting:0, counted:0, scope:'0 OF 0 MACHINES', markers:[], incomplete:[], setup:[], stale:false, age_s:null,
     includesDefaultCaps:false};
   var moneyTotal = 0, moneyCorrection = 0, capTotal = 0, capUnknown = false;
+  var moneySeen = false, todaySeen = false, daysSeen = false;
   var totals = {decisions:0, provider_calls:0, cached:0, denied:0};
   function rounded(value) { var scaled = value * 1e9; return isFinite(scaled) ? Math.round(scaled) / 1e9 : value; }
   function stateWord(state) { return state === 'old' ? 'earlier day' : state === 'unconfigured' ? 'setup' : state; }
@@ -101,16 +103,18 @@ function build(entries, now, everPresent) {
     var valid = validRecord(record), state;
     if (!connected) state = 'offline';
     else if (record === null || record === undefined) state = nonnegative(entry.connectedAt) && clock - entry.connectedAt >= 90000 ? 'absent' : 'waiting';
-    else if (!valid) state = 'error';
+    else if (!valid) state = 'invalid';
     else if (!record.present) state = 'absent';
-    else if (clock - record.scanned_at * 1000 > 900000) state = 'stale';
+    else if (record.scanned_at * 1000 > clock + 300000 || record.day_utc > today) state = 'clock ahead';
     else if (record.status === 'error') state = 'error';
     else if (record.status === 'unconfigured') state = 'unconfigured';
+    else if (clock - Math.min(record.scanned_at * 1000, nonnegative(entry.receivedAt) ? entry.receivedAt : Infinity) > 900000) state = 'stale';
     else if (record.day_utc !== today || record.month_utc !== month) state = 'old';
-    else if (!record.complete || !record.today || !record.days || record.month_to_date_usd === null) state = 'error';
+    else if (!record.complete) state = 'partial';
+    else if (!record.today || !record.days || record.month_to_date_usd === null) state = 'invalid';
     else state = 'ok';
     var host = {name:name, state:state, month_usd:null, cap:null, cap_source:null, day_utc:null, month_utc:null,
-      last_date:null, today_decisions:null, percent:null, level:''};
+      last_date:null, today_decisions:null, percent:null, level:'', error:null, skipped_lines:0};
     if (valid && record.present) {
       host.month_usd = record.month_to_date_usd;
       host.cap = record.monthly_cap_usd;
@@ -118,39 +122,55 @@ function build(entries, now, everPresent) {
       host.day_utc = record.day_utc; host.month_utc = record.month_utc;
       host.last_date = record.month_utc !== month ? record.month_utc : record.day_utc;
       host.today_decisions = record.today ? record.today.decisions : null;
+      host.error = record.error;
+      host.skipped_lines = record.skipped_lines || 0;
       if (host.month_usd !== null && host.cap !== null && host.cap > 0) {
         host.percent = host.month_usd / host.cap * 100;
-        if (state === 'ok') host.level = host.percent >= 95 ? 'Critical' : host.percent >= 80 ? 'Warning' : '';
+        if (state === 'ok' || state === 'partial') host.level = host.percent >= 95 ? 'Critical' : host.percent >= 80 ? 'Warning' : '';
       }
     }
     result.hosts.push(host);
     if (state === 'absent') return;
     result.counted++;
     if (state !== 'ok') {
-      result.markers.push({name:name, state:state, word:stateWord(state)});
+      var word = state === 'partial' ? 'partial (' + host.skipped_lines + ' unreadable lines)' : stateWord(state);
+      if (state === 'error' && host.error) word += ' · ' + host.error;
+      result.markers.push({name:name, state:state, word:word});
       if (state === 'unconfigured') result.setup.push(name); else result.incomplete.push(name);
       if (state === 'stale') result.stale = true;
-      return;
     }
+    if ((state !== 'ok' && state !== 'partial') ||
+        (!record.today && !record.days && record.month_to_date_usd === null)) return;
     result.reporting++;
-    var age = Math.max(0, Math.floor(clock / 1000 - record.scanned_at));
+    var received = nonnegative(entry.receivedAt) ? entry.receivedAt : Infinity;
+    var age = Math.max(0, Math.floor((clock - Math.min(record.scanned_at * 1000, received)) / 1000));
     result.age_s = result.age_s === null ? age : Math.min(result.age_s, age);
     if (record.cap_source === 'default') result.includesDefaultCaps = true;
-    var value = record.month_to_date_usd - moneyCorrection, next = moneyTotal + value;
-    moneyCorrection = (next - moneyTotal) - value; moneyTotal = next;
+    if (record.month_to_date_usd !== null) {
+      var value = record.month_to_date_usd - moneyCorrection, next = moneyTotal + value;
+      moneyCorrection = (next - moneyTotal) - value; moneyTotal = next; moneySeen = true;
+    }
     if (record.monthly_cap_usd === null) capUnknown = true; else capTotal += record.monthly_cap_usd;
-    ['decisions','provider_calls','cached','denied'].forEach(function(key) { totals[key] += record.today[key]; });
-    record.days.forEach(function(day, index) { days[index].decisions += day.decisions; });
+    if (record.today) {
+      todaySeen = true;
+      ['decisions','provider_calls','cached','denied'].forEach(function(key) { totals[key] += record.today[key]; });
+    }
+    if (record.days) {
+      daysSeen = true;
+      record.days.forEach(function(day, index) { days[index].decisions += day.decisions; });
+    }
   });
   if (result.reporting) {
-    result.month_usd = rounded(moneyTotal); result.today = totals; result.days = days;
+    result.month_usd = moneySeen ? rounded(moneyTotal) : null;
+    result.today = todaySeen ? totals : null; result.days = daysSeen ? days : null;
     if (!capUnknown && isFinite(capTotal)) { result.cap = rounded(capTotal); result.capState = 'ok'; }
-    if (result.cap !== null && result.cap > 0) {
+    if (result.month_usd !== null && result.cap !== null && result.cap > 0) {
       result.percent = result.month_usd / result.cap * 100;
       result.level = result.percent >= 95 ? 'Critical' : result.percent >= 80 ? 'Warning' : '';
     }
   }
   result.scope = result.counted && result.reporting === result.counted ? 'ALL MACHINES' : result.reporting + ' OF ' + result.counted + ' MACHINES';
+  if (result.hosts.some(function(host) { return host.state === 'partial'; })) result.scope += ' · PARTIAL';
   return result;
 }
 function money(value) {

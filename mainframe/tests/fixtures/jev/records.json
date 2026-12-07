@@ -109,8 +109,8 @@
     }
   },
   {
-    "name": "future extension",
-    "valid": true,
+    "name": "extra top-level key",
+    "valid": false,
     "record": {
       "v": 1,
       "present": true,
@@ -816,7 +816,7 @@
       "present": true,
       "status": "ok",
       "scanned_at": 1796126400,
-      "day_utc": "２０２６-１２-０１",
+      "day_utc": "\uff12\uff10\uff12\uff16-\uff11\uff12-\uff10\uff11",
       "month_utc": "2026-12",
       "complete": true,
       "monthly_cap_usd": 10,
@@ -1821,6 +1821,26 @@
         }
       ],
       "error": null,
+      "skipped_lines": 0
+    }
+  },
+  {
+    "name": "unknown error code",
+    "valid": false,
+    "record": {
+      "v": 1,
+      "present": true,
+      "status": "error",
+      "scanned_at": 1796126400,
+      "day_utc": "2026-12-01",
+      "month_utc": "2026-12",
+      "complete": false,
+      "monthly_cap_usd": 10,
+      "cap_source": "config",
+      "month_to_date_usd": 1,
+      "today": null,
+      "days": null,
+      "error": "unknown_code",
       "skipped_lines": 0
     }
   }

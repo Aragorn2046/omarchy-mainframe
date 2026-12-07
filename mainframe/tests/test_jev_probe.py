@@ -195,13 +195,25 @@ class JevProbe(unittest.TestCase):
 
     def test_absent_and_cli_only(self):
         self.assertEqual(self.scan(), {'v': 1, 'present': False, 'status': 'absent'})
-        self.file(self.home / '.local/bin/jev')
+        cli = self.file(self.home / '.local/bin/jev')
+        self.assertEqual(self.scan()['status'], 'absent')
+        cli.chmod(0o700)
         result = self.scan()
         self.assertEqual(result['status'], 'unconfigured')
         self.assertEqual(set(result), KEYS)
         self.assertIsNone(result['today'])
-        with mock.patch.object(c.shutil, 'which', return_value='/some/jev'):
-            self.assertEqual(self.discover()['status'], 'unconfigured')
+        self.assertEqual(self.discover()['status'], 'unconfigured')
+
+    def test_cli_must_be_an_executable_regular_file(self):
+        cli = self.home / 'custom/jev'
+        cli.mkdir(parents=True)
+        self.env['PATH'] = str(cli.parent)
+        self.assertEqual(c._jev_presence(self.home, self.env), ('absent', None))
+        cli.rmdir()
+        self.file(cli).chmod(0o600)
+        self.assertEqual(c._jev_presence(self.home, self.env), ('absent', None))
+        cli.chmod(0o700)
+        self.assertEqual(c._jev_presence(self.home, self.env), ('unconfigured', None))
 
     def test_cap_precedence_and_invalid_values(self):
         self.file(self.ledger)
@@ -210,7 +222,7 @@ class JevProbe(unittest.TestCase):
         self.manifest_data({'state_dir': str(self.state), 'monthly_cap_usd': 20})
         self.assertEqual((self.scan()['monthly_cap_usd'], self.scan()['cap_source']), (40.0, 'env'))
         del self.env['JEV_MONTHLY_CAP_USD']
-        self.assertEqual((self.scan()['monthly_cap_usd'], self.scan()['cap_source']), (20.0, 'manifest'))
+        self.assertEqual((self.scan()['monthly_cap_usd'], self.scan()['cap_source']), (30.0, 'config'))
         self.file(self.state / 'config.json', '{}')
         self.assertEqual((self.scan()['monthly_cap_usd'], self.scan()['cap_source']), (20.0, 'manifest'))
         self.manifest_data({})
@@ -317,6 +329,10 @@ class JevProbe(unittest.TestCase):
             self.assertEqual(result[key], value, key)
         for stamp in stamps:
             self.assertIsNotNone(c._jev_timestamp(stamp), stamp)
+        for stamp in stamps + ['2020-02-30T00:00:00Z', '2020-01-01X00:00:00Z',
+                               '2020-01-01T00:00:00.1234567890Z', '2020-01-01T00:00:00+12:60',
+                               '2020-01-01T00:00:00-00:00', '2020-01-01T00:00:00.123456789+0000']:
+            self.assertEqual(c._jev_prefix_timestamp(stamp.encode('ascii')), c._jev_timestamp(stamp), stamp)
 
     def test_corruption_requires_adjacent_timestamp_in_margin(self):
         current = json.dumps({'ts': '2026-03-03T00:00:00Z'})
@@ -324,10 +340,10 @@ class JevProbe(unittest.TestCase):
         old = json.dumps({'ts': '2020-01-01T00:00:00Z'})
         corrupt = ['bad', '[]', json.dumps([{'ts': '2026-03-03T00:00:00Z'}]),
                    '{"ts":"bad","bad":}', 'x' * 200]
-        cases = [([old] + corrupt + [old], 0), ([old] + corrupt + [current], 5),
+        cases = [([old] + corrupt + [old], 1), ([old] + corrupt + [current], 5),
                  ([current] + corrupt + [old], 5), (corrupt + [margin], 5),
-                 ([margin] + corrupt, 5), (corrupt + [old], 0), ([old] + corrupt, 0),
-                 (corrupt, 0)]
+                 ([margin] + corrupt, 5), (corrupt + [old], 1), ([old] + corrupt, 1),
+                 (corrupt, 5)]
         self.env['JEV_STATE_DIR'] = str(self.state)
         for lines, skipped in cases:
             with self.subTest(lines=[line[:20] for line in lines]):
@@ -337,15 +353,34 @@ class JevProbe(unittest.TestCase):
                 self.assertEqual(result['skipped_lines'], skipped)
                 self.assertEqual(result['complete'], skipped == 0)
 
+    def test_unreadable_timestamp_prefixes_and_neighbours(self):
+        old = '{"ts":"2020-01-01T00:00:00Z"}'
+        current = '{"ts":"2026-03-03T00:00:00Z"}'
+        malformed_current = '{"ts":"2026-03-03T00:00:00Z","bad":}'
+        reordered_current = '{"extra":1,"ts":"2026-03-03T00:00:00Z","bad":}'
+        invalid = '{"ts":"not-a-time"}'
+        cases = [([malformed_current], 1), ([old, malformed_current, malformed_current], 2),
+                 ([old, invalid, old], 0), ([current, invalid, current], 1),
+                 ([old, malformed_current, old], 1), ([old, reordered_current, old], 1), ([invalid], 1)]
+        self.env['JEV_STATE_DIR'] = str(self.state)
+        for lines, skipped in cases:
+            with self.subTest(lines=lines):
+                self.file(self.ledger, '\n'.join(lines) + '\n')
+                result = self.scan()
+                self.assertEqual(result['skipped_lines'], skipped)
+                self.assertEqual(result['complete'], skipped == 0)
+
     def test_old_prefix_skips_json_and_syntax_checks(self):
         old_lines = [b'{"ts":"2020-01-01T00:00:00Z","value":1}',
                      b'{"ts":"2020-01-01T00:00:00Z","broken":}',
                      b'{"ts":"2020-01-01T00:00:00Z"',
-                     b'[{"ts":"2020-01-01T00:00:00Z"}]',
-                     b'{"nested":{"ts":"2020-01-01T00:00:00Z"},"ts":"2026-03-03T00:00:00Z"}',
-                     b'{"ts":"2020-01-01T00:00:00Z","ts":"2026-03-03T00:00:00Z"}',
                      b'{"ts":"2026-02-23T23:59:59.999999Z","bad":"\xff"}']
-        checked_lines = [b'{"ts":"2026-02-24T01:00:00+01:00"}',
+        checked_lines = [b'[{"ts":"2020-01-01T00:00:00Z"}]',
+                         b'{"nested":{"ts":"2020-01-01T00:00:00Z"},"ts":"2026-03-03T00:00:00Z"}',
+                         b'{"value":1,"ts":"2026-03-03T00:00:00Z"}',
+                         b'{"ts":"2020-01-01T00:00:00Z","ts":"2026-03-03T00:00:00Z"}',
+                         b'{"message":"\\"ts\\":\\"2020-01-01T00:00:00Z\\"","ts":"2026-03-03T00:00:00Z"}',
+                         b'{"ts":"2026-02-24T01:00:00+01:00"}',
                          b'{"ts":"2026-03-03T00:00:00Z"}',
                          b'{"ts":"bad"}', b'{"no_ts":1}',
                          b'{"ts":"2026-03-03T00:00:00Z","broken":}',
@@ -360,10 +395,10 @@ class JevProbe(unittest.TestCase):
         self.assertEqual([call.args[0] for call in loads.call_args_list], checked_text)
         self.assertEqual([call.args[0] for call in depth.call_args_list], checked_text)
         self.assertEqual([row['ts'] for _, row, _ in rows],
-                         ['2026-02-24T01:00:00+01:00', '2026-03-03T00:00:00Z'])
-        self.assertEqual(state, {'complete': False, 'skipped_lines': 3})
+                         ['2026-03-03T00:00:00Z'] * 4 + ['2026-02-24T01:00:00+01:00', '2026-03-03T00:00:00Z'])
+        self.assertEqual(state, {'complete': False, 'skipped_lines': 4})
 
-    def test_oversized_old_prefix_remains_out_of_window(self):
+    def test_oversized_old_prefixes_follow_readable_neighbours(self):
         current = b'{"ts":"2026-03-03T00:00:00Z"}'
         old = b'{"ts":"2020-01-01T00:00:00Z","broken":"' + b'x' * 400
         late_old = b' ' * 135 + b'{"ts":"2020-01-01T00:00:00Z","broken":"' + b'x' * 400
@@ -377,7 +412,7 @@ class JevProbe(unittest.TestCase):
         self.assertEqual(loads.call_count, 3)
         self.assertTrue(all(call.args[0] == current.decode('ascii') for call in loads.call_args_list))
         self.assertEqual(len(rows), 3)
-        self.assertEqual(state, {'complete': False, 'skipped_lines': 1})
+        self.assertEqual(state, {'complete': False, 'skipped_lines': 3})
 
     def test_skipped_old_prefix_breaks_corrupt_neighbour_runs(self):
         current = '{"ts":"2026-03-03T00:00:00Z"}'
@@ -481,6 +516,23 @@ class JevProbe(unittest.TestCase):
             self.assertFalse(result['complete'])
             self.assertEqual(result['today']['decisions'], 2)
 
+    def test_read_limit_keeps_newest_rows_and_only_marks_relevant_truncation(self):
+        old = {'ts': '2020-01-01T00:00:00Z', 'padding': 'x' * 40}
+        recent = {'ts': '2026-03-03T00:00:00Z', 'n_calls': 3, 'mock': False, 'cost_usd': 2}
+        old_line = json.dumps(old, separators=(',', ':')) + '\n'
+        recent_line = json.dumps(recent, separators=(',', ':')) + '\n'
+        self.rows([old] * 5 + [recent])
+        with mock.patch.object(c, '_JEV_READ_LIMIT', len(old_line) + len(recent_line) + 10):
+            result = self.scan()
+        self.assertTrue(result['complete'])
+        self.assertEqual(result['today']['provider_calls'], 3)
+        self.assertEqual(result['month_to_date_usd'], 2)
+        self.rows([old] * 5 + [recent, recent, recent])
+        with mock.patch.object(c, '_JEV_READ_LIMIT', len(recent_line) * 2 + 5):
+            result = self.scan()
+        self.assertFalse(result['complete'])
+        self.assertEqual(result['today']['provider_calls'], 6)
+        self.assertEqual(result['month_to_date_usd'], 4)
     def test_large_stream_matches_full_scan(self):
         old = {'ts': '2026-01-01T00:00:00Z', 'padding': 'x' * 250}
         recent = [{'ts': '2026-02-26T01:00:00Z', 'decision_group': 'a', 'n_calls': 1, 'mock': False, 'cost_usd': 0.3},
@@ -534,24 +586,49 @@ class JevProbe(unittest.TestCase):
             result = c.jev_probe()
         self.assertEqual(result['status'], 'ok')
         self.assertEqual(result['today']['provider_calls'], 2)
-        with mock.patch.object(c, 'jev_discover', return_value={'status': 'absent'}), mock.patch.object(c, '_run_tracked') as run:
+        with mock.patch.object(c, '_jev_presence', return_value=('absent', None)), mock.patch.object(c, '_run_tracked') as run:
             self.assertEqual(c.jev_probe()['status'], 'absent')
             run.assert_not_called()
-        with mock.patch.object(c, 'jev_discover', return_value={'status': 'unconfigured'}), mock.patch.object(c, '_run_tracked') as run:
+        with mock.patch.object(c, '_jev_presence', return_value=('unconfigured', None)), mock.patch.object(c, '_run_tracked') as run:
             self.assertEqual(c.jev_probe()['status'], 'unconfigured')
             run.assert_not_called()
         for output in ('garbage', '{"private":"ledger content"}', 'x' * (16 * 1024 + 1), '{"v":NaN}'):
-            with mock.patch.object(c, 'jev_discover', return_value={'status': 'ok'}), mock.patch.object(c, '_run_tracked', return_value=output):
+            with mock.patch.object(c, '_jev_presence', return_value=('scan', None)), mock.patch.object(c, '_run_tracked', return_value=output):
                 self.assertEqual(c.jev_probe()['error'], 'scan_failed')
-        with mock.patch.object(c, 'jev_discover', return_value={'status': 'ok'}), mock.patch.object(c, '_run_tracked', side_effect=subprocess.TimeoutExpired('helper', 60)):
+        with mock.patch.object(c, '_jev_presence', return_value=('scan', None)), mock.patch.object(c, '_run_tracked', side_effect=subprocess.TimeoutExpired('helper', 60)):
             self.assertEqual(c.jev_probe()['error'], 'scan_timeout')
+        response = json.dumps(c._jev_record('ok', NOW))
+        with mock.patch.object(c, '_jev_presence', return_value=('scan', None)), \
+                mock.patch.object(c, '_run_tracked', side_effect=[subprocess.TimeoutExpired('helper', 60), response]) as run:
+            self.assertEqual(c.jev_probe()['error'], 'scan_timeout')
+            self.assertEqual(c.jev_probe()['status'], 'ok')
+            self.assertEqual(run.call_count, 2)
+
+    def test_parent_discovery_uses_metadata_only_and_errors_do_not_start_helper(self):
+        self.manifest_data({'state_dir': str(self.state)})
+        response = json.dumps(c._jev_record('error', NOW, 'manifest_invalid'))
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(c, '_jev_json_file', side_effect=AssertionError('parent read')), \
+                mock.patch.object(c, '_jev_open', side_effect=AssertionError('parent opened file')), \
+                mock.patch.object(c, '_run_tracked', return_value=response) as run:
+            self.assertEqual(c.jev_probe()['error'], 'manifest_invalid')
+            run.assert_called_once()
+        self.env['JEV_LEDGER'] = str(self.home / 'missing')
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(c, '_run_tracked') as run:
+            self.assertEqual(c.jev_probe()['error'], 'ledger_unreadable')
+            run.assert_not_called()
+        self.file(self.ledger).chmod(0o622)
+        self.env['JEV_LEDGER'] = str(self.ledger)
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(c, '_run_tracked') as run:
+            self.assertEqual(c.jev_probe()['error'], 'ledger_unsafe')
+            run.assert_not_called()
 
     def test_helper_uses_isolated_python_and_only_trusted_ionice(self):
         response = json.dumps(c._jev_record('error', NOW, 'scan_failed'))
         for available in ('/usr/bin/ionice', '/bin/ionice', None):
             with self.subTest(available=available), \
                     mock.patch.object(c.sys, 'platform', 'linux'), \
-                    mock.patch.object(c, 'jev_discover', return_value={'status': 'ok'}), \
+                    mock.patch.object(c, '_jev_presence', return_value=('scan', None)), \
                     mock.patch.object(c.os.path, 'isfile', side_effect=lambda path: path == available), \
                     mock.patch.object(c.os, 'access', return_value=True), \
                     mock.patch.object(c, '_run_tracked', return_value=response) as run:

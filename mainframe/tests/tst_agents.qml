@@ -155,6 +155,30 @@ TestCase {
     compare(findChild(jevCard(),'agents-jev-bars').count,7)
     tryVerify(function() { return view.checkLayout() === 0 })
   }
+  function test_jev_partial_error_and_clock_ahead_rows() {
+    var now = Date.parse('2026-12-01T12:00:00Z')
+    var start = Date.parse('2026-12-01T00:00:00Z'), days = []
+    for (var i = 6; i >= 0; i--) days.push({date:new Date(start - i * 86400000).toISOString().slice(0, 10),decisions:1})
+    var sample = {v:1,present:true,status:'ok',scanned_at:now/1000,day_utc:'2026-12-01',month_utc:'2026-12',complete:true,
+      monthly_cap_usd:10,cap_source:'config',month_to_date_usd:1,today:{decisions:2,provider_calls:1,cached:0,denied:0,cost_usd:1},days:days,error:null,skipped_lines:0}
+    var partial = Object.assign({},sample,{complete:false,skipped_lines:2,month_to_date_usd:2})
+    var error = Object.assign({},sample,{status:'error',complete:false,error:'manifest_invalid',today:null,days:null,month_to_date_usd:null})
+    var ahead = Object.assign({},sample,{scanned_at:now/1000+301})
+    view.jevData = Jev.build([{name:'Local',jev:sample},{name:'Day',jev:partial}],now)
+    var card = jevCard(), hosts = findChild(card,'agents-jev-hosts')
+    compare(findChild(card,'agents-limit-reset').text,'$3.00 of $20.00 cap')
+    compare(findChild(card,'agents-jev-label').text,'DECISIONS · 7 DAYS (UTC) · ALL MACHINES · PARTIAL')
+    compare(hosts.itemAt(1).text,'Day  $2.00 of $10.00 · 20% · 2 decisions · partial')
+    compare(hosts.itemAt(1).opacity,1)
+    compare(findChild(card,'agents-jev-incomplete').text,'Day: partial (2 unreadable lines)')
+    view.jevData = Jev.build([{name:'Local',jev:sample},{name:'Day',jev:error},{name:'Future',jev:ahead}],now)
+    card = jevCard(); hosts = findChild(card,'agents-jev-hosts')
+    verify(hosts.itemAt(1).text.indexOf('error · manifest_invalid') >= 0)
+    compare(hosts.itemAt(2).opacity,0.55)
+    verify(hosts.itemAt(2).text.indexOf('clock ahead') >= 0)
+    compare(findChild(card,'agents-jev-incomplete').text,'Day: error · manifest_invalid · Future: clock ahead')
+    tryVerify(function() { return view.checkLayout() === 0 })
+  }
   function test_jev_offline_rows_and_own_warning_level() {
     var data = jevSample()
     data.scope = '1 OF 2 MACHINES'

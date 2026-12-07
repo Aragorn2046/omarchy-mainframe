@@ -166,6 +166,7 @@ ShellRoot {
   property var localUsage: null
   property var remoteUsage: ({})
   property var localJev: null
+  property double localJevReceivedAt: 0
   property var localJevLast: null
   property var remoteJev: ({})
   property var remoteJevLast: ({})
@@ -202,7 +203,7 @@ ShellRoot {
     var dependency = tabs
     var entries = Jev.entriesFor(fleet && fleet.localName, localJev, fleet && fleet.hosts, remoteJev,
       {sessions:fleet && fleet.sessions, last:remoteJevLast, localOnline:collectorUp && !localSilent, localLast:localJevLast,
-       localConnectedAt:collectorStartedMs, remoteConnectedAt:remoteJevConnectedAt})
+       localConnectedAt:collectorStartedMs, localReceivedAt:localJevReceivedAt || undefined, remoteConnectedAt:remoteJevConnectedAt})
     return Jev.build(entries, liveAgentsClock, jevEverPresent)
   }
   readonly property var fleetAccountActivity: {
@@ -1011,7 +1012,7 @@ ShellRoot {
     }
     if (!raw || typeof raw !== "object") return
     if (Object.prototype.hasOwnProperty.call(raw, "agents_live")) localLiveAgents = LiveAgents.remember({}, "local", raw.agents_live, Date.now()).local
-    if (Object.prototype.hasOwnProperty.call(raw, "jev")) { localJev = raw.jev; if (Jev.validRecord(raw.jev) && raw.jev.present) jevEverPresent = true }
+    if (Object.prototype.hasOwnProperty.call(raw, "jev")) { localJevReceivedAt = Date.now(); localJev = raw.jev; if (Jev.validRecord(raw.jev) && raw.jev.present) jevEverPresent = true }
     if (raw.usage) localUsage = raw.usage
     if (smokeMode) console.log("SAMPLE t=" + Date.now())
     var now = Date.now()
