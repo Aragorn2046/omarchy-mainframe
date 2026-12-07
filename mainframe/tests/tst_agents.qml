@@ -5,6 +5,7 @@ import "../lib/navigation.js" as Navigation
 import "../lib/agents.js" as Agents
 import "../lib/account_activity.js" as AccountActivity
 import "../lib/live_agents.js" as LiveAgents
+import "../lib/jev.js" as Jev
 
 TestCase {
   id: testCase
@@ -19,6 +20,7 @@ TestCase {
     return {totals:{today:amount,seven:0,thirty:0}, providers:{claude:{today:amount,seven:0,thirty:0},codex:{today:0,seven:0,thirty:0}}, hosts:hosts, unpriced:[], unpricedTokens:{}, partial:false, excluded:0}
   }
   function init() {
+    view.jevData = null
     view.fleetLiveAgents = {total:0, reporting:0, hostsTotal:0, hosts:[], accounts:[]}
     view.cyberStyle = null
     view.expandedHosts = ({})
@@ -28,6 +30,7 @@ TestCase {
     testCase.width = 900
   }
   function cleanup() {
+    view.jevData = null
     view.fleetLiveAgents = {total:0, reporting:0, hostsTotal:0, hosts:[], accounts:[]}
     testCase.width = 900
     view.rows = []
@@ -36,6 +39,118 @@ TestCase {
     view.cyberStyle = null
     view.flick.cancelFlick()
     view.flick.contentY = 0
+  }
+  function jevSample() {
+    return {present:true, stale:false, age_s:120, month_usd:1.55, cap:2, capState:'ok', percent:77.5, level:'', reporting:2,
+      today:{decisions:1234,provider_calls:5,cached:4,denied:1},
+      days:[{date:'2026-11-25',decisions:0},{date:'2026-11-26',decisions:1},{date:'2026-11-27',decisions:2},
+            {date:'2026-11-28',decisions:3},{date:'2026-11-29',decisions:4},{date:'2026-11-30',decisions:5},{date:'2026-12-01',decisions:10}],
+      hosts:[{name:'Alpha',state:'ok',month_usd:0.62,cap:2,today_decisions:1234}, {name:'Beta',state:'ok',month_usd:0.93,cap:2,today_decisions:0}],
+      incomplete:[], setup:[]}
+  }
+  function jevCard() {
+    var sections = findChild(view, 'agents-sections-repeater')
+    for (var i = 0; i < sections.count; i++) {
+      var section = sections.itemAt(i)
+      for (var j = 0; j < section.cardRepeater.count; j++) {
+        var card = section.cardRepeater.itemAt(j)
+        if (card.modelData.kind === 'jev') return card
+      }
+    }
+    return null
+  }
+  function test_jev_absent_and_account_cards_unchanged() {
+    view.rows = [{name:'Alpha account',category:'llm',provider:'claude'}, {name:'Beta account',category:'llm',provider:'codex'}]
+    var section = findChild(view, 'agents-sections-repeater').itemAt(0)
+    compare(section.cardRepeater.count, 2)
+    compare(jevCard(), null)
+    view.jevData = {present:false}
+    compare(section.cardRepeater.count, 2)
+    compare(jevCard(), null)
+    compare(section.cardRepeater.itemAt(0).rowIndex, 0)
+    compare(section.cardRepeater.itemAt(1).rowIndex, 1)
+    view.jevData = jevSample()
+    compare(section.cardRepeater.count, 3)
+    verify(jevCard() !== null)
+    compare(section.cardRepeater.itemAt(0).rowIndex, 0)
+    compare(section.cardRepeater.itemAt(1).rowIndex, 1)
+    compare(jevCard().rowIndex, -1)
+    view.jevData = null
+    compare(section.cardRepeater.count, 2)
+    tryVerify(function() { return view.checkLayout() === 0 })
+  }
+  function test_jev_card_content_and_layout() {
+    view.rows = []
+    verify(findChild(view, 'agents-empty').visible)
+    view.jevData = jevSample()
+    var section = findChild(view, 'agents-sections-repeater').itemAt(0)
+    compare(section.modelData.heading, 'Language models')
+    compare(section.cardRepeater.count, 1)
+    var card = jevCard()
+    verify(card !== null)
+    compare(card.modelData.name, 'Jev')
+    compare(card.modelData.tier, 'decisions')
+    compare(card.modelData.age, 'Updated 2 min ago')
+    verify(!findChild(view, 'agents-empty').visible)
+    compare(findChild(card, 'agents-limit-title').text, 'Month to date · all machines')
+    compare(findChild(card, 'agents-limit-percent').text, '78%')
+    compare(findChild(card, 'agents-limit-reset').text, '$1.55 of $2.00 cap')
+    compare(findChild(card, 'agents-jev-today').text, 'Today  1.2K decisions · 5 provider calls · 4 cached · 1 denied')
+    compare(findChild(card, 'agents-jev-label').text, 'DECISIONS · 7 DAYS (UTC) · ALL MACHINES')
+    var bars = findChild(card, 'agents-jev-bars')
+    compare(bars.count, 7)
+    compare(findChild(bars.itemAt(0), 'agents-jev-bar').height, 2)
+    compare(findChild(bars.itemAt(0), 'agents-jev-bar').opacity, 0.2)
+    compare(findChild(bars.itemAt(6), 'agents-jev-bar').height, 25)
+    compare(findChild(bars.itemAt(6), 'agents-jev-tooltip').text, '2026-12-01 UTC: 10 decisions')
+    var hosts = findChild(card, 'agents-jev-hosts')
+    compare(hosts.count, 2)
+    compare(hosts.itemAt(0).objectName, 'agents-jev-host')
+    compare(hosts.itemAt(0).text, 'Alpha  $0.62 · 1,234 today')
+    verify(!findChild(card, 'agents-jev-incomplete').visible)
+    verify(!findChild(card, 'agents-jev-setup').visible)
+    testCase.width = 412
+    tryVerify(function() { return card.height === card.contentHeight && view.checkLayout() === 0 })
+    testCase.width = 1600
+    tryVerify(function() { return card.height === card.contentHeight && view.checkLayout() === 0 })
+  }
+  function test_jev_partial_marks_and_null_meter() {
+    var data = jevSample()
+    data.capState = 'differ'; data.cap = null; data.percent = null
+    data.stale = true; data.incomplete = ['Beta']; data.setup = ['Gamma']
+    data.hosts[1].state = 'stale'
+    data.hosts.push({name:'Gamma',state:'unconfigured',month_usd:null,cap:null,today_decisions:null})
+    view.jevData = data
+    var card = jevCard()
+    compare(findChild(card, 'agents-limit-percent').text, '—')
+    compare(findChild(card, 'agents-limit-meter').fraction, 0)
+    compare(findChild(card, 'agents-limit-reset').text, '$1.55 · caps differ')
+    compare(findChild(card, 'agents-jev-label').text, 'DECISIONS · 7 DAYS (UTC) · 2 OF 3 MACHINES')
+    compare(findChild(card, 'agents-jev-hosts').itemAt(1).text, 'Beta  $0.93 · 0 today · stale')
+    compare(findChild(card, 'agents-jev-incomplete').text, 'incomplete: Beta')
+    compare(findChild(card, 'agents-jev-setup').text, 'setup needed: Gamma')
+    verify(findChild(card, 'agents-jev-incomplete').visible)
+    verify(findChild(card, 'agents-jev-setup').visible)
+    var one = jevSample()
+    one.hosts = [one.hosts[0]]; one.reporting = 1; one.capState = 'unknown'; one.percent = null
+    view.jevData = one
+    card = jevCard()
+    compare(findChild(card, 'agents-jev-hosts').count, 0)
+    compare(findChild(card, 'agents-limit-reset').text, '$1.55 · cap unknown')
+    tryVerify(function() { return card.height === card.contentHeight && view.checkLayout() === 0 })
+  }
+  function test_jev_qml_aggregation() {
+    var now = Date.parse('2026-12-01T12:00:00Z')
+    var start = Date.parse('2026-12-01T00:00:00Z'), days = []
+    for (var i = 6; i >= 0; i--) days.push({date:new Date(start - i * 86400000).toISOString().slice(0, 10), decisions:6-i})
+    var sample = {v:1,present:true,status:'ok',scanned_at:now/1000,day_utc:'2026-12-01',month_utc:'2026-12',complete:true,
+      monthly_cap_usd:5,cap_source:'config',month_to_date_usd:0.76,today:{decisions:6,provider_calls:4,cached:2,denied:0,cost_usd:0.76},days:days,error:null}
+    verify(Jev.validRecord(sample))
+    view.jevData = Jev.build(Jev.entriesFor('Alpha',sample,[],{}),now)
+    compare(view.jevData.today.decisions,6)
+    compare(findChild(jevCard(),'agents-limit-reset').text,'$0.76 of $5.00 cap')
+    compare(findChild(jevCard(),'agents-jev-bars').count,7)
+    tryVerify(function() { return view.checkLayout() === 0 })
   }
   function test_live_card() {
     compare(view.checkLayout(), 0)

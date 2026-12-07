@@ -3,17 +3,29 @@ import QtQuick.Layouts
 import "cyber" as Cyber
 import "lib/agents.js" as Agents
 import "lib/usage_value.js" as UsageValue
+import "lib/jev.js" as Jev
 
 Item {
   id: root
   property var cyberStyle: null
   property alias flick: scrollView
   property var rows: []
+  property var jevData: null
   property var fleetLiveAgents: ({total:0, reporting:0, hostsTotal:0, hosts:[], accounts:[]})
   function liveAge(seconds) { if (seconds == null) return '—'; var m = Math.floor(seconds / 60), h = Math.floor(m / 60); return h ? h + 'h ' + (m % 60) + 'm' : m ? m + 'm' : Math.floor(seconds) + 's' }
   function liveMemory(bytes) { return bytes == null ? '—' : (bytes / 1048576).toFixed(0) + ' MB' }
   property var accountActivity: ({dates:[], providerDates:{}, cards:{}, aliases:{}, peak:{claude:0,codex:0}, scope:{short:'',reported:[],missing:[],partial:false,partialHosts:[]}})
-  readonly property var sectionData: Agents.sections(rows.slice())
+  readonly property var jevRow: {
+    if (!jevData || !jevData.present) return null
+    var minutes = jevData.age_s == null ? null : Math.floor(jevData.age_s / 60)
+    var age = minutes === null ? 'Update time unknown' : minutes < 1 ? 'Updated just now' : 'Updated ' + minutes + ' min ago'
+    var cost = Jev.money(jevData.month_usd)
+    var reset = jevData.capState === 'ok' ? cost + ' of ' + Jev.money(jevData.cap) + ' cap' :
+                jevData.capState === 'differ' ? cost + ' · caps differ' : cost + ' · cap unknown'
+    return {kind:'jev', category:'llm', provider:'jev', name:'Jev', tier:'decisions', age:age, stale:jevData.stale,
+      limits:[{label:'Month to date · all machines', percent:jevData.percent, level:jevData.level, reset:reset}], activity:[], models:[]}
+  }
+  readonly property var sectionData: Agents.sections(rows.slice().concat(jevRow ? [jevRow] : []))
   readonly property var reportingHosts: (fleetLiveAgents.hosts || []).filter(function(host) { return host.status === 'reporting' })
   readonly property var missingHosts: (fleetLiveAgents.hosts || []).filter(function(host) { return host.status !== 'reporting' })
   function unbreakable(text) { return String(text).replace(/ /g, '\u00a0') }
@@ -84,7 +96,7 @@ Item {
       Text { textFormat: Text.PlainText; text: root.status; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 12 }
 
     }
-    Text { textFormat: Text.PlainText; visible: root.rows.length === 0; text: 'No agent usage reports yet.'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 13 }
+    Text { objectName: 'agents-empty'; textFormat: Text.PlainText; visible: root.rows.length === 0 && !root.jevRow; text: 'No agent usage reports yet.'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 13 }
     Flickable {
       id: scrollView
       Layout.fillWidth: true; Layout.fillHeight: true; clip: true
@@ -247,6 +259,60 @@ Item {
                         Layout.fillWidth: true
                         text: (modelData.name || '') + '  ' + (modelData.total !== undefined ? Agents.units(modelData.total) + ' total' : 'in ' + Agents.units(modelData.input) + ' · out ' + Agents.units(modelData.output) + ' · cache ' + Agents.units(modelData.cache))
                         textFormat: Text.PlainText; color: root.ink; font.family: 'monospace'; font.pixelSize: 10; elide: Text.ElideRight
+                      }
+                    }
+                    Loader {
+                      objectName: 'agents-jev-loader'
+                      active: card.modelData.kind === 'jev'; visible: active; Layout.fillWidth: true
+                      sourceComponent: ColumnLayout {
+                        id: jevContent
+                        spacing: 7
+                        readonly property var snapshot: root.jevData || ({today:{}, days:[], hosts:[], incomplete:[], setup:[]})
+                        readonly property var countedHosts: (snapshot.hosts || []).filter(function(host) {
+                          return ['ok','stale','incomplete'].indexOf(host.state) >= 0 && (host.month_usd != null || host.today_decisions != null)
+                        })
+                        readonly property int knownHosts: (snapshot.hosts || []).filter(function(host) {
+                          return host.state !== 'missing' || (snapshot.incomplete || []).indexOf(host.name) >= 0
+                        }).length
+                        Text {
+                          objectName: 'agents-jev-today'; textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap
+                          text: 'Today  ' + Agents.units(jevContent.snapshot.today.decisions) + ' decisions · ' + Agents.units(jevContent.snapshot.today.provider_calls) + ' provider calls · ' + Agents.units(jevContent.snapshot.today.cached) + ' cached · ' + Agents.units(jevContent.snapshot.today.denied) + ' denied'
+                          color: root.ink; font.family: 'monospace'; font.pixelSize: 11
+                        }
+                        Text {
+                          objectName: 'agents-jev-label'; textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap
+                          text: 'DECISIONS · 7 DAYS (UTC) · ' + ((jevContent.snapshot.incomplete || []).length || (jevContent.snapshot.setup || []).length || jevContent.snapshot.stale ? (jevContent.snapshot.reporting || 0) + ' OF ' + jevContent.knownHosts + ' MACHINES' : 'ALL MACHINES')
+                          color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10
+                        }
+                        Row {
+                          Layout.fillWidth: true; Layout.preferredHeight: 25; spacing: 3
+                          property real peak: Math.max(1, ...(jevContent.snapshot.days || []).map(function(day) { return Number(day.decisions) || 0 }))
+                          Repeater {
+                            objectName: 'agents-jev-bars'; model: (jevContent.snapshot.days || []).length
+                            delegate: Item {
+                              required property int index
+                              readonly property var modelData: jevContent.snapshot.days[index] || ({date:'', decisions:0})
+                              width: Math.max(1, (parent.width - 18) / 7); height: 25
+                              Rectangle { objectName: 'agents-jev-bar'; anchors.bottom: parent.bottom; width: parent.width; height: Math.max(2, parent.height * (Number(modelData.decisions) || 0) / parent.parent.peak); color: root.accent; opacity: modelData.decisions ? 0.8 : 0.2; radius: 1 }
+                              MouseArea { id: jevHover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton; onEntered: { card.z = 10; section.z = 10 } onExited: { card.z = 0; section.z = 0 } }
+                              Rectangle {
+                                visible: jevHover.containsMouse; z: 10; y: -20; width: jevTip.implicitWidth + 8; height: 20; color: root.cardColor; border.color: root.borderColor
+                                Text { id: jevTip; objectName: 'agents-jev-tooltip'; textFormat: Text.PlainText; anchors.centerIn: parent; text: (modelData.date || '') + ' UTC: ' + Agents.units(modelData.decisions) + ' decisions'; color: root.ink; font.pixelSize: 10 }
+                              }
+                            }
+                          }
+                        }
+                        Repeater {
+                          objectName: 'agents-jev-hosts'; model: jevContent.countedHosts.length >= 2 ? jevContent.countedHosts : []
+                          delegate: Text {
+                            required property var modelData
+                            objectName: 'agents-jev-host'; textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap
+                            text: modelData.name + '  ' + Jev.money(modelData.month_usd) + ' · ' + (modelData.today_decisions == null ? '—' : String(modelData.today_decisions).replace(/\B(?=(\d{3})+(?!\d))/g, ',')) + ' today' + (modelData.state === 'stale' || modelData.state === 'incomplete' ? ' · ' + modelData.state : '')
+                            color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10
+                          }
+                        }
+                        Text { objectName: 'agents-jev-incomplete'; textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; visible: (jevContent.snapshot.incomplete || []).length > 0; text: 'incomplete: ' + (jevContent.snapshot.incomplete || []).join(', '); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10 }
+                        Text { objectName: 'agents-jev-setup'; textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; visible: (jevContent.snapshot.setup || []).length > 0; text: 'setup needed: ' + (jevContent.snapshot.setup || []).join(', '); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10 }
                       }
                     }
                   }
