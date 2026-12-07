@@ -299,6 +299,24 @@ The per-account scope label can show `ALL MACHINES`, `N OF M MACHINES`, or `THIS
 
 The index is `$XDG_CACHE_HOME/mainframe/usage-index-v9.json`, defaulting to `~/.cache/mainframe/usage-index-v9.json`. The hook’s `account-log.state.json` is a small private cache of tab-separated text with hex-encoded values, not JSON. An older Mainframe keeps its own `usage-index.json`, so mixed versions do not reset each other. The first scan after updating reads recent transcripts again, up to 1 GB per pass, every ten minutes. Totals show **partial** until the scan catches up. When two Mainframes scan one machine, an index lock makes them take turns, with up to 60 seconds of waiting.
 
+### Jev decisions (optional)
+
+The Jev card shows month-to-date spend and monthly caps summed across reporting machines. It also shows today's decisions, provider calls, cached and denied decisions, seven UTC days of decisions, and per-machine rows. The card appears only when a Jev ledger is configured or found.
+
+Mainframe looks for `JEV_LEDGER` first, then `ledger` in the manifest. Otherwise it looks for `ledger.jsonl` in `JEV_STATE_DIR`, then the manifest's `state_dir`. Paths must be absolute or start with `~/`. Put the manifest at `~/.config/mainframe/jev.json`, or under `$XDG_CONFIG_HOME/mainframe/jev.json`:
+
+```json
+{
+  "state_dir": "~/path/to/jev-state"
+}
+```
+
+SSH sessions do not get your shell environment. Configure the manifest on each remote machine. The cap comes from `JEV_MONTHLY_CAP_USD`, the manifest's `monthly_cap_usd`, or the state directory's `config.json`, in that order. The default is $10.00 only when the state directory is known. Machines with different caps show **caps differ**. Jev enforces its cap separately on each machine.
+
+Days use UTC. Mock rows count in daily totals but do not count toward month-to-date spend. The collector refreshes every five minutes. Only these aggregate counts and dollar amounts leave the machine. Paths, callers and prompts never leave it.
+
+Set `MAINFRAME_JEV_SCAN=0` to disable the probe. Run `python3 mainframe/collect.py --jev-once` to print one local summary.
+
 ### What each number means and where it comes from
 
 | Number | Source |

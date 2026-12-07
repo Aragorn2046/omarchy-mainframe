@@ -14,8 +14,8 @@ os and kernel, samples once a second, and includes the process table every
 write failure, or when the parent pid becomes 1, it kills every tracked
 child process group and exits.
 
---once prints one sample (with a process sweep) and exits. --selftest runs
-the pure parser checks.
+--once prints one sample (with a process sweep) and exits. --jev-once prints
+one optional Jev decision summary and exits. --selftest runs the pure checks.
 """
 
 import atexit
@@ -4687,6 +4687,443 @@ def usage_probe():
     return json.loads(result)
 
 
+# Jev's ledger stays local. Only bounded, anonymous aggregates leave the host.
+_JEV_FILE_LIMIT = 64 * 1024
+_JEV_READ_LIMIT = 256 * 1024 * 1024
+_JEV_CHUNK_SIZE = 1024 * 1024
+_JEV_LINE_LIMIT = 1024 * 1024
+_JEV_GROUP_LIMIT = 200000
+_JEV_OUTPUT_LIMIT = 16 * 1024
+_JEV_ERRORS = ('manifest_invalid', 'ledger_unsafe', 'ledger_unreadable', 'scan_failed', 'scan_timeout')
+
+
+def _jev_path(value, home):
+    if not isinstance(value, str) or not value or len(value) > 4096 or '\0' in value or '$' in value:
+        return None
+    if value.startswith('~/'):
+        value = os.path.join(home, value[2:])
+    if not os.path.isabs(value) or len(value) > 4096:
+        return None
+    return value
+
+
+def _jev_safe_stat(info):
+    return stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022
+
+
+def _jev_open(path):
+    """Open a checked target without following a swapped final symlink."""
+    try:
+        target = os.path.realpath(path)
+        before = os.stat(target)
+    except (OSError, ValueError):
+        return None, 'ledger_unreadable'
+    if not _jev_safe_stat(before):
+        return None, 'ledger_unsafe'
+    try:
+        fd = os.open(target, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_CLOEXEC', 0))
+    except OSError:
+        return None, 'ledger_unreadable'
+    try:
+        after = os.fstat(fd)
+        if not _jev_safe_stat(after) or (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+            os.close(fd)
+            return None, 'ledger_unsafe'
+        return fd, None
+    except OSError:
+        os.close(fd)
+        return None, 'ledger_unreadable'
+
+
+def _jev_json_file(path):
+    """Return missing, invalid, or a safely opened bounded JSON object."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return 'missing', None
+    except (OSError, ValueError):
+        return 'invalid', None
+    fd, error = _jev_open(path)
+    if error:
+        return 'invalid', None
+    try:
+        with os.fdopen(fd, 'rb') as stream:
+            if os.fstat(stream.fileno()).st_size > _JEV_FILE_LIMIT:
+                return 'invalid', None
+            data = stream.read(_JEV_FILE_LIMIT + 1)
+        if len(data) > _JEV_FILE_LIMIT:
+            return 'invalid', None
+        text = data.decode('utf-8')
+        if not _usage_json_depth_ok(text):
+            return 'invalid', None
+        value = json.loads(text)
+        return ('ok', value) if isinstance(value, dict) else ('invalid', None)
+    except (OSError, UnicodeError, ValueError, RecursionError):
+        return 'invalid', None
+
+
+def _jev_cap(value, source):
+    if isinstance(value, bool):
+        return None, source
+    try:
+        value = float(value)
+        if not math.isfinite(value) or value < 0:
+            raise ValueError('invalid cap')
+        return round(value, 9), source
+    except (ValueError, TypeError, OverflowError):
+        return None, source
+
+
+def jev_discover(home=None, env=None):
+    """Find local configuration and check its ledger without executing Jev."""
+    env = os.environ if env is None else env
+    home = os.fspath(env.get('HOME') or os.path.expanduser('~')) if home is None else os.fspath(home)
+    config_home = _jev_path(env.get('XDG_CONFIG_HOME'), home) or os.path.join(home, '.config')
+    manifest_status, manifest = _jev_json_file(os.path.join(config_home, 'mainframe', 'jev.json'))
+    manifest = manifest or {}
+    state_dir = _jev_path(env.get('JEV_STATE_DIR'), home) or _jev_path(manifest.get('state_dir'), home)
+    ledger = (_jev_path(env.get('JEV_LEDGER'), home) or _jev_path(manifest.get('ledger'), home)
+              or (_jev_path(os.path.join(state_dir, 'ledger.jsonl'), home) if state_dir else None))
+    cli = bool(shutil.which('jev', path=env.get('PATH', os.defpath))) or any(
+        os.path.exists(os.path.join(home, directory, 'jev')) for directory in ('.local/bin', 'bin'))
+    result = {'status': 'absent', 'ledger': None, 'monthly_cap_usd': None, 'cap_source': None, 'error': None}
+    if ledger:
+        fd, error = _jev_open(ledger)
+        if error:
+            result.update(status='error', error=error)
+            return result
+        os.close(fd)
+        result.update(status='ok', ledger=ledger)
+    elif manifest_status == 'invalid':
+        result.update(status='error', error='manifest_invalid')
+        return result
+    elif cli:
+        result['status'] = 'unconfigured'
+        return result
+    else:
+        return result
+    if 'JEV_MONTHLY_CAP_USD' in env:
+        cap, source = _jev_cap(env['JEV_MONTHLY_CAP_USD'], 'env')
+    elif 'monthly_cap_usd' in manifest:
+        cap, source = _jev_cap(manifest['monthly_cap_usd'], 'manifest')
+    elif state_dir:
+        config_status, config = _jev_json_file(os.path.join(state_dir, 'config.json'))
+        if config_status == 'invalid':
+            cap, source = None, 'config'
+        elif config_status == 'ok' and 'monthly_cap_usd' in config:
+            cap, source = _jev_cap(config['monthly_cap_usd'], 'config')
+        else:
+            cap, source = 10.0, 'default'
+    else:
+        cap, source = None, None
+    result.update(monthly_cap_usd=cap, cap_source=source)
+    return result
+
+
+def _jev_now(now=None):
+    if now is None:
+        return datetime.datetime.now(datetime.timezone.utc)
+    if isinstance(now, (int, float)):
+        return datetime.datetime.fromtimestamp(now, datetime.timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=datetime.timezone.utc)
+    return now.astimezone(datetime.timezone.utc)
+
+
+def _jev_record(status, now=None, error=None):
+    if status == 'absent':
+        return {'v': 1, 'present': False, 'status': 'absent'}
+    now = _jev_now(now)
+    return {'v': 1, 'present': True, 'status': status, 'scanned_at': int(now.timestamp()),
+            'day_utc': now.date().isoformat(), 'month_utc': now.strftime('%Y-%m'), 'complete': False,
+            'monthly_cap_usd': None, 'cap_source': None, 'month_to_date_usd': None,
+            'today': None, 'days': None, 'error': error}
+
+
+def _jev_timestamp(value):
+    try:
+        if not isinstance(value, str):
+            return None
+        parsed = datetime.datetime.fromisoformat(value[:-1] + '+00:00' if value.endswith('Z') else value)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+        return parsed.astimezone(datetime.timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _jev_parse_line(line):
+    try:
+        text = line.decode('utf-8')
+        if not _usage_json_depth_ok(text):
+            return None
+        row = json.loads(text)
+        return row if isinstance(row, dict) else None
+    except (UnicodeError, ValueError, RecursionError):
+        return None
+
+
+def _jev_window(stream, eof, cutoff, state):
+    """Read backwards once, retaining chunks for the bounded forward pass."""
+    chunks = []
+    position = eof
+    total = 0
+    carry = b''
+    oversized = False
+    skip_tail = True
+    start = None
+    while position and total < _JEV_READ_LIMIT and start is None:
+        size = min(_JEV_CHUNK_SIZE, position, _JEV_READ_LIMIT - total)
+        position -= size
+        stream.seek(position)
+        chunk = stream.read(size)
+        if len(chunk) != size:
+            raise OSError('ledger changed during scan')
+        total += size
+        chunks.append((position, chunk))
+        data = chunk + carry
+        end = len(data)
+        first = True
+        while True:
+            newline = data.rfind(b'\n', 0, end)
+            if newline < 0:
+                break
+            line = data[newline + 1:end]
+            too_long = len(line) > _JEV_LINE_LIMIT or (first and oversized)
+            if too_long:
+                state['complete'] = False
+            if skip_tail:
+                skip_tail = False
+            elif not too_long:
+                row = _jev_parse_line(line)
+                stamp = _jev_timestamp(row.get('ts')) if row is not None else None
+                if stamp is not None and stamp < cutoff:
+                    start = position + newline + 1
+                    break
+            end = newline
+            first = False
+        if start is not None:
+            break
+        carry = data[:end]
+        oversized = (oversized if first else False) or len(carry) > _JEV_LINE_LIMIT
+        if oversized:
+            state['complete'] = False
+            carry = carry[:_JEV_LINE_LIMIT + 1]
+    if start is None:
+        start = position
+        if position:
+            state['complete'] = False
+    return chunks, start, bool(position and start == position)
+
+
+def _jev_lines(chunks, start, drop_first, state):
+    pending = bytearray()
+    oversized = False
+    line_start = start
+    for position, chunk in reversed(chunks):
+        index = max(0, start - position)
+        while index < len(chunk):
+            newline = chunk.find(b'\n', index)
+            end = len(chunk) if newline < 0 else newline
+            part = chunk[index:end]
+            if not oversized:
+                if len(pending) + len(part) > _JEV_LINE_LIMIT:
+                    oversized = True
+                    state['complete'] = False
+                    pending.clear()
+                else:
+                    pending.extend(part)
+            if newline < 0:
+                break
+            if drop_first:
+                drop_first = False
+            elif not oversized:
+                yield line_start, bytes(pending)
+            pending.clear()
+            oversized = False
+            line_start = position + newline + 1
+            index = newline + 1
+
+
+def _jev_add(partials, value):
+    """Accumulate finite floats with fsum's non-overlapping partials method."""
+    work = []
+    for other in partials:
+        if abs(value) < abs(other):
+            value, other = other, value
+        high = value + other
+        if not math.isfinite(high):
+            return False
+        low = other - (high - value)
+        if low:
+            work.append(low)
+        value = high
+    work.append(value)
+    partials[:] = work
+    return True
+
+
+def _jev_count_rows(rows, now):
+    now = _jev_now(now)
+    dates = [(now.date() - datetime.timedelta(days=n)).isoformat() for n in range(6, -1, -1)]
+    daily = {date: {'decisions': 0, 'provider_calls': 0, 'cached': 0, 'denied': 0, 'cost': []} for date in dates}
+    groups = {}
+    mtd = []
+    complete = True
+    for _offset, row in rows:
+        stamp = _jev_timestamp(row.get('ts'))
+        if stamp is None:
+            continue
+        nonfinite_cost = False
+        try:
+            cost = float(row.get('cost_usd') or 0)
+            if not math.isfinite(cost):
+                nonfinite_cost = True
+                cost = None
+        except (TypeError, ValueError, OverflowError):
+            cost = None
+        if stamp.year == now.year and stamp.month == now.month and row.get('mock') is False:
+            if nonfinite_cost or (cost is not None and (cost < 0 or not _jev_add(mtd, cost))):
+                complete = False
+        day = daily.get(stamp.date().isoformat())
+        if day is None:
+            continue
+        if cost is not None and not _jev_add(day['cost'], cost):
+            complete = False
+        legacy = 'n_calls' not in row
+        try:
+            calls = 1 if legacy else max(0, int(row['n_calls']))
+        except (ValueError, TypeError, OverflowError):
+            calls = 0
+        day['provider_calls'] += calls
+        group = row.get('decision_group')
+        status = row.get('status')
+        if legacy or not group:
+            day['decisions'] += 1
+            day['cached'] += status == 'cached'
+            day['denied'] += status == 'denied'
+            continue
+        encoded = json.dumps(group, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('ascii')
+        key = (stamp.date(), hashlib.sha256(encoded).digest())
+        bits = groups.get(key)
+        if bits is None:
+            if len(groups) >= _JEV_GROUP_LIMIT:
+                complete = False
+                continue
+            day['decisions'] += 1
+            bits = 0
+        if status == 'cached' and not bits & 1:
+            day['cached'] += 1
+            bits |= 1
+        if status == 'denied' and not bits & 2:
+            day['denied'] += 1
+            bits |= 2
+        groups[key] = bits
+    current = daily[dates[-1]]
+    today = {key: current[key] for key in ('decisions', 'provider_calls', 'cached', 'denied')}
+    today['cost_usd'] = round(math.fsum(current['cost']), 9)
+    return {'complete': complete, 'month_to_date_usd': round(math.fsum(mtd), 9), 'today': today,
+            'days': [{'date': date, 'decisions': daily[date]['decisions']} for date in dates]}
+
+
+def jev_scan(now=None, home=None, env=None, discovery=None):
+    now = _jev_now(now)
+    try:
+        discovery = discovery if discovery is not None else jev_discover(home=home, env=env)
+        if discovery['status'] != 'ok':
+            return _jev_record(discovery['status'], now, discovery.get('error'))
+        fd, error = _jev_open(discovery['ledger'])
+        if error:
+            return _jev_record('error', now, error)
+        state = {'complete': True}
+        with os.fdopen(fd, 'rb') as stream:
+            eof = os.fstat(stream.fileno()).st_size
+            month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+            days_start = (now - datetime.timedelta(days=6)).replace(hour=0, minute=0, second=0, microsecond=0)
+            cutoff = min(month_start, days_start) - datetime.timedelta(days=1)
+            chunks, start, drop_first = _jev_window(stream, eof, cutoff, state)
+            def rows():
+                skipped = 0
+                for offset, line in _jev_lines(chunks, start, drop_first, state):
+                    row = _jev_parse_line(line)
+                    if row is None:
+                        skipped += 1
+                    else:
+                        yield offset, row
+            metrics = _jev_count_rows(rows(), now)
+        record = _jev_record('ok', now)
+        record.update(metrics, monthly_cap_usd=discovery['monthly_cap_usd'], cap_source=discovery['cap_source'])
+        record['complete'] = record['complete'] and state['complete']
+        return record
+    except Exception:
+        return _jev_record('error', now, 'scan_failed')
+
+
+def _jev_valid_record(record):
+    if (isinstance(record, dict) and set(record) == {'v', 'present', 'status'} and
+            type(record['v']) is int and record['v'] == 1 and record['present'] is False and record['status'] == 'absent'):
+        return True
+    expected = {'v', 'present', 'status', 'scanned_at', 'day_utc', 'month_utc', 'complete',
+                'monthly_cap_usd', 'cap_source', 'month_to_date_usd', 'today', 'days', 'error'}
+    if not isinstance(record, dict) or set(record) != expected or type(record['v']) is not int or record['v'] != 1 or record['present'] is not True:
+        return False
+    if record['status'] not in ('ok', 'error', 'unconfigured') or type(record['scanned_at']) is not int:
+        return False
+    if not isinstance(record['day_utc'], str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', record['day_utc']):
+        return False
+    if not isinstance(record['month_utc'], str) or not re.fullmatch(r'\d{4}-\d{2}', record['month_utc']):
+        return False
+    if type(record['complete']) is not bool or record['cap_source'] not in (None, 'env', 'manifest', 'config', 'default'):
+        return False
+    if record['error'] is not None and record['error'] not in _JEV_ERRORS:
+        return False
+    def number(value):
+        return type(value) in (int, float) and math.isfinite(value)
+    if any(value is not None and not number(value) for value in (record['monthly_cap_usd'], record['month_to_date_usd'])):
+        return False
+    if record['status'] != 'ok':
+        return (record['complete'] is False and all(record[key] is None for key in
+                ('monthly_cap_usd', 'cap_source', 'month_to_date_usd', 'today', 'days')) and
+                (record['error'] in _JEV_ERRORS if record['status'] == 'error' else record['error'] is None))
+    if not number(record['month_to_date_usd']) or (record['monthly_cap_usd'] is not None and record['monthly_cap_usd'] < 0):
+        return False
+    today, days = record['today'], record['days']
+    if record['error'] is not None or not isinstance(today, dict) or set(today) != {'decisions', 'provider_calls', 'cached', 'denied', 'cost_usd'}:
+        return False
+    if not all(type(today[key]) is int and today[key] >= 0 for key in ('decisions', 'provider_calls', 'cached', 'denied')) or not number(today['cost_usd']):
+        return False
+    return (isinstance(days, list) and len(days) == 7 and all(
+        isinstance(day, dict) and set(day) == {'date', 'decisions'} and isinstance(day['date'], str) and
+        re.fullmatch(r'\d{4}-\d{2}-\d{2}', day['date']) and type(day['decisions']) is int and day['decisions'] >= 0
+        for day in days))
+
+
+def jev_probe():
+    try:
+        discovery = jev_discover()
+        if discovery['status'] == 'absent':
+            return _jev_record('absent')
+        source = globals().get('_SCRIPT_SOURCE')
+        if source is None:
+            with open(__file__, encoding='utf-8') as stream:
+                source = stream.read()
+        command = [sys.executable, '-u', '-', '--jev-scan']
+        if sys.platform.startswith('linux') and shutil.which('ionice'):
+            command = ['ionice', '-c', '3'] + command
+        output = _run_tracked(command, timeout=60, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True, input=source)
+        if len(output.encode('utf-8')) > _JEV_OUTPUT_LIMIT:
+            raise ValueError('oversized response')
+        result = json.loads(output)
+        if not _jev_valid_record(result):
+            raise ValueError('invalid response')
+        return result
+    except subprocess.TimeoutExpired:
+        return _jev_record('error', error='scan_timeout')
+    except Exception:
+        return _jev_record('error', error='scan_failed')
+
+
 # Each rule names one CLI and its interpreter package entry points.
 AGENT_RULES = [
     {'provider': 'claude', 'names': ('claude',), 'package': 'node_modules/@anthropic-ai/claude-code/'},
@@ -5011,7 +5448,9 @@ def agents_probe(proc_root='/proc', home=None, platform=None):
 # Slow host probes run independently of the one-second sampling clock.
 _probe = {"windows": None, "storage": [], "windows_at": 0.0, "storage_at": 0.0,
           "windows_busy": False, "storage_busy": False, "usage": None, "usage_at": 0.0, "usage_busy": False,
-          "usage_snapshot": (None, 0), "usage_generation": 0, "agents_live": None, "agents_live_at": 0.0, "agents_live_busy": False}
+          "usage_snapshot": (None, 0), "usage_generation": 0, "agents_live": None, "agents_live_at": 0.0, "agents_live_busy": False,
+          "jev": None, "jev_at": 0.0, "jev_busy": False, "jev_snapshot": (None, 0),
+          "jev_generation": 0, "jev_ever_present": False}
 _probe_started = time.monotonic()
 _PS_QUERY = r"""$o=Get-CimInstance Win32_OperatingSystem; $p=Get-CimInstance Win32_Processor; $d=Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3'; @{total=$o.TotalVisibleMemorySize;free=$o.FreePhysicalMemory;cpu=@($p | ForEach-Object {$_.LoadPercentage});disks=@($d | ForEach-Object {@{name=$_.DeviceID;size=$_.Size;free=$_.FreeSpace}})} | ConvertTo-Json -Compress -Depth 4"""
 
@@ -5207,6 +5646,7 @@ def storage_probe(wsl=False):
 
 
 def _background_probe(name, function):
+    previous_jev = _probe.get('jev') if name == 'jev' else None
     try:
         _probe[name] = function()
     except Exception as exc:
@@ -5215,6 +5655,8 @@ def _background_probe(name, function):
             _probe[name] = dict(previous, stale=True) if isinstance(previous, dict) else {'days': {}, 'error': _error_text(exc, 'usage scan failed'), 'stale': True}
         elif name == 'agents_live':
             _probe[name] = {'at': int(time.time()), 'sessions': [], 'truncated': False, 'supported': False}
+        elif name == 'jev':
+            _probe[name] = _jev_record('error', error='scan_failed')
         else:
             _probe[name] = None if name == 'windows' else []
     finally:
@@ -5226,6 +5668,14 @@ def _background_probe(name, function):
             generation = _probe.get('agents_live_generation', 0) + 1
             _probe['agents_live_generation'] = generation
             _probe['agents_live_snapshot'] = (_probe[name], generation)
+        elif name == 'jev':
+            result = _probe[name]
+            if result.get('present') is True:
+                _probe['jev_ever_present'] = True
+            if not (isinstance(previous_jev, dict) and previous_jev.get('status') == 'absent' and result.get('status') == 'absent'):
+                generation = _probe.get('jev_generation', 0) + 1
+                _probe['jev_generation'] = generation
+                _probe['jev_snapshot'] = (result, generation)
         _probe[name + '_busy'] = False
 
 
@@ -5251,7 +5701,7 @@ def usage_scan_enabled():
 
 def slow_probes(sample):
     now = time.monotonic()
-    for name, interval, enabled, fn in (('agents_live', 10, os.environ.get('MAINFRAME_AGENTS_SCAN') != '0', agents_probe), ('storage', 30, True, lambda: storage_probe(sample.get('wsl') is True)), ('windows', 15, sample.get('wsl') is True, windows_probe)):
+    for name, interval, enabled, fn in (('agents_live', 10, os.environ.get('MAINFRAME_AGENTS_SCAN') != '0', agents_probe), ('storage', 30, True, lambda: storage_probe(sample.get('wsl') is True)), ('windows', 15, sample.get('wsl') is True, windows_probe), ('jev', 300, 'jev' in _probe and os.environ.get('MAINFRAME_JEV_SCAN') != '0', jev_probe)):
         if enabled and not _probe.get(name + '_busy', False) and (not _probe.get(name + '_at', 0) or now - _probe[name + '_at'] >= interval):
             _probe[name + '_busy'] = True
             _probe[name + '_at'] = now
@@ -5262,10 +5712,14 @@ def slow_probes(sample):
         threading.Thread(target=_background_probe, args=('usage', usage_probe), daemon=True).start()
     usage, generation = _probe.get('usage_snapshot', (_probe.get('usage'), _probe.get('usage_generation', 0)))
     live, live_generation = _probe.get('agents_live_snapshot', (None, 0))
+    jev, jev_generation = _probe.get('jev_snapshot', (None, 0))
     sample['agents_live'] = live if os.environ.get('MAINFRAME_AGENTS_SCAN') != '0' else None
     sample['_agents_live_generation'] = live_generation
     sample['usage'] = usage
     sample['_usage_generation'] = generation
+    sample['jev'] = jev if os.environ.get('MAINFRAME_JEV_SCAN') != '0' else None
+    sample['_jev_generation'] = jev_generation
+    sample['_jev_ever_present'] = _probe.get('jev_ever_present', False)
     sample['windows'] = _probe['windows'] if sample.get('wsl') else None
     sample['filesystems'] = list(_probe['storage'] or [])
     if sample.get('wsl') is True:
@@ -5286,6 +5740,9 @@ class _UsageEmitter:
     def __init__(self):
         self.last = object()
         self.last_live = object()
+        self.last_jev = object()
+        self.jev_seen = False
+        self.jev_absent_sent = False
 
     def filter(self, sample):
         if not isinstance(sample, dict):
@@ -5303,6 +5760,17 @@ class _UsageEmitter:
             sample.pop('agents_live', None)
         else:
             self.last_live = generation
+        jev = sample.get('jev')
+        generation = sample.pop('_jev_generation', None)
+        self.jev_seen = bool(sample.pop('_jev_ever_present', False)) or self.jev_seen
+        if isinstance(jev, dict) and jev.get('present') is True:
+            self.jev_seen = True
+        if (jev is None or generation == self.last_jev or
+                (jev.get('status') == 'absent' and (not self.jev_seen or self.jev_absent_sent))):
+            sample.pop('jev', None)
+        else:
+            self.last_jev = generation
+            self.jev_absent_sent = jev.get('status') == 'absent'
         return sample
 
 
@@ -5325,7 +5793,13 @@ def emit_sample(sample):
 
 
 def emit(include_procs):
-    emit_sample(collect_sample(include_procs))
+    sample = collect_sample(include_procs)
+    sample.pop('_jev_generation', None)
+    ever_present = sample.pop('_jev_ever_present', False)
+    jev = sample.get('jev')
+    if jev is None or (jev.get('status') == 'absent' and not ever_present):
+        sample.pop('jev', None)
+    emit_sample(sample)
 
 
 class _CheckedFunc(object):
@@ -5490,6 +5964,15 @@ def selftest():
     def check(cond, msg):
         if not cond:
             failures.append(msg)
+
+    jev_now = datetime.datetime(2026, 3, 1, 12, tzinfo=datetime.timezone.utc)
+    jev_rows = [(0, {'ts': '2026-03-01T01:00:00Z', 'decision_group': 'a', 'n_calls': 2, 'mock': False, 'cost_usd': 0.25}),
+                (1, {'ts': '2026-03-01T02:00:00Z', 'decision_group': 'a', 'n_calls': 0, 'status': 'cached', 'mock': True, 'cost_usd': 0.5}),
+                (2, {'ts': '2026-02-28T23:00:00Z'})]
+    jev_counts = _jev_count_rows(jev_rows, jev_now)
+    check(jev_counts['today']['decisions'] == 1 and jev_counts['today']['provider_calls'] == 2 and
+          jev_counts['today']['cached'] == 1 and jev_counts['today']['cost_usd'] == 0.75, 'Jev daily counts')
+    check(jev_counts['month_to_date_usd'] == 0.25 and jev_counts['days'][-2]['decisions'] == 1, 'Jev UTC month boundary')
 
     # Observed on the real WSL hosts. The second excerpt was truncated in the report.
     real_wsl_lines = [
@@ -5988,6 +6471,25 @@ def _main():
         except OSError:
             pass
         print(json.dumps(usage_scan(), separators=(',', ':')))
+        return 0
+    if '--jev-scan' in sys.argv:
+        try:
+            import resource
+            soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+            cap = 512 * 1024 * 1024
+            if soft == resource.RLIM_INFINITY or soft > cap:
+                resource.setrlimit(resource.RLIMIT_AS, (cap, hard))
+        except Exception:
+            pass
+        arm_parent_death()
+        try:
+            os.nice(19)
+        except OSError:
+            pass
+        print(json.dumps(jev_scan(), separators=(',', ':'), allow_nan=False))
+        return 0
+    if '--jev-once' in sys.argv:
+        print(json.dumps(jev_scan(), separators=(',', ':'), allow_nan=False))
         return 0
     if "--storage" in sys.argv:
         import storage_scan

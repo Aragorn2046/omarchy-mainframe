@@ -1,0 +1,410 @@
+import datetime
+import importlib.util
+import json
+import math
+import os
+from pathlib import Path
+import random
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location('jev_collect', ROOT / 'collect.py')
+c = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(c)
+UTC = datetime.timezone.utc
+NOW = datetime.datetime(2026, 3, 3, 12, 0, tzinfo=UTC)
+KEYS = {'v', 'present', 'status', 'scanned_at', 'day_utc', 'month_utc', 'complete',
+        'monthly_cap_usd', 'cap_source', 'month_to_date_usd', 'today', 'days', 'error'}
+
+
+def reference(rows, now):
+    """Independent Jev-style --since summary for each UTC day and month."""
+    dates = [(now.date() - datetime.timedelta(days=i)).isoformat() for i in range(6, -1, -1)]
+    daily = {date: {'groups': set(), 'cached': set(), 'denied': set(), 'calls': 0, 'cost': []} for date in dates}
+    monthly = []
+    for index, row in enumerate(rows):
+        try:
+            stamp = datetime.datetime.fromisoformat(row['ts'].replace('Z', '+00:00'))
+            stamp = stamp.replace(tzinfo=stamp.tzinfo or UTC).astimezone(UTC)
+        except (KeyError, ValueError, TypeError):
+            continue
+        try:
+            cost = float(row.get('cost_usd') or 0)
+            if not math.isfinite(cost):
+                cost = None
+        except (ValueError, TypeError, OverflowError):
+            cost = None
+        if stamp.year == now.year and stamp.month == now.month and row.get('mock') is False and cost is not None and cost >= 0:
+            monthly.append(cost)
+        day = daily.get(stamp.date().isoformat())
+        if day is None:
+            continue
+        group = row.get('decision_group')
+        key = ('group', group) if 'n_calls' in row and group else ('row', index)
+        day['groups'].add(key)
+        if row.get('status') in ('cached', 'denied'):
+            day[row['status']].add(key)
+        try:
+            day['calls'] += max(0, int(row['n_calls'])) if 'n_calls' in row else 1
+        except (ValueError, TypeError, OverflowError):
+            pass
+        if cost is not None:
+            day['cost'].append(cost)
+    current = daily[dates[-1]]
+    return {'month_to_date_usd': round(math.fsum(monthly), 9),
+            'today': {'decisions': len(current['groups']), 'provider_calls': current['calls'],
+                      'cached': len(current['cached']), 'denied': len(current['denied']),
+                      'cost_usd': round(math.fsum(current['cost']), 9)},
+            'days': [{'date': date, 'decisions': len(daily[date]['groups'])} for date in dates]}
+
+
+class JevProbe(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        self.env = {'HOME': str(self.home), 'XDG_CONFIG_HOME': str(self.home / 'config'), 'PATH': ''}
+        self.manifest = self.home / 'config/mainframe/jev.json'
+        self.state = self.home / 'state'
+        self.ledger = self.state / 'ledger.jsonl'
+
+    def file(self, path, text=''):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding='utf-8')
+        path.chmod(0o600)
+        return path
+
+    def manifest_data(self, data):
+        self.file(self.manifest, json.dumps(data))
+
+    def rows(self, rows, partial=None):
+        text = ''.join(json.dumps(row, separators=(',', ':')) + '\n' for row in rows)
+        if partial is not None:
+            text += partial
+        self.file(self.ledger, text)
+        self.env['JEV_STATE_DIR'] = str(self.state)
+
+    def discover(self):
+        return c.jev_discover(home=self.home, env=self.env)
+
+    def scan(self):
+        return c.jev_scan(now=NOW, home=self.home, env=self.env)
+
+    def test_discovery_precedence_and_home_expansion(self):
+        paths = [self.home / name for name in ('env.jsonl', 'manifest.jsonl', 'env-state/ledger.jsonl', 'manifest-state/ledger.jsonl')]
+        for path in paths:
+            self.file(path)
+        self.manifest_data({'ledger': '~/manifest.jsonl', 'state_dir': '~/manifest-state'})
+        self.env.update(JEV_LEDGER='~/env.jsonl', JEV_STATE_DIR='~/env-state')
+        self.assertEqual(self.discover()['ledger'], str(paths[0]))
+        self.assertEqual(c.jev_discover(env=self.env)['ledger'], str(paths[0]))
+        del self.env['JEV_LEDGER']
+        self.assertEqual(self.discover()['ledger'], str(paths[1]))
+        self.manifest_data({'state_dir': '~/manifest-state'})
+        self.assertEqual(self.discover()['ledger'], str(paths[2]))
+        del self.env['JEV_STATE_DIR']
+        self.assertEqual(self.discover()['ledger'], str(paths[3]))
+
+    def test_invalid_path_forms_are_unset(self):
+        for value in ('relative', '~', '~other/file', '$HOME/file', '/tmp/$VAR/file', '', 'x' * 4097, '/x\0y'):
+            with self.subTest(value=value[:25]):
+                self.env['JEV_LEDGER'] = value
+                self.assertEqual(self.discover()['status'], 'absent')
+        self.env['JEV_STATE_DIR'] = 'relative'
+        self.assertEqual(self.discover()['status'], 'absent')
+
+    def test_manifest_unsafe_or_invalid(self):
+        for text, mode in (('{}', 0o620), ('[]', 0o600), ('{' + ' ' * 65536 + '}', 0o600),
+                           ('{"x":' + '[' * 129 + '0' + ']' * 129 + '}', 0o600)):
+            with self.subTest(length=len(text), mode=mode):
+                self.file(self.manifest, text).chmod(mode)
+                result = self.discover()
+                self.assertEqual((result['status'], result['error']), ('error', 'manifest_invalid'))
+        self.file(self.manifest, '{}')
+        original = c.os.stat
+        def foreign(path, *args, **kwargs):
+            info = original(path, *args, **kwargs)
+            if os.fspath(path) == str(self.manifest):
+                fields = list(info)
+                fields[4] = os.getuid() + 1
+                return os.stat_result(fields)
+            return info
+        with mock.patch.object(c.os, 'stat', side_effect=foreign):
+            self.assertEqual(self.discover()['error'], 'manifest_invalid')
+        self.file(self.ledger)
+        self.env['JEV_LEDGER'] = str(self.ledger)
+        self.manifest.chmod(0o666)
+        self.assertEqual(self.discover()['status'], 'ok')
+
+    def test_ledger_safety_and_symlink_swap(self):
+        self.file(self.ledger)
+        link = self.home / 'link'
+        link.symlink_to(self.ledger)
+        self.env['JEV_LEDGER'] = str(link)
+        self.assertEqual(self.discover()['status'], 'ok')
+        self.ledger.chmod(0o620)
+        self.assertEqual(self.discover()['error'], 'ledger_unsafe')
+        self.ledger.chmod(0o600)
+        original = c.os.fstat
+        def swapped(fd):
+            info = original(fd)
+            fields = list(info)
+            fields[1] += 1
+            return os.stat_result(fields)
+        with mock.patch.object(c.os, 'fstat', side_effect=swapped):
+            self.assertEqual(self.discover()['error'], 'ledger_unsafe')
+        self.env['JEV_LEDGER'] = str(self.home / 'missing')
+        self.assertEqual(self.discover()['error'], 'ledger_unreadable')
+        self.env['JEV_LEDGER'] = str(self.state)
+        self.assertEqual(self.discover()['error'], 'ledger_unsafe')
+
+    def test_absent_and_cli_only(self):
+        self.assertEqual(self.scan(), {'v': 1, 'present': False, 'status': 'absent'})
+        self.file(self.home / '.local/bin/jev')
+        result = self.scan()
+        self.assertEqual(result['status'], 'unconfigured')
+        self.assertEqual(set(result), KEYS)
+        self.assertIsNone(result['today'])
+        with mock.patch.object(c.shutil, 'which', return_value='/some/jev'):
+            self.assertEqual(self.discover()['status'], 'unconfigured')
+
+    def test_cap_precedence_and_invalid_values(self):
+        self.file(self.ledger)
+        self.file(self.state / 'config.json', '{"monthly_cap_usd": 30}')
+        self.env.update(JEV_STATE_DIR=str(self.state), JEV_MONTHLY_CAP_USD='40')
+        self.manifest_data({'state_dir': str(self.state), 'monthly_cap_usd': 20})
+        self.assertEqual((self.scan()['monthly_cap_usd'], self.scan()['cap_source']), (40.0, 'env'))
+        del self.env['JEV_MONTHLY_CAP_USD']
+        self.assertEqual((self.scan()['monthly_cap_usd'], self.scan()['cap_source']), (20.0, 'manifest'))
+        self.manifest_data({})
+        self.assertEqual((self.scan()['monthly_cap_usd'], self.scan()['cap_source']), (30.0, 'config'))
+        self.file(self.state / 'config.json', '{}')
+        self.assertEqual((self.scan()['monthly_cap_usd'], self.scan()['cap_source']), (10.0, 'default'))
+        self.env.pop('JEV_STATE_DIR')
+        self.env['JEV_LEDGER'] = str(self.ledger)
+        self.assertIsNone(self.scan()['monthly_cap_usd'])
+        for value in ('-1', 'NaN', 'Infinity', '', 'oops', '1e10000'):
+            self.env['JEV_MONTHLY_CAP_USD'] = value
+            self.assertIsNone(self.scan()['monthly_cap_usd'])
+        self.env.pop('JEV_MONTHLY_CAP_USD')
+        self.manifest_data({'monthly_cap_usd': True})
+        self.assertIsNone(self.scan()['monthly_cap_usd'])
+        self.manifest_data({})
+        self.env['JEV_STATE_DIR'] = str(self.state)
+        self.file(self.state / 'config.json', 'bad')
+        self.assertIsNone(self.scan()['monthly_cap_usd'])
+        self.file(self.state / 'config.json', '{"monthly_cap_usd": 30}').chmod(0o622)
+        self.assertIsNone(self.scan()['monthly_cap_usd'])
+
+    def test_counting_utc_group_legacy_and_mock(self):
+        rows = [
+            {'ts': '2026-03-03T01:00:00Z', 'decision_group': 'secret-group', 'n_calls': 2, 'status': 'cached', 'cost_usd': 1, 'mock': False},
+            {'ts': '2026-03-03T02:00:00Z', 'decision_group': 'secret-group', 'n_calls': 3, 'status': 'cached', 'cost_usd': 2, 'mock': True},
+            {'ts': '2026-03-03T03:00:00Z', 'decision_group': 'secret-group', 'n_calls': -1, 'status': 'denied', 'cost_usd': 3, 'mock': False},
+            {'ts': '2026-03-03T04:00:00Z', 'decision_group': 'secret-group', 'status': 'denied', 'cost_usd': 4, 'mock': False},
+            {'ts': '2026-03-03T05:00:00Z', 'n_calls': 'bad', 'status': 'cached', 'cost_usd': 5, 'mock': False},
+            {'ts': '2026-03-03T06:00:00Z', 'decision_group': '', 'n_calls': 2, 'status': 'denied', 'cost_usd': 6, 'mock': None},
+            {'ts': '2026-03-04T00:30:00+02:00', 'n_calls': 1, 'cost_usd': 7, 'mock': False},
+            {'ts': '2026-03-01T00:30:00+02:00', 'n_calls': 1, 'cost_usd': 8, 'mock': False},
+            {'ts': 'bad', 'n_calls': 100, 'cost_usd': 1000, 'mock': False},
+        ]
+        self.rows(rows)
+        result = self.scan()
+        self.assertTrue(result['complete'])
+        self.assertEqual(result['today'], {'decisions': 5, 'provider_calls': 9, 'cached': 2, 'denied': 3, 'cost_usd': 28.0})
+        self.assertEqual(result['month_to_date_usd'], 20.0)
+        self.assertEqual(result['days'][-4]['date'], '2026-02-28')
+        self.assertEqual(result['days'][-4]['decisions'], 1)
+        self.assertEqual(set(result), KEYS)
+        self.assertNotIn('secret-group', json.dumps(result))
+        self.assertNotIn(str(self.home), json.dumps(result))
+
+    def test_invalid_costs_and_exact_false(self):
+        rows = [{'ts': '2026-03-03T00:00:00Z', 'mock': False, 'cost_usd': -1},
+                {'ts': '2026-03-03T00:00:00Z', 'mock': False, 'cost_usd': 'Infinity'},
+                {'ts': '2026-03-03T00:00:00Z', 'mock': False, 'cost_usd': 'bad'},
+                {'ts': '2026-03-03T00:00:00Z', 'mock': 0, 'cost_usd': 5},
+                {'ts': '2026-03-03T00:00:00Z', 'mock': False, 'cost_usd': 0.1}]
+        self.rows(rows)
+        result = self.scan()
+        self.assertFalse(result['complete'])
+        self.assertEqual(result['month_to_date_usd'], 0.1)
+        self.assertEqual(result['today']['cost_usd'], 4.1)
+        json.dumps(result, allow_nan=False)
+
+    def test_partial_trailing_line_and_out_of_order(self):
+        rows = [{'ts': '2026-02-23T23:59:59Z', 'n_calls': 1},
+                {'ts': '2026-02-25T01:00:00Z', 'n_calls': 1},
+                {'ts': '2026-02-24T23:00:00Z', 'n_calls': 1},
+                {'ts': '2026-02-26T01:00:00Z', 'n_calls': 1},
+                {'ts': '2026-02-25T23:00:00Z', 'n_calls': 1},
+                {'ts': '2026-03-03T01:00:00Z', 'n_calls': 1}]
+        self.rows(rows, partial='{"ts":"2026-03-03T01:00:00Z","n_calls":55}')
+        with mock.patch.object(c, '_JEV_CHUNK_SIZE', 37):
+            result = self.scan()
+        self.assertTrue(result['complete'])
+        self.assertEqual(result['days'][1]['decisions'], 1)
+        self.assertEqual(result['today']['provider_calls'], 1)
+
+    def test_scan_stops_at_captured_eof(self):
+        first = {'ts': '2026-03-03T00:00:00Z', 'n_calls': 1}
+        trailing = json.dumps({'ts': '2026-03-03T01:00:00Z', 'n_calls': 8})
+        self.rows([first], partial=trailing)
+        window = c._jev_window
+        def append_after_snapshot(stream, eof, cutoff, state):
+            with self.ledger.open('a', encoding='utf-8') as output:
+                output.write('\n' + json.dumps(first) + '\n')
+            return window(stream, eof, cutoff, state)
+        with mock.patch.object(c, '_jev_window', side_effect=append_after_snapshot):
+            result = self.scan()
+        self.assertEqual(result['today']['provider_calls'], 1)
+        self.assertEqual(self.scan()['today']['provider_calls'], 10)
+
+    def test_each_bound_marks_incomplete(self):
+        rows = [{'ts': '2026-03-03T00:00:00Z', 'decision_group': str(i), 'n_calls': 1} for i in range(12)]
+        self.rows(rows)
+        with mock.patch.object(c, '_JEV_GROUP_LIMIT', 2):
+            result = self.scan()
+            self.assertFalse(result['complete'])
+            self.assertEqual(result['today']['decisions'], 2)
+            self.assertEqual(result['today']['provider_calls'], 12)
+        with mock.patch.object(c, '_JEV_READ_LIMIT', 256):
+            result = self.scan()
+            self.assertFalse(result['complete'])
+            self.assertGreater(result['today']['decisions'], 0)
+        self.rows([rows[0], dict(rows[1], padding='x' * 300), rows[2]])
+        with mock.patch.object(c, '_JEV_LINE_LIMIT', 128), mock.patch.object(c, '_JEV_CHUNK_SIZE', 47):
+            result = self.scan()
+            self.assertFalse(result['complete'])
+            self.assertEqual(result['today']['decisions'], 2)
+
+    def test_large_seek_matches_full_scan(self):
+        old = {'ts': '2026-01-01T00:00:00Z', 'padding': 'x' * 250}
+        recent = [{'ts': '2026-02-26T01:00:00Z', 'decision_group': 'a', 'n_calls': 1, 'mock': False, 'cost_usd': 0.3},
+                  {'ts': '2026-03-03T01:00:00Z', 'decision_group': 'b', 'n_calls': 1, 'mock': False, 'cost_usd': 0.4}]
+        self.rows([old] * 10000 + recent)
+        result = self.scan()
+        self.assertTrue(result['complete'])
+        for key, value in reference([old] * 10000 + recent, NOW).items():
+            self.assertEqual(result[key], value)
+        state = {'complete': True}
+        with self.ledger.open('rb') as stream:
+            chunks, start, _ = c._jev_window(stream, self.ledger.stat().st_size, datetime.datetime(2026, 2, 24, tzinfo=UTC), state)
+        self.assertGreater(start, 0)
+        self.assertLess(sum(len(chunk) for _, chunk in chunks), self.ledger.stat().st_size)
+
+    def test_randomized_reference(self):
+        rng = random.Random(7281)
+        rows = []
+        for _ in range(1500):
+            stamp = NOW - datetime.timedelta(hours=rng.randrange(24 * 7))
+            row = {'ts': stamp.isoformat(), 'status': rng.choice(['cached', 'denied', 'ok']),
+                   'decision_group': rng.choice(['a', 'b', 'c', '', None]),
+                   'cost_usd': rng.randrange(100) / 1000, 'mock': rng.choice([False, True, None])}
+            if rng.randrange(5):
+                row['n_calls'] = rng.choice([0, 1, 2, -3, 'invalid'])
+            rows.append(row)
+        self.rows(rows)
+        result = self.scan()
+        self.assertTrue(result['complete'])
+        for key, value in reference(rows, NOW).items():
+            self.assertEqual(result[key], value, key)
+
+    def test_randomized_chunk_boundaries(self):
+        rng = random.Random(418)
+        rows = [{'ts': (NOW - datetime.timedelta(hours=rng.randrange(24 * 7))).isoformat(),
+                 'decision_group': rng.choice(['a', 'b', '', None]), 'n_calls': rng.randrange(3),
+                 'status': rng.choice(['cached', 'denied', 'ok']), 'mock': rng.choice([False, True]),
+                 'cost_usd': rng.randrange(100) / 100} for _ in range(150)]
+        self.rows(rows, partial='{"ts":"2026-03-03T00:00:00Z"}')
+        expected = reference(rows, NOW)
+        for size in (7, 31, 127, 1024):
+            with self.subTest(chunk_size=size), mock.patch.object(c, '_JEV_CHUNK_SIZE', size):
+                result = self.scan()
+                self.assertTrue(result['complete'])
+                for key, value in expected.items():
+                    self.assertEqual(result[key], value, key)
+
+    def test_helper_real_subprocess_and_failure_paths(self):
+        now = datetime.datetime.now(UTC).isoformat()
+        self.rows([{'ts': now, 'n_calls': 2, 'mock': False, 'cost_usd': 0.4}])
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            result = c.jev_probe()
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual(result['today']['provider_calls'], 2)
+        with mock.patch.object(c, 'jev_discover', return_value={'status': 'absent'}), mock.patch.object(c, '_run_tracked') as run:
+            self.assertEqual(c.jev_probe()['status'], 'absent')
+            run.assert_not_called()
+        for output in ('garbage', '{"private":"ledger content"}', 'x' * (16 * 1024 + 1), '{"v":NaN}'):
+            with mock.patch.object(c, 'jev_discover', return_value={'status': 'ok'}), mock.patch.object(c, '_run_tracked', return_value=output):
+                self.assertEqual(c.jev_probe()['error'], 'scan_failed')
+        with mock.patch.object(c, 'jev_discover', return_value={'status': 'ok'}), mock.patch.object(c, '_run_tracked', side_effect=subprocess.TimeoutExpired('helper', 60)):
+            self.assertEqual(c.jev_probe()['error'], 'scan_timeout')
+
+    def test_emitter_only_sends_presence_and_one_disappearance(self):
+        emitter = c._UsageEmitter()
+        absent = c._jev_record('absent')
+        present = c._jev_record('error', NOW, 'scan_failed')
+        self.assertNotIn('jev', emitter.filter({'jev': absent, '_jev_generation': 1}))
+        self.assertEqual(emitter.filter({'jev': present, '_jev_generation': 2})['jev'], present)
+        self.assertNotIn('jev', emitter.filter({'jev': present, '_jev_generation': 2}))
+        self.assertEqual(emitter.filter({'jev': absent, '_jev_generation': 3})['jev'], absent)
+        self.assertNotIn('jev', emitter.filter({'jev': absent, '_jev_generation': 3}))
+        self.assertNotIn('jev', emitter.filter({'jev': absent, '_jev_generation': 4}))
+        filtered = emitter.filter({'jev': present, '_jev_generation': 5, '_jev_ever_present': True})
+        self.assertEqual(filtered['jev'], present)
+        self.assertNotIn('_jev_ever_present', filtered)
+        state = {'jev': present, 'jev_generation': 2, 'jev_ever_present': True}
+        with mock.patch.object(c, '_probe', state):
+            c._background_probe('jev', lambda: absent)
+            first_generation = state['jev_generation']
+            c._background_probe('jev', lambda: absent)
+        self.assertEqual(state['jev_generation'], first_generation)
+
+    def test_once_sample_omits_absent_jev_and_private_fields(self):
+        sample = {'jev': c._jev_record('absent'), '_jev_generation': 1,
+                  '_jev_ever_present': False, 'usage': None, '_usage_generation': 0}
+        with mock.patch.object(c, 'collect_sample', return_value=sample), mock.patch.object(c, 'emit_sample') as emit:
+            c.emit(True)
+        self.assertEqual(emit.call_args.args[0], {'usage': None, '_usage_generation': 0})
+
+    def test_scheduler_enabled_disabled_and_background_failure(self):
+        for enabled in (True, False):
+            state = {'jev': None, 'jev_at': 0, 'jev_busy': False, 'storage': [], 'storage_at': 5,
+                     'windows': None, 'windows_at': 5, 'usage': None}
+            env = {'MAINFRAME_JEV_SCAN': '1' if enabled else '0', 'MAINFRAME_AGENTS_SCAN': '0', 'MAINFRAME_USAGE_SCAN': '0'}
+            with mock.patch.object(c, '_probe', state), mock.patch.object(c.time, 'monotonic', return_value=5), \
+                    mock.patch.object(c.threading, 'Thread') as thread, mock.patch.dict(os.environ, env, clear=True):
+                sample = c.slow_probes({})
+            self.assertEqual(thread.called, enabled)
+            self.assertIsNone(sample['jev'])
+            if enabled:
+                self.assertEqual(thread.call_args.kwargs['args'], ('jev', c.jev_probe))
+                self.assertTrue(state['jev_busy'])
+        state = {'jev': None}
+        def fail():
+            raise RuntimeError('private error')
+        with mock.patch.object(c, '_probe', state):
+            c._background_probe('jev', fail)
+        self.assertEqual(state['jev']['error'], 'scan_failed')
+        self.assertNotIn('private error', json.dumps(state['jev']))
+
+    def test_once_cli_absent_and_configured(self):
+        self.rows([{'ts': datetime.datetime.now(UTC).isoformat(), 'n_calls': 3}])
+        result = subprocess.run([sys.executable, str(ROOT / 'collect.py'), '--jev-once'], env=self.env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True)
+        self.assertEqual(len(result.stdout.splitlines()), 1)
+        self.assertEqual(json.loads(result.stdout)['today']['provider_calls'], 3)
+        self.env.pop('JEV_STATE_DIR')
+        result = subprocess.run([sys.executable, str(ROOT / 'collect.py'), '--jev-once'], env=self.env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True)
+        self.assertEqual(json.loads(result.stdout), {'v': 1, 'present': False, 'status': 'absent'})
+
+
+if __name__ == '__main__':
+    unittest.main()
