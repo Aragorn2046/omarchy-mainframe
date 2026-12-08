@@ -85,11 +85,11 @@ function parse(text, filename, now) {
   catch (e) { return { name: safeHelp(filename) || 'Agent', unavailable: true, broken: true, age: '', stale: false, limits: [], models: [], activity: [] }; }
   var updated = age(d.updatedAt, now), limits = [], models = [], seenModels = Object.create(null), k, v;
   var meterAt = fetchTime(d.limitsFetchedAt, now);
-  if (meterAt === null && d.limitsStale !== true) {
+  if (!Object.prototype.hasOwnProperty.call(d, 'limitsFetchedAt') && d.limitsStale !== true) {
     var updatedMs = Date.parse(d.updatedAt);
-    if (isFinite(updatedMs)) meterAt = updatedMs;
+    if (isFinite(updatedMs) && updatedMs > 0 && updatedMs <= now + 300000) meterAt = updatedMs;
   }
-  var meterStale = d.limitsStale === true || (meterAt !== null && now - meterAt > 7200000);
+  var meterStale = d.limitsStale === true || meterAt === null || now - meterAt > 7200000;
   var meterAge = readingAge(meterAt, now);
   if (Array.isArray(d.limits)) d.limits.forEach(function(l) {
     if (!l || typeof l !== 'object') return;
@@ -106,15 +106,27 @@ function parse(text, filename, now) {
   models.sort(function(a,b) { return a.name.localeCompare(b.name); });
   var unavailable = d.ready === false || /unavailable|sign[ -]?in|not configured/i.test(String(d.usageStatusText || '')) || (!(Array.isArray(d.limits) && d.limits.length) && !d.modelUsage && !d.todayTokensByModel && !d.todayTotalTokens && !d.todayPrompts && !d.todaySessions && !(Array.isArray(d.recentDays) && d.recentDays.length));
   var hasToday = number(d.todayPrompts) || number(d.todaySessions) || number(d.todayTotalTokens) || (Array.isArray(d.recentDays) && d.recentDays.some(function(day) { return day && number(day.messageCount); }));
-  return {accountKeys:Array.isArray(d.accountKeys) ? d.accountKeys.filter(function(key) { return typeof key === 'string' && /^(claude|codex):(id|email|dir):[0-9a-f]{16}$/.test(key); }).slice(0, 8) : [], accountKeysStatus:['ok', 'no-identity', 'identity-too-large', 'identity-unreadable'].indexOf(d.accountKeysStatus) >= 0 ? d.accountKeysStatus : '', category:category(d), showLocalStats:d.hasLocalStats !== false || !!hasToday, id:safeHelp(d.id), provider:safeHelp(d.provider), dir:safeHelp(d.dir), updatedAt:d.updatedAt || '', unavailable:unavailable, name:displayName(d) || safeHelp(d.id) || safeHelp(filename) || 'Agent', tier:safeHelp(d.tierLabel), broken:false, age:updated.text, stale:updated.stale, meterAt:meterAt, meterStale:meterStale, meterAge:meterAge, limits:limits, models:models, activity:activity(d.recentDays, now), prompts:number(d.todayPrompts), sessions:number(d.todaySessions), tokens:number(d.todayTotalTokens), status:safeHelp(d.usageStatusText), help:(d.usageStatusText || unavailable || !limits.length) ? safeHelp(d.authHelpText) : '', sharedStatsWith:safeHelp(d.sharedStatsWith), sharedProjectsFolder:d.sharedProjectsFolder === true};
+  return {accountKeys:Array.isArray(d.accountKeys) ? d.accountKeys.filter(function(key) { return typeof key === 'string' && /^(claude|codex):(id|email|dir):[0-9a-f]{16}$/.test(key); }).slice(0, 8) : [], accountKeysStatus:['ok', 'no-identity', 'identity-too-large', 'identity-unreadable'].indexOf(d.accountKeysStatus) >= 0 ? d.accountKeysStatus : '', category:category(d), showLocalStats:d.hasLocalStats !== false || !!hasToday, id:safeHelp(d.id), provider:safeHelp(d.provider), dir:safeHelp(d.dir), updatedAt:d.updatedAt || '', unavailable:unavailable, name:displayName(d) || safeHelp(d.id) || safeHelp(filename) || 'Agent', rawName:safeHelp(d.name), tier:safeHelp(d.tierLabel), broken:false, age:updated.text, stale:updated.stale, meterAt:meterAt, meterStale:meterStale, meterAge:meterAge, limits:limits, models:models, activity:activity(d.recentDays, now), prompts:number(d.todayPrompts), sessions:number(d.todaySessions), tokens:number(d.todayTotalTokens), status:safeHelp(d.usageStatusText), help:(d.usageStatusText || unavailable || !limits.length) ? safeHelp(d.authHelpText) : '', sharedStatsWith:safeHelp(d.sharedStatsWith), sharedProjectsFolder:d.sharedProjectsFolder === true};
 }
-function percent(n) { if (n == null || !isFinite(n)) return '—'; return (n > 0 && n < 1 ? Math.max(0.1, Math.round(n * 10) / 10).toFixed(1) : Math.round(n)) + '%'; }
+function percent(n, precise) { if (n == null || !isFinite(n)) return '—'; return (n > 0 && n < 1 ? Math.max(0.1, Math.round(n * 10) / 10).toFixed(1) : precise ? Math.round(n * 10) / 10 : Math.round(n)) + '%'; }
+function sharedStatsPartner(card, items) {
+  return items.filter(function(item) {
+    return item !== card && item !== card.origin && (item.name === card.sharedStatsWith || item.rawName === card.sharedStatsWith);
+  })[0];
+}
+function sharedStatsName(card, items) {
+  var partner = sharedStatsPartner(card, items);
+  return partner ? partner.name : card.sharedStatsWith || '';
+}
 function visible(items, show) {
   var shown = items.filter(function(x) { return show || !x.unavailable; });
   return shown.map(function(x) {
-    if (!x.sharedStatsWith || shown.some(function(y) { return y !== x && y.name === x.sharedStatsWith; })) return x;
+    if (!x.sharedStatsWith) return x;
+    var partner = sharedStatsPartner(x, shown);
+    var name = partner ? partner.name : '';
+    if (name === x.sharedStatsWith) return x;
     var copy = {}; for (var key in x) if (Object.prototype.hasOwnProperty.call(x, key)) copy[key] = x[key];
-    copy.sharedStatsWith = ''; return copy;
+    copy.sharedStatsWith = name; return copy;
   });
 }
 var categories = {llm:['claude','codex','openai','gpt','grok','gemini','fireworks','openrouter','mistral','deepseek','qwen','kimi'], video:['higgsfield','runway','kling','pika','luma','sora','veo','seedance'], image:['midjourney','ideogram','leonardo','flux','stability'], voice:['elevenlabs','cartesia','playht','suno']};
@@ -134,24 +146,21 @@ function resetPrecision(value) {
   return match[0].length > 6 ? 1 : 0;
 }
 function sameLimit(a, b, atA, atB) {
-  if (!a || !b) return false;
+  if (!a || !b || a.stale !== false || b.stale !== false) return false;
   var percentA = a.readingPercent === undefined ? a.percent : a.readingPercent;
   var percentB = b.readingPercent === undefined ? b.percent : b.readingPercent;
   if (typeof percentA !== 'number' || typeof percentB !== 'number' || !isFinite(percentA) || !isFinite(percentB) ||
       typeof a.resetMs !== 'number' || typeof b.resetMs !== 'number' || !isFinite(a.resetMs) || !isFinite(b.resetMs) ||
       typeof atA !== 'number' || typeof atB !== 'number' || !isFinite(atA) || !isFinite(atB)) return false;
   if (Math.abs(a.resetMs - b.resetMs) > 1000) return false;
-  var newer = atA >= atB ? a : b;
-  if (newer.open !== true) return false;
+  if (a.open !== true || b.open !== true) return false;
   var wholeA = percentA % 1 === 0, wholeB = percentB % 1 === 0;
   var precisionA = resetPrecision(a.resetsAt), precisionB = resetPrecision(b.resetsAt);
   var distinctive = precisionA > precisionB ? a.resetMs % 60000 !== 0 :
     precisionB > precisionA ? b.resetMs % 60000 !== 0 : a.resetMs % 60000 !== 0 && b.resetMs % 60000 !== 0;
   if (!distinctive && !(percentA === percentB && !wholeA && !wholeB)) return false;
   var tolerance = wholeA || wholeB ? 1 : 0.1;
-  var olderPercent = atA >= atB ? percentB : percentA, newerPercent = atA >= atB ? percentA : percentB;
-  if (olderPercent > newerPercent + tolerance + 1e-9) return false;
-  return Math.abs(atA - atB) > 900000 || Math.abs(percentA - percentB) <= tolerance + 1e-9;
+  return Math.abs(atA - atB) <= 900000 && Math.abs(percentA - percentB) <= tolerance + 1e-9;
 }
 function realLocalData(card) {
   return !!(number(card.prompts) || number(card.sessions) || number(card.tokens) ||
@@ -160,7 +169,7 @@ function realLocalData(card) {
 }
 function canFold(card) {
   var provider = String(card.provider || '').toLowerCase(), id = String(card.id || '').toLowerCase();
-  return !card.unavailable && !card.broken && !(card.accountKeys && card.accountKeys.length) &&
+  return card.meterStale === false && !card.unavailable && !card.broken && !(card.accountKeys && card.accountKeys.length) &&
     provider !== 'claude' && provider !== 'codex' && !/^(claude|codex)(?:$|[-_])/.test(id) &&
     Array.isArray(card.limits) && card.limits.length > 0;
 }
@@ -177,7 +186,7 @@ function copyCard(card) {
 function fold(items) {
   function compareText(a, b) { a = String(a || ''); b = String(b || ''); return a < b ? -1 : a > b ? 1 : 0; }
   var ordered = items.slice().sort(function(a, b) {
-    return (a.meterStale === true ? 1 : 0) - (b.meterStale === true ? 1 : 0) ||
+    return (a.meterStale === false ? 0 : 1) - (b.meterStale === false ? 0 : 1) ||
       ((b.limits || []).length - (a.limits || []).length) || Number(realLocalData(b)) - Number(realLocalData(a)) ||
       ((typeof b.meterAt === 'number' ? b.meterAt : 0) - (typeof a.meterAt === 'number' ? a.meterAt : 0)) ||
       compareText(a.name, b.name) || compareText(a.id, b.id) || compareText(JSON.stringify(a), JSON.stringify(b));
@@ -302,5 +311,5 @@ function pack(blocks, width, options) {
   return {columns:columns, columnWidth:columnWidth, height:bottom, blocks:result};
 }
 function sorted(items) { return items.slice().sort(function(a,b) { return a.name.localeCompare(b.name, undefined, {sensitivity:'base'}); }); }
-var api = {percent:percent, visible:visible, parse:parse, sorted:sorted, age:age, reset:reset, units:units, activity:activity, safeHelp:safeHelp, category:category, displayName:displayName, sameLimit:sameLimit, fold:fold, sections:sections, pack:pack};
+var api = {percent:percent, visible:visible, sharedStatsName:sharedStatsName, parse:parse, sorted:sorted, age:age, reset:reset, units:units, activity:activity, safeHelp:safeHelp, category:category, displayName:displayName, sameLimit:sameLimit, fold:fold, sections:sections, pack:pack};
 if (typeof module !== 'undefined' && module.exports) module.exports = api;

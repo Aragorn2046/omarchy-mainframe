@@ -40,8 +40,8 @@ test('mapped account groups separate API billing from unknown across hosts', () 
     entry('remote',[session('claude','~/.claude','api'),session('claude','~/.claude','subscription')],{accountMap:{'~/.claude':'work'}})
   ],accounts,now);
   assert.deepEqual(result.accounts, [
-    {label:'Work',provider:'claude',count:2,billing:null},
-    {label:'Work (API key)',provider:'claude',count:2,billing:'api'}
+    {label:'Work',provider:'claude',providerLabel:'claude',count:2,billing:null},
+    {label:'Work (API key)',provider:'claude',providerLabel:'claude',count:2,billing:'api'}
   ]);
 });
 test('account directories and mapping keys normalize dot segments and trailing slashes', () => {
@@ -113,4 +113,15 @@ test('Grok Build labels retain the original process provider key', () => {
   ]);
   assert.deepEqual(result.hosts[0].providers, [{provider:'cursor-agent', label:'Grok Build', count:2}]);
   assert.deepEqual(result.providers, [{provider:'cursor-agent', label:'Grok Build', count:2}]);
+});
+
+test('duplicate account labels carry the display provider without changing its key', () => {
+  const accounts = [
+    {id:'build', name:'Shared', provider:'cursor-agent', dir:'~/build'},
+    {id:'chat', name:'Shared', provider:'grok', dir:'~/chat'}
+  ];
+  const result = summarize([entry('local', [session('cursor-agent', '~/build'), session('grok', '~/chat')], {local:true})], accounts, now);
+  assert.deepEqual(result.accounts.map(x => [x.label, x.provider, x.providerLabel]), [
+    ['Shared', 'cursor-agent', 'Grok Build'], ['Shared', 'grok', 'grok']
+  ]);
 });

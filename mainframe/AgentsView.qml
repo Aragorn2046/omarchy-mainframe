@@ -38,7 +38,7 @@ Item {
     accounts = accounts || []
     return accounts.map(function(a) {
       var duplicate = accounts.some(function(b) { return b !== a && b.label === a.label })
-      return root.unbreakable(a.label + (duplicate ? ' (' + a.provider + ')' : '') + ' ' + a.count)
+      return root.unbreakable(a.label + (duplicate ? ' (' + (a.providerLabel || a.provider) + ')' : '') + ' ' + a.count)
     }).join(' · ')
   }
   property var expandedHosts: Object.create(null)
@@ -220,7 +220,7 @@ Item {
                         RowLayout {
                           Layout.fillWidth: true
                           Text { objectName: 'agents-limit-title'; Layout.fillWidth: true; Layout.minimumWidth: 0; text: modelData.label || ''; textFormat: Text.PlainText; color: root.ink; font.family: 'monospace'; font.pixelSize: 11; wrapMode: card.modelData.kind === 'jev' ? Text.Wrap : Text.NoWrap; elide: card.modelData.kind === 'jev' ? Text.ElideNone : Text.ElideRight }
-                          Text { objectName: 'agents-limit-percent'; textFormat: Text.PlainText; text: (modelData.level ? modelData.level + ' · ' : '') + (modelData.percent == null ? '—' : (modelData.stale ? '≈' : '') + Agents.percent(modelData.percent) + (modelData.stale ? ' · old' : '')); color: root.ink; font.family: 'monospace'; font.pixelSize: 11 }
+                          Text { objectName: 'agents-limit-percent'; textFormat: Text.PlainText; text: (modelData.level ? modelData.level + ' · ' : '') + (modelData.percent == null ? '—' : (modelData.stale ? '≈' : '') + Agents.percent(modelData.percent, card.modelData.kind !== 'jev') + (modelData.stale ? ' · old' : '')); color: root.ink; font.family: 'monospace'; font.pixelSize: 11 }
                         }
                         Meter { objectName: 'agents-limit-meter'; visible: card.modelData.kind !== 'jev' || modelData.percent != null; opacity: modelData.stale ? 0.4 : 1; cyberStyle: root.cyberStyle; Layout.fillWidth: true; implicitHeight: 6; fraction: modelData.percent == null ? 0 : modelData.percent / 100; fill: modelData.level === 'Critical' ? root.critical : modelData.level === 'Warning' ? root.warning : root.accent; track: root.track; critical: modelData.level === 'Critical'; warningInk: root.ink }
                         RowLayout {
@@ -232,7 +232,7 @@ Item {
                     }
                     Text { objectName: 'agents-meter-reports'; textFormat: Text.PlainText; visible: !!(card.modelData.alsoReportedAs && card.modelData.alsoReportedAs.length); Layout.fillWidth: true; text: 'Same meter also reported by ' + root.reportText(card.modelData.alsoReportedAs); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
                     Text { objectName: 'agents-meter-folded'; textFormat: Text.PlainText; visible: !!card.modelData.meterFoldedInto; Layout.fillWidth: true; text: 'Weekly meter: same as ' + (card.modelData.meterFoldedInto || '') + ' (shown there)'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
-                    Text { textFormat: Text.PlainText; visible: !!card.modelData.sharedStatsWith; Layout.fillWidth: true; text: 'Local stats shared with ' + (card.modelData.sharedStatsWith || '') + (card.modelData.sharedProjectsFolder ? ' (same projects folder)' : ''); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
+                    Text { objectName: 'agents-shared-stats'; textFormat: Text.PlainText; visible: !!card.modelData.sharedStatsWith; Layout.fillWidth: true; text: 'Local stats shared with ' + Agents.sharedStatsName(card.modelData, root.rows) + (card.modelData.sharedProjectsFolder ? ' (same projects folder)' : ''); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
                     Text { objectName: 'agents-same-account'; textFormat: Text.PlainText; visible: !!card.fleetAlias && card.hasFleet; Layout.fillWidth: true; text: 'Same account as ' + (card.fleetAlias ? card.fleetAlias.sameAccountAs : ''); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
                     Text { textFormat: Text.PlainText; visible: !card.modelData.broken && !card.modelData.sharedStatsWith && !!card.modelData.showLocalStats; Layout.fillWidth: true; text: 'Today  ' + Agents.units(card.modelData.prompts) + ' prompts · ' + Agents.units(card.modelData.sessions) + ' sessions · ' + Agents.units(card.modelData.tokens) + ' tokens'; color: root.ink; font.family: 'monospace'; font.pixelSize: 11; elide: Text.ElideRight }
                     Text { objectName: 'agents-activity-label'; textFormat: Text.PlainText; visible: card.showActivity; text: card.hasFleet ? 'TOKENS · ' + card.activity.length + ' DAYS (UTC) · ' + root.accountActivity.scope.short : 'MESSAGES · ' + card.activity.length + ' DAYS · THIS MACHINE' + (card.modelData.accountKeysStatus && card.modelData.accountKeysStatus !== 'ok' ? ' · no account identity' : ''); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10 }

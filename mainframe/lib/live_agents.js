@@ -80,7 +80,7 @@ function summarize(entries, accounts, nowMs) {
         if (session.interactive === false) host.headless++;
         increment(hostProviders, provider, function() { return {provider:provider, label:providerLabel(provider), count:0}; });
         var key = account.id != null ? JSON.stringify(['account', account.id, session.billing]) : JSON.stringify([provider, session.account, session.billing, account.scope]);
-        increment(hostGroups, key, function() { return {label:session.account, provider:provider, count:0, billing:session.billing}; });
+        increment(hostGroups, key, function() { return {label:session.account, provider:provider, providerLabel:session.label || provider, count:0, billing:session.billing}; });
         if (hostGroups[key].billing !== session.billing) hostGroups[key].billing = null;
       });
       host.truncated = live.truncated === true || live.sessions.length > 256;

@@ -51,6 +51,8 @@ test('limit thresholds, reset, units and staleness', () => {
   assert.equal(A.reset('2026-11-01T13:30:00Z', now), 'resets in 1 h 30 min');
   assert.equal(A.reset('bad', now), ''); assert.equal(A.reset('2026-10-01T00:00:00Z', now), 'resets now');
   assert.equal(A.units(1200000), '1.2M');
+  assert.equal(A.percent(30.9, true), '30.9%');
+  assert.equal(A.percent(30.9), '31%');
 });
 test('sort, models, activity and help are safe', () => {
   assert.deepEqual(A.sorted([{name:'Z'},{name:'a'}]).map(x=>x.name), ['a','Z']);
@@ -218,6 +220,18 @@ test('hidden shared stats owner leaves visible card stats intact', () => {
   assert.deepEqual(A.visible([owner, card], false), [{...card, sharedStatsWith:''}]);
   assert.equal(A.visible([owner, card], true)[1].sharedStatsWith, 'owner');
   assert.equal(card.sharedStatsWith, 'owner');
+});
+
+test('shared stats links follow the owner display name', () => {
+  const owner = A.parse(JSON.stringify({id:'cursor', name:'Cursor', todayPrompts:1}), 'cursor', now);
+  const card = A.parse(JSON.stringify({id:'grokbot', name:'Grok Bot', sharedStatsWith:'Cursor', todayPrompts:2}), 'grokbot', now);
+  const visible = A.visible([owner, card], false);
+  assert.equal(visible[1].sharedStatsWith, 'Grok Build');
+  assert.equal(A.sharedStatsName(card, [owner, card]), 'Grok Build');
+  assert.equal(A.sharedStatsName(visible[1], visible), 'Grok Build');
+  assert.equal(card.sharedStatsWith, 'Cursor');
+  assert.equal(A.visible([owner, {...card, sharedStatsWith:'Grok Build'}], false)[1].sharedStatsWith, 'Grok Build');
+  assert.equal(A.visible([{...owner, unavailable:true}, card], false)[0].sharedStatsWith, '');
 });
 
 test('category recognizes provider in full account id', () => {
@@ -493,9 +507,9 @@ function meterFixtures() {
     limitsFetchedAt:meterNow - 3.3 * 86400000, usageStatusText:'Limits paused', authHelpText:'Run login',
     todayPrompts:0, todaySessions:0, todayTotalTokens:0, limits:[{label:'Weekly', percent:0.26, resetsAt:meterReset}]};
   const live = {id:'grok', name:'Grok', tierLabel:'SuperGrok', updatedAt:meterUpdated,
-    limitsFetchedAt:meterNow - 60000, todayPrompts:3, todaySessions:2, todayTotalTokens:150,
+    limitsFetchedAt:meterNow - 4 * 60000, todayPrompts:3, todaySessions:2, todayTotalTokens:150,
     limits:[{label:'Weekly', percent:0.3, resetsAt:meterReset}]};
-  const other = {id:'other-grok', name:'Grok', tierLabel:'Grok Pro', updatedAt:meterUpdated, hasLocalStats:false,
+  const other = {id:'other-grok', name:'Grok', tierLabel:'Grok Pro', updatedAt:meterUpdated, limitsFetchedAt:meterNow - 60000, hasLocalStats:false,
     limits:[{label:'Weekly (7-day)', percent:0.3, resetsAt:'2026-12-10T02:29:33Z'}]};
   return {cursor, bot, old, live, other};
 }
@@ -528,36 +542,65 @@ test('meter freshness uses the fetch time and ended windows hide their percent',
     limits:[{label:'Weekly', percent:0.4, resetsAt:meterReset, history:[[meterNow / 1000 - 7200, 20], [meterNow / 1000, 40]]}]});
   assert.equal(freshFetch.meterStale, false);
   assert.notEqual(freshFetch.limits[0].forecast, null);
-  const unknown = meterCard({...old, limitsFetchedAt:0});
-  assert.equal(unknown.meterAt, null);
-  assert.equal(unknown.meterAge, 'age unknown');
-  const future = meterCard({...old, limitsStale:false, limitsFetchedAt:meterNow + 3600000});
-  assert.equal(future.meterAt, meterNow);
-  assert.equal(future.meterStale, false);
+  for (const value of [0, -1, null, false, {}, [], 'not a time', '2026-12-01T00:00:00', meterNow + 3600000]) {
+    const unknown = meterCard({...old, limitsStale:false, updatedAt:meterUpdated, limitsFetchedAt:value});
+    assert.equal(unknown.meterAt, null);
+    assert.equal(unknown.meterStale, true);
+    assert.equal(unknown.meterAge, 'age unknown');
+    assert.equal(unknown.limits[0].forecast, null);
+    assert.equal(unknown.limits[0].level, '');
+  }
+  const nonFinite = A.parse('{"name":"Agent","updatedAt":"2026-12-09T12:00:00Z","limitsFetchedAt":1e400,"limits":[{"percent":96}]}', 'agent', meterNow);
+  assert.equal(nonFinite.meterAt, null);
+  assert.equal(nonFinite.meterStale, true);
+  assert.equal(nonFinite.meterAge, 'age unknown');
   const zoned = meterCard({...old, limitsStale:false, limitsFetchedAt:new Date(meterNow - 60000).toISOString()});
   assert.equal(zoned.meterAt, meterNow - 60000);
-  const noZone = meterCard({...old, limitsStale:false, limitsFetchedAt:'2026-12-01T00:00:00'});
-  assert.equal(noZone.meterAt, meterNow);
+  for (const [value, expected] of [
+    ['2026-02-29T00:00Z', Date.UTC(2026, 2, 1)],
+    ['2026-04-31T12:00Z', Date.UTC(2026, 4, 1, 12)],
+    ['2026-01-01t24:00:00.000z', Date.UTC(2026, 0, 2)],
+    ['2026-01-01T02:03:04.123456+0200', Date.UTC(2026, 0, 1, 0, 3, 4, 123)],
+    ['2026-01-01T00:00-03:30', Date.UTC(2026, 0, 1, 3, 30)],
+    [meterNow + 300000, meterNow + 300000], [meterNow + 300001, null]
+  ]) assert.equal(meterCard({...old, limitsStale:false, limitsFetchedAt:value}).meterAt, expected);
+  const {limitsFetchedAt, ...withoutFetch} = old;
+  const fallback = meterCard({...withoutFetch, limitsStale:false, updatedAt:meterUpdated});
+  assert.equal(fallback.meterAt, meterNow);
+  assert.equal(fallback.meterStale, false);
+  const futureUpdated = meterCard({...withoutFetch, limitsStale:false, updatedAt:new Date(meterNow + 3600000).toISOString()});
+  assert.equal(futureUpdated.meterAt, null);
+  assert.equal(futureUpdated.meterStale, true);
+  assert.equal(futureUpdated.meterAge, 'age unknown');
+  const staleWithoutFetch = meterCard({...withoutFetch, limitsStale:true, updatedAt:meterUpdated});
+  assert.equal(staleWithoutFetch.meterAt, null);
   const ended = meterCard({...old, limits:[{label:'Weekly', percent:0.26, resetsAt:'2026-12-09T11:59:59Z'}]});
   assert.equal(ended.limits[0].percent, null);
   assert.equal(ended.limits[0].reset, 'window ended');
   assert.equal(ended.limits[0].forecast, null);
 });
 
-test('same-meter cards fold fresh reports and disclose an old reading', () => {
+test('same-meter cards fold fresh reports and keep the stale reading visible', () => {
   const {cursor, bot, old} = meterFixtures();
   const input = [cursor, bot, old].map(meterCard);
+  const expected = JSON.stringify(A.fold(input));
   for (const order of permutations(input)) {
     const folded = A.fold(order);
-    assert.equal(folded.length, 1);
+    assert.equal(JSON.stringify(folded), expected);
+    assert.equal(folded.length, 2);
     assert.equal(folded[0].name, 'Grok Build');
     assert.equal(folded[0].limits.length, 2);
     assert.equal(folded[0].meterStale, false);
-    assert.deepEqual(folded[0].alsoReportedAs.map(report => report.name), ['Grok Bot', 'Grok']);
-    assert.equal(folded[0].alsoReportedAs[1].age, '3 d');
-    assert.equal(folded[0].alsoReportedAs[1].stale, true);
+    assert.deepEqual(folded[0].alsoReportedAs.map(report => report.name), ['Grok Bot']);
+    assert.equal(folded[1].name, 'Grok');
+    assert.equal(folded[1].meterAge, '3 d');
+    assert.equal(folded[1].meterStale, true);
+    assert.equal(folded[1].limits[0].percent, 26);
+    assert.equal(folded[1].limits[0].stale, true);
+    assert.equal(folded[1].limits[0].forecast, null);
+    assert.equal(folded[1].limits[0].level, '');
     assert.equal(folded[0].origin, input[0]);
-    assert.doesNotMatch(JSON.stringify(folded), /Cursor|26%/);
+    assert.doesNotMatch(folded.map(card => card.name).join(' '), /Cursor/);
   }
 });
 
@@ -593,12 +636,41 @@ test('fold rejects ambiguous, incompatible, ended and account-owned meters', () 
   const changed = (percent, reset = meterReset) => ({...live, limits:[{label:'Weekly', percent, resetsAt:reset}]});
   assert.equal(compare({...one, limitsFetchedAt:meterNow - 5 * 60000}, {...changed(0.4), limitsFetchedAt:meterNow}), 2);
   assert.equal(compare(one, {...changed(0.4), limitsFetchedAt:meterNow - 20 * 60000}), 2);
+  assert.equal(compare({...one, limitsFetchedAt:meterNow - 20 * 60000}, {...changed(0.30899241603466954), limitsFetchedAt:meterNow}), 2);
+  assert.equal(compare({...one, limitsFetchedAt:meterNow - 2000}, {...changed(0.30899241603466954), limitsFetchedAt:meterNow}), 1);
+  assert.equal(compare({...one, limitsFetchedAt:meterNow - 15 * 60000}, {...changed(0.30899241603466954), limitsFetchedAt:meterNow}), 1);
+  assert.equal(compare({...one, limitsFetchedAt:meterNow - 15 * 60000 - 1}, {...changed(0.30899241603466954), limitsFetchedAt:meterNow}), 2);
+  assert.equal(compare(one, {...changed(0.308), limitsFetchedAt:meterNow}), 1);
+  assert.equal(compare(one, {...changed(0.3079), limitsFetchedAt:meterNow}), 2);
+  const whole = {...one, limits:[{...one.limits[0], percent:0.3}]};
+  assert.equal(compare(whole, {...changed(0.31), limitsFetchedAt:meterNow}), 1);
+  assert.equal(compare(whole, {...changed(0.311), limitsFetchedAt:meterNow}), 2);
+  assert.equal(compare({...one, limitsStale:true, limits:[{...one.limits[0], percent:0.05}]}, changed(0.30899241603466954)), 2);
+  const parsedFresh = meterCard(one), parsedStale = meterCard({...one, limitsStale:true});
+  assert.equal(A.sameLimit(parsedFresh.limits[0], parsedStale.limits[0], parsedFresh.meterAt, parsedStale.meterAt), false);
+  assert.equal(A.sameLimit(parsedStale.limits[0], parsedFresh.limits[0], parsedStale.meterAt, parsedFresh.meterAt), false);
+  for (const at of [meterNow - 1000, meterNow - 120000]) {
+    const stale = {...one, limitsStale:true, limitsFetchedAt:at};
+    const fresh = {...changed(0.30899241603466954), limitsFetchedAt:meterNow - 60000};
+    for (const order of permutations([meterCard(stale), meterCard(fresh)])) {
+      assert.equal(A.fold(order).length, 2);
+    }
+  }
+  const oldLow = {...cursor, limitsFetchedAt:meterNow - 90 * 60000,
+    limits:cursor.limits.map(limit => ({...limit, percent:0.2}))};
+  const freshCritical = {...changed(0.96), limitsFetchedAt:meterNow};
+  const separate = A.fold([meterCard(oldLow), meterCard(freshCritical)]);
+  assert.equal(separate.length, 2);
+  assert.equal(separate.find(card => card.name === 'Grok').limits[0].level, 'Critical');
   const minute = '2026-12-10T02:29:00Z';
   assert.equal(compare({...one, limits:[{...one.limits[0], resetsAt:minute}]}, changed(0.307, minute)), 2);
   const preciseMinute = '2026-12-10T02:29:00.000Z';
   const coarseSecond = '2026-12-10T02:28:59Z';
   assert.equal(compare({...one, limits:[{...one.limits[0], resetsAt:preciseMinute}]}, changed(0.3095, coarseSecond)), 2);
-  assert.equal(compare({...one, limits:[{...one.limits[0], resetsAt:minute}]}, changed(0.30899241603466954, minute)), 1);
+  const sameFraction = A.fold([meterCard({...one, limits:[{...one.limits[0], resetsAt:minute}]}), meterCard(changed(0.30899241603466954, minute))]);
+  assert.equal(sameFraction.length, 1);
+  assert.equal(sameFraction[0].name, 'Grok');
+  assert.equal(sameFraction[0].alsoReportedAs[0].name, 'Grok Build');
   const extra = {...changed(0.3), limitsStale:true, limitsFetchedAt:meterNow - 3 * 86400000,
     limits:[changed(0.3).limits[0], {label:'Monthly', percent:0.7, resetsAt:'2026-12-20T01:02:03Z'}]};
   assert.equal(compare(one, extra), 2);
@@ -612,13 +684,80 @@ test('fold rejects ambiguous, incompatible, ended and account-owned meters', () 
   assert.strictEqual(A.fold([untouched])[0], untouched);
 });
 
+test('fold prefers more limits and then local data over a newer report', () => {
+  const {cursor, bot, live, other} = meterFixtures();
+  const two = meterCard(cursor), one = meterCard(bot);
+  const expected = JSON.stringify(A.fold([two, one]));
+  for (const order of permutations([two, one])) {
+    const folded = A.fold(order);
+    assert.equal(JSON.stringify(folded), expected);
+    assert.equal(folded.length, 1);
+    assert.equal(folded[0].name, 'Grok Build');
+    assert.equal(folded[0].limits.length, 2);
+    assert.deepEqual(folded[0].alsoReportedAs.map(report => report.name), ['Grok Bot']);
+  }
+  const withLocal = meterCard(live), withoutLocal = meterCard(other);
+  const localExpected = JSON.stringify(A.fold([withLocal, withoutLocal]));
+  for (const order of permutations([withLocal, withoutLocal])) {
+    const folded = A.fold(order);
+    assert.equal(JSON.stringify(folded), localExpected);
+    assert.equal(folded.length, 1);
+    assert.equal(folded[0].name, 'Grok');
+    assert.equal(folded[0].tier, 'SuperGrok');
+    assert.equal(folded[0].tokens, 150);
+    assert.deepEqual(folded[0].alsoReportedAs.map(report => report.name), ['Grok (other-grok)']);
+  }
+});
+
+test('fold counts local counts, models and activity as real data', () => {
+  const {other} = meterFixtures();
+  const withoutLocal = meterCard(other);
+  for (const stats of [
+    {todayPrompts:1}, {todaySessions:1}, {todayTotalTokens:1},
+    {todayTokensByModel:{model:0}}, {recentDays:[{date:meterUpdated.slice(0, 10), messageCount:1}]}
+  ]) {
+    const withLocal = meterCard({...other, ...stats, id:'grok', limitsFetchedAt:meterNow - 4 * 60000});
+    const expected = JSON.stringify(A.fold([withLocal, withoutLocal]));
+    for (const order of permutations([withLocal, withoutLocal])) {
+      const folded = A.fold(order);
+      assert.equal(JSON.stringify(folded), expected);
+      assert.equal(folded.length, 1);
+      assert.equal(folded[0].id, 'grok');
+      assert.equal(folded[0].alsoReportedAs[0].name, 'Grok (other-grok)');
+    }
+  }
+});
+
+test('fold uses freshness, reading time, display name and id as ordered tie-breakers', () => {
+  const {cursor, bot} = meterFixtures();
+  const stale = meterCard({...cursor, limitsStale:true});
+  const fresh = meterCard(bot);
+  for (const order of permutations([stale, fresh])) {
+    assert.deepEqual(A.fold(order).map(card => card.name), ['Grok Bot', 'Grok Build']);
+  }
+  const earlier = meterCard({...bot, id:'earlier', name:'Alpha', limitsFetchedAt:meterNow - 120000});
+  const later = meterCard({...bot, id:'later', name:'Zeta', limitsFetchedAt:meterNow - 60000});
+  for (const order of permutations([earlier, later])) assert.equal(A.fold(order)[0].name, 'Zeta');
+  const namedFirst = meterCard({...bot, id:'z', name:'Alpha'});
+  const namedLast = meterCard({...bot, id:'a', name:'Zeta'});
+  for (const order of permutations([namedFirst, namedLast])) assert.equal(A.fold(order)[0].name, 'Alpha');
+  const idFirst = meterCard({...bot, id:'a', name:'Same'});
+  const idLast = meterCard({...bot, id:'z', name:'Same'});
+  for (const order of permutations([idFirst, idLast])) {
+    const folded = A.fold(order);
+    assert.equal(folded.length, 1);
+    assert.equal(folded[0].id, 'a');
+    assert.equal(folded[0].alsoReportedAs[0].name, 'Same (z)');
+  }
+});
+
 test('fold uses stars and never chains through an absorbed report', () => {
   const {cursor, bot, live} = meterFixtures();
-  const one = meterCard({...cursor, limitsFetchedAt:meterNow-180000,
+  const one = meterCard({...cursor, limitsFetchedAt:meterNow-58000,
     limits:cursor.limits.map(limit => ({...limit, percent:0.3}))});
   const middle = meterCard({...bot, limitsFetchedAt:meterNow-60000,
     limits:[{...bot.limits[0], percent:0.309}]});
-  const end = meterCard({...live, limitsFetchedAt:meterNow-58000,
+  const end = meterCard({...live, limitsFetchedAt:meterNow-180000,
     limits:[{...live.limits[0], percent:0.318}]});
   const expected = JSON.stringify(A.fold([one, middle, end]));
   for (const order of permutations([one, middle, end])) {
@@ -632,7 +771,7 @@ test('fold uses stars and never chains through an absorbed report', () => {
   }
 });
 
-test('a just-ended older reading can match a newer open reset within one second', () => {
+test('a just-ended reading cannot fold with an open reset within one second', () => {
   const {live, other} = meterFixtures();
   const earlier = meterCard({...other, limitsFetchedAt:meterNow-120000,
     limits:[{label:'Weekly', percent:0.3, resetsAt:new Date(meterNow-400).toISOString()}]});
@@ -641,9 +780,9 @@ test('a just-ended older reading can match a newer open reset within one second'
   assert.equal(earlier.limits[0].percent, null);
   assert.equal(earlier.limits[0].reset, 'window ended');
   const folded = A.fold([earlier, newer]);
-  assert.equal(folded.length, 1);
+  assert.equal(folded.length, 2);
   assert.equal(folded[0].limits[0].percent, 30);
-  assert.equal(folded[0].alsoReportedAs[0].name, 'Grok (other-grok)');
+  assert.equal(folded[1].limits[0].percent, null);
 });
 
 test('fold disambiguates visible names without mutating input cards', () => {

@@ -202,6 +202,12 @@ Mainframe is a community project: issues, fixes, hardware support and design ide
 
 Overview has Systems, Storage and Agents views. Collectors run independently for all machines while Overview is open. Select a machine card to open its dashboard.
 
+### Supported agents
+
+- Configured Claude and Codex accounts, plus every Omarchy usage record.
+- **Grok Build (formerly Cursor)** from the Omarchy `cursor` record and `cursor-agent` process.
+- Running now detects `claude`, `codex`, `gemini`, `qwen`, `qwen-code`, `grok`, `cursor-agent`, `opencode`, `aider`, and `crush` processes.
+
 ### Connect other machines
 
 Add each machine in settings or in `$XDG_CONFIG_HOME/mainframe/hosts.json`. Each needs SSH key login with `BatchMode` and no password prompt. It also needs `python3` on the host. See [Monitor your other machines](#monitor-your-other-machines) for a complete example, connection details and Linux, macOS and WSL notes.
@@ -252,7 +258,7 @@ For command accounts, `percent` is on a 0–100 scale: `55` means 55%. Omarchy c
 
 Records refresh every ten minutes while Mainframe runs. On opening Agents, Omarchy collector records older than one minute also refresh, except for providers covered by a Mainframe account or disabled in the Omarchy agents widget. Press `r` to force a refresh. Existing Omarchy usage files also appear. Unavailable providers are hidden unless enabled in Display settings.
 
-Grok Build (formerly Cursor) uses the Omarchy `cursor` usage record and the `cursor-agent` CLI process key. Mainframe shows the name Grok Build while keeping those keys unchanged.
+Mainframe keeps the Omarchy record and process keys unchanged.
 
 ### Per-account usage across machines
 
@@ -349,7 +355,7 @@ python3 mainframe/config_manager.py refresh
 | Value at API prices | The same transcript scan, priced at API list rates |
 | Running now | Process scan on each reporting machine |
 
-When multiple reports match the same meter, Mainframe shows the meter once and names the other reports on the card. A report with local activity keeps its own card and points to the shared meter. These matches use the reset time and reading values, so the note makes the match visible.
+When multiple reports match the same meter, Mainframe shows the meter once and names the other reports on the card. A report with local activity keeps its own card and points to the shared meter. A match requires fresh readings taken within 15 minutes that agree and have a matching future reset. Older readings stay visible on their own cards with their age.
 
 Limit readings older than two hours, or marked stale by the source, show their last reading age. Stale readings do not produce forecasts or warning colours. A window that has ended shows no percentage.
 

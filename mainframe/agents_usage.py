@@ -5,6 +5,7 @@ import hashlib
 import math
 import os
 from pathlib import Path
+import re
 import sys
 import stat
 import time
@@ -176,7 +177,7 @@ def updated_timestamp(value):
     except (ValueError, OverflowError, OSError):
         return None
 
-def match_strength(d, o):
+def match_strength(d, o, reject_different_ids=False):
     if not d or not o or str(d.get('provider') or '').casefold() != str(o.get('provider') or '').casefold():
         return 0
     if d.get('id') and d.get('id') == o.get('id'):
@@ -187,8 +188,7 @@ def match_strength(d, o):
     except (ValueError, OSError):
         pass
     if d.get('name') and str(d['name']).casefold() == str(o.get('name', '')).casefold():
-        first, second = updated_timestamp(d.get('updatedAt')), updated_timestamp(o.get('updatedAt'))
-        if d.get('id') and o.get('id') and d['id'] != o['id'] and first is not None and second is not None and abs(first - second) <= 86400:
+        if reject_different_ids and d.get('id') and o.get('id') and d['id'] != o['id']:
             return 0
         return 1
     return 0
@@ -214,7 +214,7 @@ def find(i):
 
 for pos, i in enumerate(unmatched):
     for j in unmatched[:pos]:
-        if match_strength(identities[i], identities[j]):
+        if match_strength(identities[i], identities[j], reject_different_ids=True):
             parents[find(i)] = find(j)
 for i in unmatched:
     groups.setdefault(find(i), []).append(i)
@@ -382,8 +382,34 @@ def _history_reset(value):
 def _history_fetched(value, now):
     if _history_number(value) and value > 0:
         stamp = value / 1000
+    elif isinstance(value, str):
+        # Match the ISO form accepted by fetchTime in lib/agents.js.  Date.parse
+        # also accepts day overflow and 24:00, so normalize those in UTC.
+        match = re.fullmatch(r'(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)(?::(\d\d)(?:\.(\d+))?)?(Z|[+-]\d\d:?\d\d)',
+                             value, re.IGNORECASE | re.ASCII)
+        if not match:
+            return None
+        year, month, day, hour, minute, second, fraction, zone = match.groups()
+        year, month, day, hour, minute, second = map(int, (year, month, day, hour, minute, second or '0'))
+        if not (1 <= month <= 12 and 1 <= day <= 31 and hour <= 24 and minute <= 59 and second <= 59):
+            return None
+        if hour == 24 and (minute or second or any(char != '0' for char in fraction or '')):
+            return None
+        offset = 0
+        if zone.upper() != 'Z':
+            zone_hours, zone_minutes = int(zone[1:3]), int(zone[-2:])
+            if zone_hours > 23 or zone_minutes > 59:
+                return None
+            offset = (zone_hours * 60 + zone_minutes) * (1 if zone[0] == '+' else -1)
+        try:
+            parsed = datetime.datetime(year, month, 1, tzinfo=datetime.timezone.utc)
+            parsed += datetime.timedelta(days=day - 1, hours=hour, minutes=minute - offset,
+                                         seconds=second, milliseconds=int((fraction or '')[:3].ljust(3, '0')))
+            stamp = parsed.timestamp()
+        except (ValueError, OverflowError, OSError):
+            return None
     else:
-        stamp = _history_reset(value)
+        return None
     return stamp if stamp is not None and stamp > 0 and stamp <= now + 300 else None
 
 
@@ -472,9 +498,9 @@ def _update_usage_history(merged, now):
                 json.dumps(record, allow_nan=False)
             except (ValueError, TypeError, OverflowError):
                 continue
-            updated = _history_updated(record.get('updatedAt'))
-            fetched = _history_fetched(record.get('limitsFetchedAt'), now)
-            observed = fetched if fetched is not None else updated
+            has_fetch_time = 'limitsFetchedAt' in record
+            observed = (_history_fetched(record['limitsFetchedAt'], now) if has_fetch_time
+                        else _history_updated(record.get('updatedAt')))
             sample_time = now if observed is None else observed
             labels_seen = {}
             for limit in record['limits']:
@@ -494,7 +520,7 @@ def _update_usage_history(merged, now):
                 samples = clean.get(key, [])
                 percent = limit.get('percent')
                 reset = _history_reset(limit.get('resetsAt'))
-                if (record.get('limitsStale') is not True and sample_time <= now and
+                if (record.get('limitsStale') is not True and (not has_fetch_time or observed is not None) and sample_time <= now and
                         _history_number(percent) and 0 <= percent <= 100 and
                         (observed is None or not samples or sample_time > samples[-1]['time'])):
                     if samples:

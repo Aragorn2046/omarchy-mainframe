@@ -1,4 +1,5 @@
 import json
+import datetime
 import itertools
 import io
 import os
@@ -15,6 +16,41 @@ sys.path.insert(0, str(SCRIPT.parent))
 import config_manager
 
 class UsageFilesTest(unittest.TestCase):
+    def test_explicit_invalid_fetch_time_does_not_create_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            usage = root / 'state/omarchy/agents/usage'
+            usage.mkdir(parents=True)
+            path = usage / 'sample.json'
+            history = root / 'state/mainframe/usage-history.json'
+            now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+            previous = now - datetime.timedelta(minutes=1)
+            record = {'id':'sample', 'name':'Sample', 'provider':'grok',
+                      'updatedAt':previous.isoformat(), 'limitsFetchedAt':0,
+                      'limits':[{'label':'Weekly', 'percent':0.4}]}
+            env = dict(os.environ, XDG_STATE_HOME=str(root / 'state'), XDG_CACHE_HOME=str(root / 'cache'))
+            def read():
+                path.write_text(json.dumps(record))
+                output = subprocess.run([sys.executable, str(SCRIPT)], env=env, capture_output=True, text=True, check=True)
+                return json.loads(json.loads(output.stdout)[0]['raw'])['limits'][0]['history']
+
+            self.assertEqual(read(), [])
+            self.assertFalse(history.exists())
+            del record['limitsFetchedAt']
+            expected = [[previous.timestamp(), 40]]
+            self.assertEqual(read(), expected)
+            saved = json.loads(history.read_text())
+            record.update(updatedAt=now.isoformat(), limitsFetchedAt=0)
+            record['limits'][0]['percent'] = 0.8
+            self.assertEqual(read(), expected)
+            self.assertEqual(json.loads(history.read_text()), saved)
+            record['limitsFetchedAt'] = (now.timestamp() - 1) * 1000
+            expected.append([now.timestamp() - 1, 80])
+            self.assertEqual(read(), expected)
+            record.update(limitsStale=True, limitsFetchedAt=now.timestamp() * 1000)
+            record['limits'][0]['percent'] = 0.9
+            self.assertEqual(read(), expected)
+
     def test_depth_limit_precedes_json_parser_and_ignores_string_brackets(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -193,7 +229,7 @@ class UsageFilesTest(unittest.TestCase):
     def test_unconfigured_records_merge_transitively_in_every_order(self):
         records = [
             {'id': 'a', 'name': 'One', 'provider': 'example', 'updatedAt': '1'},
-            {'id': 'b', 'name': 'Two', 'provider': 'example', 'updatedAt': '2'},
+            {'name': 'Two', 'provider': 'example', 'updatedAt': '2'},
             {'id': 'a', 'name': 'Two', 'provider': 'example', 'updatedAt': '3'},
         ]
         runner = '''import os, runpy, sys
@@ -206,7 +242,7 @@ os.scandir = Ordered
 runpy.run_path(sys.argv[1], run_name="__main__")
 '''
         for order in itertools.permutations(records):
-            with self.subTest(order=[(r['id'], r['name']) for r in order]), tempfile.TemporaryDirectory() as tmp:
+            with self.subTest(order=[(r.get('id'), r['name']) for r in order]), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp); usage = root / 'state/omarchy/agents/usage'; usage.mkdir(parents=True)
                 for index, record in enumerate(order):
                     (usage / f'{index}.json').write_text(json.dumps(record))
@@ -214,7 +250,7 @@ runpy.run_path(sys.argv[1], run_name="__main__")
                 result = subprocess.run(['python3', '-c', runner, str(SCRIPT)], env=env, capture_output=True, text=True, check=True)
                 self.assertEqual([json.loads(item['raw']) for item in json.loads(result.stdout)], [records[2]])
 
-    def test_recent_different_ids_with_same_name_remain_independent(self):
+    def test_different_ids_with_same_name_remain_independent_at_any_age(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); usage = root / 'state/omarchy/agents/usage'; usage.mkdir(parents=True)
             first = {'id':'grok', 'name':'Grok', 'updatedAt':'2026-12-09T12:00:00Z',
@@ -229,10 +265,26 @@ runpy.run_path(sys.argv[1], run_name="__main__")
             def read():
                 result = subprocess.run([sys.executable, str(SCRIPT)], env=env, capture_output=True, text=True, check=True)
                 return [json.loads(item['raw']) for item in json.loads(result.stdout)]
-            self.assertEqual({record['id'] for record in read()}, {'grok', 'other-grok'})
-            second['updatedAt'] = '2026-12-06T12:00:00Z'
-            (usage / 'other-grok.json').write_text(json.dumps(second))
-            self.assertEqual([record['id'] for record in read()], ['grok'])
+            for updated in ('2026-12-09T13:00:00+01:00', '2026-12-06T12:00:00Z', '2030-01-01T00:00:00Z', None, 'invalid'):
+                with self.subTest(updated=updated):
+                    second['updatedAt'] = updated
+                    (usage / 'other-grok.json').write_text(json.dumps(second))
+                    self.assertEqual({record['id'] for record in read()}, {'grok', 'other-grok'})
+
+    def test_configured_anchor_matches_same_name_with_different_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); usage = root / 'state/omarchy/agents/usage'; cache = root / 'cache/mainframe/agents'
+            usage.mkdir(parents=True); cache.mkdir(parents=True)
+            configured = {'id':'configured', 'name':'Shared', 'provider':'example', 'updatedAt':'2026-12-09T12:00:00Z'}
+            source = {'id':'omarchy', 'name':'Shared', 'provider':'example', 'updatedAt':'2026-12-09T12:01:00Z', 'data':'newer'}
+            (cache / 'configured.json').write_text(json.dumps(configured))
+            (usage / 'omarchy.json').write_text(json.dumps(source))
+            env = dict(os.environ, HOME=str(root), XDG_STATE_HOME=str(root / 'state'), XDG_CACHE_HOME=str(root / 'cache'))
+            result = subprocess.run([sys.executable, str(SCRIPT)], env=env, capture_output=True, text=True, check=True)
+            records = [json.loads(item['raw']) for item in json.loads(result.stdout)]
+            self.assertEqual(len(records), 1)
+            self.assertEqual(records[0]['id'], 'configured')
+            self.assertEqual(records[0]['data'], 'newer')
 
     def test_freshness_compares_timezones_as_instants(self):
         with tempfile.TemporaryDirectory() as tmp:
