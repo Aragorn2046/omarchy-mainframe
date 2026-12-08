@@ -188,9 +188,11 @@ TestCase {
   function driveRow(used, label, bus) {
     return {label:label || "Main disk", bus:bus || "Internal", used:used, total:1000}
   }
-  function machine(drives, i, status) {
+  function machine(drives, i, status, coreCount) {
+    var cores = []
+    for (var c = 0; c < (coreCount || 0); c++) cores.push({percent:(c * 7) % 101})
     return {name:"Machine " + i, status:status || "connected", badge:"Linux", index:i,
-            view:{cpu:{percentText:"23%", tempText:"47°C", tempLevel:"normal", history:[10,23], cores:[]},
+            view:{cpu:{percentText:"100%", tempText:"95°C", tempLevel:"hot", history:[10,23,100], cores:cores},
                   mem:{usedText:"2 GB", fraction:0.5, swapText:"0"}, filesystems:drives}}
   }
   function test_drive_rows_cues_and_refresh() {
@@ -249,6 +251,93 @@ TestCase {
       }
     }
   }
+  function test_drive_columns_align_across_cards() {
+    var sizes = [{w:1520,h:887}, {w:872,h:513}]
+    for (var styleIndex = 0; styleIndex < 2; styleIndex++) {
+      style.settings = {style:styleIndex ? "cyberpunk" : "classic", cyber:{}}
+      for (var s = 0; s < sizes.length; s++) {
+        test.width = sizes[s].w; test.height = sizes[s].h
+        var large = {label:"An exceptionally long disk name to elide in the middle", bus:"Thunderbolt USB docking station", used:999 * 1024 * 1024 * 1024, total:1024 * 1024 * 1024 * 1024}
+        var first = machine([driveRow(100, "X"), large], 0)
+        var second = machine([driveRow(950, "Backup", "USB")], 1)
+        second.view.cpu.percentText = "9%"
+        overview.rows = [first, second]
+        wait(30)
+        compare(overview.checkLayout(), 0)
+        var cards = findChild(overview, "overview-repeater"), baseline = null
+        for (var i = 0; i < cards.count; i++) {
+          var drives = findChild(cards.itemAt(i), "overview-drives-repeater")
+          for (var d = 0; d < drives.count; d++) {
+            var row = drives.itemAt(d)
+            var label = findChild(row, "overview-drive-label")
+            var group = findChild(row, "overview-drive-label-group")
+            var meter = findChild(row, "overview-drive-meter")
+            var usage = findChild(row, "overview-drive-usage")
+            var start = meter.mapToItem(overview, 0, 0).x
+            var end = meter.mapToItem(overview, meter.width, 0).x
+            verify(label.width >= overview.driveMinimumLabelWidth - 1)
+            verify(group.width >= overview.driveMinimumLabelWidth)
+            verify(meter.width >= 40)
+            verify(!usage.truncated && usage.paintedWidth <= usage.width + 1)
+            if (baseline === null) baseline = {start:start, end:end, usage:usage.width}
+            else {
+              verify(Math.abs(start - baseline.start) < 1)
+              verify(Math.abs(end - baseline.end) < 1)
+              compare(usage.width, baseline.usage)
+            }
+          }
+        }
+      }
+    }
+  }
+  function test_cpu_layout_budgets() {
+    var sizes = [{w:1520,h:887}, {w:872,h:513}]
+    for (var styleIndex = 0; styleIndex < 2; styleIndex++) {
+      style.settings = {style:styleIndex ? "cyberpunk" : "classic", cyber:{}}
+      for (var s = 0; s < sizes.length; s++) {
+        test.width = sizes[s].w; test.height = sizes[s].h
+        overview.rows = [machine([driveRow(950, "Local", "USB")], 0, "connected", 16),
+                         machine([driveRow(850, "Remote", "USB")], 1, "connected", 64)]
+        wait(30)
+        compare(overview.checkLayout(), 0, "style=" + styleIndex + " size=" + sizes[s].w)
+        var cards = findChild(overview, "overview-repeater")
+        for (var i = 0; i < cards.count; i++) {
+          var card = cards.itemAt(i), cpu = findChild(card, "overview-cpu")
+          var row = findChild(card, "overview-cpu-row"), value = findChild(card, "overview-cpu-value")
+          var temp = findChild(card, "overview-cpu-temperature"), spark = findChild(card, "overview-cpu-sparkline")
+          var strip = findChild(card, "overview-core-strip"), cores = findChild(card, "overview-cores-repeater")
+          compare(cores.count, i ? 64 : 16)
+          verify(temp.visible && temp.text.indexOf("95°C") >= 0)
+          verify(!value.truncated && value.width >= value.implicitWidth - 1)
+          verify(value.x + value.width <= row.width + 1)
+          verify(spark.width > 0 && spark.height > 0)
+          verify(strip.x + strip.width <= cpu.width + 1)
+          verify(strip.childrenRect.x + strip.childrenRect.width <= strip.width + 1)
+        }
+      }
+    }
+  }
+  function test_cpu_overflow_detector() {
+    overview.rows = [machine([driveRow(500)], 0, "connected", 16)]
+    wait(30)
+    var card = findChild(overview, "overview-machine-card")
+    var row = findChild(card, "overview-cpu-row"), spark = findChild(card, "overview-cpu-sparkline")
+    var strip = findChild(card, "overview-core-strip"), cores = findChild(card, "overview-cores-repeater")
+    compare(overview.checkLayout(), 0)
+    var old = row.width
+    row.width = 5
+    verify(overview.checkLayout() > 0)
+    row.width = old
+    old = spark.height
+    spark.height = 0
+    verify(overview.checkLayout() > 0)
+    spark.height = old
+    var bar = cores.itemAt(cores.count - 1)
+    old = bar.width
+    bar.width = strip.width + 5
+    verify(overview.checkLayout() > 0)
+    bar.width = old
+  }
   function test_overflow_detector_rejects_bad_card_and_row() {
     overview.rows = [machine([driveRow(950, "Drive", "USB")], 0)]
     wait(30)
@@ -262,17 +351,41 @@ TestCase {
     card.height = 10
     verify(overview.checkLayout() > 0)
   }
+  function test_drive_overflow_reasons() {
+    overview.rows = [machine([driveRow(950, "Drive", "USB")], 0)]
+    wait(30)
+    var row = findChild(overview, "overview-drive-row")
+    var group = findChild(row, "overview-drive-label-group")
+    var meter = findChild(row, "overview-drive-meter")
+    var usage = findChild(row, "overview-drive-usage")
+    var old = group.width
+    group.width = 20
+    verify(row.layoutFailures().indexOf("label too narrow") >= 0)
+    group.width = old
+    old = row.width
+    row.width = group.width + usage.width + 12 + 20
+    verify(row.layoutFailures().indexOf("meter too narrow") >= 0)
+    row.width = old
+    old = usage.width
+    usage.width = 5
+    verify(row.layoutFailures().some(function(reason) { return reason.indexOf("usage truncated") === 0 }))
+    usage.width = old
+    old = group.x
+    group.x = row.width
+    verify(row.layoutFailures().indexOf("row bounds") >= 0)
+    group.x = old
+  }
   function test_storage_link_only_opens_storage() {
-    overview.rows = [machine([], 0), machine([], 1)]
+    overview.rows = [machine([], 1), machine([], 0)]
     wait(30)
     var rep = findChild(overview, "overview-repeater")
-    var link = findChild(rep.itemAt(0), "overview-storage-open")
+    var link = findChild(rep.itemAt(1), "overview-storage-open")
     verify(link.visible)
     mouseClick(link, link.width / 2, link.height / 2)
     compare(storageOpened, 1)
     compare(selected, -1)
-    verify(!findChild(rep.itemAt(1), "overview-storage-open").visible)
-    mouseClick(rep.itemAt(0), 30, 20)
+    verify(!findChild(rep.itemAt(0), "overview-storage-open").visible)
+    mouseClick(rep.itemAt(1), 30, 20)
     compare(selected, 0)
   }
 

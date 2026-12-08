@@ -1302,7 +1302,7 @@ PY
 fi
 
 if [[ "${MAINFRAME_SMOKE_SKIP_STORAGE:-}" == "1" ]]; then
-  echo "storage shutdown: SKIP (MAINFRAME_SMOKE_SKIP_STORAGE=1: no scannable disk in this environment)"
+  echo "storage shutdown and drill-in: SKIP (MAINFRAME_SMOKE_SKIP_STORAGE=1: no scannable disk in this environment)"
 else
   echo "== storage shutdown =="
   # The shutdown test needs a short Unix socket path. Keep temporary files
@@ -1316,6 +1316,13 @@ else
     echo "storage shutdown: pass"
   else
     echo "storage shutdown: FAIL"
+    fail=1
+  fi
+  echo "== storage drill-in =="
+  if TMPDIR="$storage_tmpdir" python3 "$ROOT/mainframe/tests/storage-smoke.py"; then
+    echo "storage drill-in: pass"
+  else
+    echo "storage drill-in: FAIL"
     fail=1
   fi
 fi

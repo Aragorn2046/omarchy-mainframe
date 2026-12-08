@@ -282,11 +282,24 @@ test('legacy overview and Storage routing stay local to Overview', () => {
   assert.doesNotMatch(source, /\bFleetStorage\s*\{/);
   assert.match(source, /model:\s*\["systems", "agents"\]/);
   assert.match(source, /systemsView\.openStorage\(\)/);
-  for (const key of ['s', 'd', 'a', 'Tab', 'Shift+Tab']) {
+  for (const key of ['s', 'd', 'a', 'Tab', 'Shift+Tab', 'Backtab']) {
     const block = shortcutBlocks(source).find(item => sequences(item).includes(key));
     const enabled = block.match(/enabled:\s*([^;\n]+)/)?.[1] || '';
-    assert.match(enabled, /shell\.page === "overview"/, key);
-    assert.match(enabled, /!shell\.storageOpen/, key);
+    const handler = block.match(/onActivated:\s*([^\n]+)/)?.[1] || '';
+    assert.doesNotMatch(enabled, /shell\.page|shell\.storageOpen/, key);
+    assert.match(handler, /shell\.page === "overview"/, key);
+    assert.match(handler, /!shell\.storageOpen/, key);
+    const calls = [];
+    const shell = {settingsOpen:false, storageOpen:false, page:'machine',
+      setOverviewView(value) { calls.push(value); }, cycleOverview(value) { calls.push(value); }};
+    const activate = new Function('shell', handler);
+    activate(shell);
+    shell.page = 'overview'; shell.storageOpen = true;
+    activate(shell);
+    assert.equal(calls.length, 0, key);
+    shell.storageOpen = false;
+    activate(shell);
+    assert.equal(calls.length, 1, key);
   }
   const scanner = {running:false, command:[]};
   const state = {page:'overview', selectedIndex:2, quitting:false, storageOpen:false, storageError:'', storageProgress:{},
@@ -304,4 +317,14 @@ test('legacy overview and Storage routing stay local to Overview', () => {
   state.page = 'machine';
   run.startStorage(false);
   assert.equal(scanner.running, false);
+});
+
+test('Overview Storage link belongs to the local machine, independent of row position', () => {
+  const source = read('../OverviewView.qml');
+  const storage = source.match(/id:\s*storageLink[\s\S]*?visible:\s*([^\n]+)/);
+  assert.ok(storage);
+  assert.equal(storage[1].trim(), 'card.modelData.index === 0');
+  const visible = new Function('card', `return ${storage[1]};`);
+  assert.equal(visible({index:0, modelData:{index:7}}), false);
+  assert.equal(visible({index:1, modelData:{index:0}}), true);
 });

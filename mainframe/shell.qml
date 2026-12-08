@@ -561,11 +561,21 @@ ShellRoot {
     console.log("ACTIVE tab=" + displayTabIndex() + " selected=" + selectedIndex + " highlighted=" + highlighted)
   }
 
+  function smokeStorageAfterRemote() {
+    if (String(Quickshell.env("MAINFRAME_SMOKE_STORAGE_FROM_REMOTE") || "") !== "1") return
+    Qt.callLater(function() {
+      console.log("STORAGE_REMOTE page=" + shell.page + " selected=" + shell.selectedIndex)
+      shell.selectTab(0)
+      console.log("STORAGE_OVERVIEW page=" + shell.page + " selected=" + shell.selectedIndex + " local=" + (shell.storageLocal ? 1 : 0))
+      systemsView.openStorage()
+    })
+  }
+
   function maybeSmokeTab() {
     if (!smokeMode || smokeTabApplied) return
     if (smokeWantName) {
       for (var i = 0; i < tabs.length; i++) {
-        if (tabs[i].name === smokeWantName) { smokeTabApplied = true; selectTab(i); Qt.callLater(logActiveTab); return }
+        if (tabs[i].name === smokeWantName) { smokeTabApplied = true; selectTab(i); Qt.callLater(logActiveTab); smokeStorageAfterRemote(); return }
       }
       return
     }
@@ -574,6 +584,7 @@ ShellRoot {
     smokeTabApplied = true
     selectTab(smokeWantTab + 1)
     Qt.callLater(logActiveTab)
+    smokeStorageAfterRemote()
   }
 
   function selectTab(index) {
@@ -1533,6 +1544,17 @@ ShellRoot {
   }
 
   Timer {
+    id: smokeStorageCloseTimer
+    interval: 100
+    repeat: false
+    onTriggered: {
+      console.log("PAGE name=" + shell.overviewView + " rows=" + shell.overviewRows.length + " overflow=" + systemsView.checkLayout() + " after_storage=1 visible=" + (systemsView.visible ? 1 : 0))
+      if (systemsView.checkLayout()) console.log("OVERVIEW_LAYOUT_FAILURES " + systemsView.layoutFailures().join("; "))
+      shell.shutdown()
+    }
+  }
+
+  Timer {
     id: smokeTimer
     interval: shell.smokeHoldMs
     repeat: false
@@ -1556,7 +1578,14 @@ ShellRoot {
           console.log('AGENT_LIMIT text=' + limitText(agentsView))
         }
       }
-      if (shell.storageOpen) console.log("STORAGE w=" + Math.round(storageView.width) + " h=" + Math.round(storageView.height) + " visible=" + (storageView.visible ? 1 : 0) + " data=" + (shell.storageData ? 1 : 0) + " rows=" + storageView.rows.length + " patterns=" + storageView.rows.filter(function(row) { return row.pattern }).length + " overflow=" + ((storageView.width > window.width || storageView.height > window.height ? 1 : 0) + storageView.checkStorageLayout()))
+      if (shell.storageOpen) {
+        console.log("STORAGE w=" + Math.round(storageView.width) + " h=" + Math.round(storageView.height) + " content_h=" + Math.round(storageView.parent.height - storageView.y) + " page=" + shell.page + " local=" + (shell.storageLocal ? 1 : 0) + " selected=" + shell.selectedIndex + " visible=" + (storageView.visible ? 1 : 0) + " data=" + (shell.storageData ? 1 : 0) + " rows=" + storageView.rows.length + " patterns=" + storageView.rows.filter(function(row) { return row.pattern }).length + " overflow=" + ((storageView.width > window.width || storageView.height > window.height ? 1 : 0) + storageView.checkStorageLayout()))
+        if (String(Quickshell.env("MAINFRAME_SMOKE_STORAGE_CLOSE") || "") === "1") {
+          shell.closeStorage()
+          smokeStorageCloseTimer.start()
+          return
+        }
+      }
       var previewOutput = String(Quickshell.env("MAINFRAME_PREVIEW_OUTPUT") || "")
       if (previewOutput) {
         var item = windowContent
@@ -1587,7 +1616,7 @@ ShellRoot {
     if (String(Quickshell.env("MAINFRAME_SMOKE_CONFIG_WRITE") || "") === "1") Qt.callLater(function() { shell.saveConfig("settings", {overviewView:"systems", showUnavailable:true}) })
     refreshChrome()
     maybeSmokeTab()
-    if (String(Quickshell.env("MAINFRAME_SMOKE_STORAGE") || "") === "1") { if (shell.page === "overview") systemsView.openStorage(); else diskCard.activated() }
+    if (String(Quickshell.env("MAINFRAME_SMOKE_STORAGE") || "") === "1" && String(Quickshell.env("MAINFRAME_SMOKE_STORAGE_FROM_REMOTE") || "") !== "1") { if (shell.page === "overview") systemsView.openStorage(); else diskCard.activated() }
     smokeTimer.start()
   }
 
@@ -1641,11 +1670,11 @@ ShellRoot {
     }
     Shortcut { sequences: ["Ctrl+,"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.helpOpen; onActivated: shell.settingsOpen = !shell.settingsOpen }
     Shortcut { sequences: [","]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: shell.settingsOpen = true }
-    Shortcut { sequences: ["s"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused() && shell.page === "overview" && !shell.storageOpen; onActivated: if (!shell.settingsOpen && shell.page === "overview" && !shell.storageOpen) shell.setOverviewView("systems") }
-    Shortcut { sequences: ["d"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused() && shell.page === "overview" && !shell.storageOpen; onActivated: if (!shell.settingsOpen && shell.page === "overview" && !shell.storageOpen) shell.setOverviewView("systems") }
-    Shortcut { sequences: ["a"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused() && shell.page === "overview" && !shell.storageOpen; onActivated: if (!shell.settingsOpen && shell.page === "overview" && !shell.storageOpen) shell.setOverviewView("agents") }
-    Shortcut { sequences: ["Tab"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused() && shell.page === "overview" && !shell.storageOpen; onActivated: if (!shell.settingsOpen && shell.page === "overview" && !shell.storageOpen) shell.cycleOverview(1) }
-    Shortcut { sequences: ["Shift+Tab", "Backtab"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused() && shell.page === "overview" && !shell.storageOpen; onActivated: if (!shell.settingsOpen && shell.page === "overview" && !shell.storageOpen) shell.cycleOverview(-1) }
+    Shortcut { sequences: ["s"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen && shell.page === "overview" && !shell.storageOpen) shell.setOverviewView("systems") }
+    Shortcut { sequences: ["d"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen && shell.page === "overview" && !shell.storageOpen) shell.setOverviewView("systems") }
+    Shortcut { sequences: ["a"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen && shell.page === "overview" && !shell.storageOpen) shell.setOverviewView("agents") }
+    Shortcut { sequences: ["Tab"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen && shell.page === "overview" && !shell.storageOpen) shell.cycleOverview(1) }
+    Shortcut { sequences: ["Shift+Tab", "Backtab"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen && shell.page === "overview" && !shell.storageOpen) shell.cycleOverview(-1) }
     Shortcut { sequences: ["1"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen) shell.selectTab(0) }
     Shortcut { sequences: ["2"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen) shell.selectTab(1) }
     Shortcut { sequences: ["3"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen) shell.selectTab(2) }
