@@ -14,8 +14,9 @@ SYSTEM_CASES = ('unreachable', 'legacy', 'twelve', 'single', 'migration')
 ERRORS = re.compile(r'TypeError|ReferenceError|Binding loop|Cannot assign|Unable to assign|Failed to load configuration|Error: file:')
 
 
-def run_case(base, width, height, style, case):
-    case_dir = base / f'{width}x{height}-{style}-{case}'
+def run_case(base, width, height, style, case, default_hud=False):
+    label = f'{style}-default-hud' if default_hud else style
+    case_dir = base / f'{width}x{height}-{label}-{case}'
     for name in ('runtime', 'home', 'config/mainframe', 'state/omarchy/agents/usage', 'cache'):
         (case_dir / name).mkdir(parents=True)
     (case_dir / 'runtime').chmod(0o700)
@@ -29,7 +30,8 @@ def run_case(base, width, height, style, case):
     hosts = [{'name': f'Host {i}', 'ssh': f'fixture-{i}'} for i in range(host_count)]
     (config / 'hosts.json').write_text(json.dumps({'hosts': hosts}))
     saved = {'overviewView': 'storage' if case == 'migration' else 'systems', 'showUnavailable': False,
-             'theme': 'follow-omarchy', 'style': style, 'cyber': {'hudFrames': False}, 'futureSetting': 42}
+             'theme': 'follow-omarchy', 'style': style,
+             'cyber': {} if default_hud else {'hudFrames': False}, 'futureSetting': 42}
     settings_file = config / 'settings.json'
     settings_file.write_text(json.dumps(saved, indent=2) + '\n')
     before = settings_file.read_bytes()
@@ -79,8 +81,8 @@ def run_case(base, width, height, style, case):
     if case == 'settings' and json.loads(settings_file.read_text()) != dict(saved, showUnavailable=True):
         problems.append('settings write lost keys')
     if problems:
-        raise SystemExit(f'FAIL {width}x{height} {style} {case}: {", ".join(problems)}\n{line}\n{log[-4000:]}')
-    print(f'PASS {width}x{height} {style} {case}: {line.split("PAGE ", 1)[1]}', flush=True)
+        raise SystemExit(f'FAIL {width}x{height} {label} {case}: {", ".join(problems)}\n{line}\n{log[-4000:]}')
+    print(f'PASS {width}x{height} {label} {case}: {line.split("PAGE ", 1)[1]}', flush=True)
 
 
 with tempfile.TemporaryDirectory(prefix='mf16-') as tmp:
@@ -89,5 +91,8 @@ with tempfile.TemporaryDirectory(prefix='mf16-') as tmp:
         for style in ('classic', 'cyberpunk'):
             for case in SYSTEM_CASES:
                 run_case(base, width, height, style, case)
+        if (width, height) in ((1548, 976), (900, 600)):
+            for case in ('unreachable', 'legacy', 'twelve'):
+                run_case(base, width, height, 'cyberpunk', case, default_hud=True)
         for case in ('agents', 'settings'):
             run_case(base, width, height, 'classic', case)

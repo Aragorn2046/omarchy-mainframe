@@ -1561,10 +1561,11 @@ ShellRoot {
     onTriggered: {
       if (shell.page === "machine" && !shell.settingsOpen && !shell.storageOpen) shell.checkLayout()
       else {
-        var pageOverflow = shell.settingsOpen ? (settingsOverlay.width > window.width || settingsOverlay.height > window.height ? 1 : 0) : shell.storageOpen ? storageView.checkStorageLayout() : shell.agentsVisible ? agentsView.checkLayout() : systemsView.checkLayout()
-        var pageRows = shell.agentsVisible ? shell.agentRows.length : shell.overviewRows.length
-        console.log("LAYOUT view=" + (shell.settingsOpen ? "settings" : shell.overviewView) + " w=" + Math.round(window.width) + " h=" + Math.round(window.height) + " rows=" + pageRows + " overflow=" + pageOverflow + " samples=" + samples)
-        console.log("PAGE name=" + shell.overviewView + " rows=" + pageRows + " overflow=" + pageOverflow + " drives=" + shell.overviewRows.reduce(function(n, row) { return n + (row.view && row.view.filesystems ? row.view.filesystems.length : 0) }, 0) + " unreachable=" + shell.overviewRows.filter(function(row) { return row.status === "unreachable" }).length + " broken=" + shell.agentRows.filter(function(row) { return row.broken }).length + " connected=" + shell.overviewRows.filter(function(row) { return row.status === "connected" }).length)
+        var pageOverflow = shell.storageOpen ? storageView.checkStorageLayout() : shell.settingsOpen ? (settingsOverlay.width > window.width || settingsOverlay.height > window.height ? 1 : 0) : shell.agentsVisible ? agentsView.checkLayout() : systemsView.checkLayout()
+        var pageRows = shell.storageOpen ? storageView.rows.length : shell.agentsVisible ? shell.agentRows.length : shell.overviewRows.length
+        var pageName = shell.storageOpen ? "storage-detail" : shell.overviewView
+        console.log("LAYOUT view=" + (shell.storageOpen ? pageName : shell.settingsOpen ? "settings" : pageName) + " w=" + Math.round(window.width) + " h=" + Math.round(window.height) + " rows=" + pageRows + " overflow=" + pageOverflow + " samples=" + samples)
+        console.log("PAGE name=" + pageName + " rows=" + pageRows + " overflow=" + pageOverflow + " drives=" + shell.overviewRows.reduce(function(n, row) { return n + (row.view && row.view.filesystems ? row.view.filesystems.length : 0) }, 0) + " unreachable=" + shell.overviewRows.filter(function(row) { return row.status === "unreachable" }).length + " broken=" + shell.agentRows.filter(function(row) { return row.broken }).length + " connected=" + shell.overviewRows.filter(function(row) { return row.status === "connected" }).length)
         if (shell.agentsVisible) {
           function limitText(item) {
             if (item.objectName === 'agents-limit-percent') return item.text
