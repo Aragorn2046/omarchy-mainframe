@@ -268,3 +268,40 @@ test('storage refresh preserves the selected category or clamps the row', () => 
   assert.equal(state.currentRow, 0);
   assert.equal(state.selectedCategory, '');
 });
+
+test('legacy overview and Storage routing stay local to Overview', () => {
+  const source = read('../shell.qml');
+  const nav = require('../lib/navigation.js');
+  assert.equal(nav.view('storage'), 'systems');
+  assert.equal(nav.key('agents', 'd'), 'systems');
+  assert.equal(nav.cycle('systems', 1), 'agents');
+  assert.equal(nav.cycle('systems', -1), 'agents');
+  assert.equal(nav.cycle('agents', 1), 'systems');
+  assert.match(source, /readonly property bool storageLocal:\s*page === "overview" \|\| selectedIndex === 0/);
+  assert.match(source, /remote:\s*!shell\.storageLocal/);
+  assert.doesNotMatch(source, /\bFleetStorage\s*\{/);
+  assert.match(source, /model:\s*\["systems", "agents"\]/);
+  assert.match(source, /systemsView\.openStorage\(\)/);
+  for (const key of ['s', 'd', 'a', 'Tab', 'Shift+Tab']) {
+    const block = shortcutBlocks(source).find(item => sequences(item).includes(key));
+    const enabled = block.match(/enabled:\s*([^;\n]+)/)?.[1] || '';
+    assert.match(enabled, /shell\.page === "overview"/, key);
+    assert.match(enabled, /!shell\.storageOpen/, key);
+  }
+  const scanner = {running:false, command:[]};
+  const state = {page:'overview', selectedIndex:2, quitting:false, storageOpen:false, storageError:'', storageProgress:{},
+    get storageLocal() { return this.page === 'overview' || this.selectedIndex === 0; }};
+  const run = new Function('state', 'storageScanner', 'Quickshell', `with (state) {
+    ${qmlFunction(source, 'startStorage')}
+    ${qmlFunction(source, 'showStorage')}
+    return {startStorage, showStorage};
+  }`)(state, scanner, {shellDir:'/fixture'});
+  run.showStorage();
+  assert.equal(state.storageOpen, true);
+  assert.equal(scanner.running, true);
+  assert.deepEqual(scanner.command, ['python3', '-u', '/fixture/collect.py', '--storage']);
+  scanner.running = false;
+  state.page = 'machine';
+  run.startStorage(false);
+  assert.equal(scanner.running, false);
+});

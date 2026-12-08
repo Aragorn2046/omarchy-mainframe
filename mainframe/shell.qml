@@ -94,12 +94,13 @@ ShellRoot {
   property bool agentRefreshBackground: false
   property bool agentRefreshPendingBackground: false
   readonly property bool agentsVisible: page === "overview" && overviewView === "agents"
+  readonly property bool storageLocal: page === "overview" || selectedIndex === 0
   onAgentsVisibleChanged: { if (agentsVisible) agentStatus = ""; else { agentStatus = ""; if (agentRefresh.running && !agentRefreshBackground) agentRefresh.signal(15) } }
   readonly property var overviewRows: { var dependency = tabs; return Hosts.overviewRows(fleet, localView, remoteBuckets) }
   function loadAgents() { if (agentsVisible && !agentReader.running) agentReader.running = true }
   function displayTabIndex() { return page === "overview" ? 0 : selectedIndex + 1 }
   function setOverviewView(value) {
-    if (["systems", "storage", "agents"].indexOf(value) < 0) return
+    value = Navigation.view(value)
     overviewView = value
     if (!settingsLoaded) return
     saveConfig("settings", Object.assign({overviewView:value}, settingsData.settings, {overviewView:value}))
@@ -140,6 +141,7 @@ ShellRoot {
         return
       }
       value = Object.assign({}, settingsData.settings || {}, value)
+      value.overviewView = Navigation.view(value.overviewView)
       settingsData = Object.assign({}, settingsData, {settings:value})
       settingsRevision++
     }
@@ -270,7 +272,7 @@ ShellRoot {
   }
 
   function startStorage(force) {
-    if (selectedIndex !== 0 || quitting) return
+    if (!storageLocal || quitting) return
     if (storageScanner.running) {
       storagePending = true
       storageForce = force
@@ -300,7 +302,7 @@ ShellRoot {
   }
   function showStorage() {
     storageOpen = true
-    if (selectedIndex === 0) startStorage(false)
+    if (storageLocal) startStorage(false)
   }
   function closeStorage() {
     storageOpen = false
@@ -1420,7 +1422,7 @@ ShellRoot {
     stdout: StdioCollector { onStreamFinished: { try {
       var data = JSON.parse(text); if (shell.readingSettingsRevision !== shell.settingsRevision || shell.pendingSettings || configWriter.running) data.settings = shell.settingsData.settings; var changed = shell.settingsData.settings.showUnavailable !== data.settings.showUnavailable; var accountsChanged = JSON.stringify(shell.settingsData.accounts) !== JSON.stringify(data.accounts); shell.settingsData = data; if (changed && shell.agentsVisible) shell.loadAgents(); if (shell.settingsLoaded && accountsChanged && shell.agentsVisible) shell.refreshAgents(false)
       if (data.errors && Object.keys(data.errors).length) settingsOverlay.message = Object.keys(data.errors).map(function(kind) { return data.errors[kind] }).join("\n")
-      if (!shell.settingsLoaded) { shell.settingsLoaded = true; if (!shell.smokeMode || !String(Quickshell.env("MAINFRAME_SMOKE_PAGE") || "")) shell.overviewView = ["systems", "storage", "agents"].indexOf(data.settings.overviewView) >= 0 ? data.settings.overviewView : "systems"; if (shell.agentsVisible) { shell.loadAgents(); if (shell.smokeMode && String(Quickshell.env("MAINFRAME_SMOKE_PAGE") || "") === "agents") shell.refreshAgents(false) } }
+      if (!shell.settingsLoaded) { shell.settingsLoaded = true; if (!shell.smokeMode || !String(Quickshell.env("MAINFRAME_SMOKE_PAGE") || "")) shell.overviewView = Navigation.view(data.settings.overviewView); if (shell.agentsVisible) { shell.loadAgents(); if (shell.smokeMode && String(Quickshell.env("MAINFRAME_SMOKE_PAGE") || "") === "agents") shell.refreshAgents(false) } }
       if (shell.initialSettingsEdits) { var edits = shell.initialSettingsEdits; shell.initialSettingsEdits = null; Qt.callLater(function() { shell.saveConfig("settings", edits) }) }
     } catch (e) { settingsOverlay.message = "Cannot read settings" } } }
   }
@@ -1535,9 +1537,9 @@ ShellRoot {
     interval: shell.smokeHoldMs
     repeat: false
     onTriggered: {
-      if (shell.page === "machine" && !shell.settingsOpen) shell.checkLayout()
+      if (shell.page === "machine" && !shell.settingsOpen && !shell.storageOpen) shell.checkLayout()
       else {
-        var pageOverflow = shell.settingsOpen ? (settingsOverlay.width > window.width || settingsOverlay.height > window.height ? 1 : 0) : shell.agentsVisible ? agentsView.checkLayout() : shell.overviewView === "storage" ? fleetStorage.checkLayout() : systemsView.checkLayout()
+        var pageOverflow = shell.settingsOpen ? (settingsOverlay.width > window.width || settingsOverlay.height > window.height ? 1 : 0) : shell.storageOpen ? storageView.checkStorageLayout() : shell.agentsVisible ? agentsView.checkLayout() : systemsView.checkLayout()
         var pageRows = shell.agentsVisible ? shell.agentRows.length : shell.overviewRows.length
         console.log("LAYOUT view=" + (shell.settingsOpen ? "settings" : shell.overviewView) + " w=" + Math.round(window.width) + " h=" + Math.round(window.height) + " rows=" + pageRows + " overflow=" + pageOverflow + " samples=" + samples)
         console.log("PAGE name=" + shell.overviewView + " rows=" + pageRows + " overflow=" + pageOverflow + " drives=" + shell.overviewRows.reduce(function(n, row) { return n + (row.view && row.view.filesystems ? row.view.filesystems.length : 0) }, 0) + " unreachable=" + shell.overviewRows.filter(function(row) { return row.status === "unreachable" }).length + " broken=" + shell.agentRows.filter(function(row) { return row.broken }).length + " connected=" + shell.overviewRows.filter(function(row) { return row.status === "connected" }).length)
@@ -1580,12 +1582,12 @@ ShellRoot {
     if (tabKey >= 1) smokeWantTab = Math.round(tabKey) - 1
     smokeWantName = String(Quickshell.env("MAINFRAME_SMOKE_TAB_NAME") || "")
     var smokePage = String(Quickshell.env("MAINFRAME_SMOKE_PAGE") || "")
-    if (["agents", "storage", "systems"].indexOf(smokePage) >= 0) { shell.page = "overview"; shell.overviewView = smokePage }
+    if (["agents", "storage", "systems"].indexOf(smokePage) >= 0) { shell.page = "overview"; shell.overviewView = Navigation.view(smokePage) }
     if (smokePage === "settings") shell.settingsOpen = true
     if (String(Quickshell.env("MAINFRAME_SMOKE_CONFIG_WRITE") || "") === "1") Qt.callLater(function() { shell.saveConfig("settings", {overviewView:"systems", showUnavailable:true}) })
     refreshChrome()
     maybeSmokeTab()
-    if (String(Quickshell.env("MAINFRAME_SMOKE_STORAGE") || "") === "1") diskCard.activated()
+    if (String(Quickshell.env("MAINFRAME_SMOKE_STORAGE") || "") === "1") { if (shell.page === "overview") systemsView.openStorage(); else diskCard.activated() }
     smokeTimer.start()
   }
 
@@ -1639,11 +1641,11 @@ ShellRoot {
     }
     Shortcut { sequences: ["Ctrl+,"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.helpOpen; onActivated: shell.settingsOpen = !shell.settingsOpen }
     Shortcut { sequences: [","]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: shell.settingsOpen = true }
-    Shortcut { sequences: ["s"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen && shell.page === "overview") shell.setOverviewView("systems") }
-    Shortcut { sequences: ["d"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen && shell.page === "overview") shell.setOverviewView("storage") }
-    Shortcut { sequences: ["a"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen && shell.page === "overview") shell.setOverviewView("agents") }
-    Shortcut { sequences: ["Tab"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen && shell.page === "overview") shell.cycleOverview(1) }
-    Shortcut { sequences: ["Shift+Tab", "Backtab"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen && shell.page === "overview") shell.cycleOverview(-1) }
+    Shortcut { sequences: ["s"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused() && shell.page === "overview" && !shell.storageOpen; onActivated: if (!shell.settingsOpen && shell.page === "overview" && !shell.storageOpen) shell.setOverviewView("systems") }
+    Shortcut { sequences: ["d"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused() && shell.page === "overview" && !shell.storageOpen; onActivated: if (!shell.settingsOpen && shell.page === "overview" && !shell.storageOpen) shell.setOverviewView("systems") }
+    Shortcut { sequences: ["a"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused() && shell.page === "overview" && !shell.storageOpen; onActivated: if (!shell.settingsOpen && shell.page === "overview" && !shell.storageOpen) shell.setOverviewView("agents") }
+    Shortcut { sequences: ["Tab"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused() && shell.page === "overview" && !shell.storageOpen; onActivated: if (!shell.settingsOpen && shell.page === "overview" && !shell.storageOpen) shell.cycleOverview(1) }
+    Shortcut { sequences: ["Shift+Tab", "Backtab"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused() && shell.page === "overview" && !shell.storageOpen; onActivated: if (!shell.settingsOpen && shell.page === "overview" && !shell.storageOpen) shell.cycleOverview(-1) }
     Shortcut { sequences: ["1"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen) shell.selectTab(0) }
     Shortcut { sequences: ["2"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen) shell.selectTab(1) }
     Shortcut { sequences: ["3"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen) shell.selectTab(2) }
@@ -1774,7 +1776,7 @@ ShellRoot {
       id: settingsOverlay; anchors.fill: parent; visible: shell.settingsOpen
       config: shell.settingsData; ink: shell.themeFg; mutedInk: shell.themeLabel; accent: shell.themeAccent; cardColor: shell.themeCard; borderColor: shell.themeBorder
       onClose: shell.settingsOpen = false
-      onSave: function(kind, value) { shell.saveConfig(kind, value); if (kind === "settings" && value.overviewView) shell.overviewView = value.overviewView }
+      onSave: function(kind, value) { if (kind === "settings" && Object.prototype.hasOwnProperty.call(value, "overviewView")) { value.overviewView = Navigation.view(value.overviewView); shell.overviewView = value.overviewView } shell.saveConfig(kind, value) }
       onTestHost: function(alias) { shell.testConfig("host", alias) }
       onTestAccount: function(account) { shell.testConfig("account", account) }
     }
@@ -1983,7 +1985,7 @@ ShellRoot {
         color: shell.themeCard
         labelColor: shell.themeLabel
         borderColor: shell.themeBorder
-        remote: shell.selectedIndex !== 0
+        remote: !shell.storageLocal
         scanning: storageScanner.running && shell.storageProgress.type === "progress"
         progress: shell.storageProgress
         scanError: shell.storageError
@@ -1997,9 +1999,9 @@ ShellRoot {
       }
 
       RowLayout {
-        visible: shell.page === "overview"; Layout.fillWidth: true
+        visible: shell.page === "overview" && !shell.storageOpen; Layout.fillWidth: true
         Text { transform: Translate { x: cyberAppearance.glitchOffset } textFormat: Text.PlainText; text: "OVERVIEW"; color: shell.themeLabel; font.family: cyberAppearance.displayFont ? cyberAppearance.fontFamily : "monospace"; font.pixelSize: shell.pxLabel; Layout.fillWidth: true }
-        Repeater { model: ["systems", "storage", "agents"]; delegate: Text {
+        Repeater { model: ["systems", "agents"]; delegate: Text {
           textFormat: Text.PlainText
           required property var modelData; text: (modelData === "systems" ? "" : " · ") + modelData.charAt(0).toUpperCase() + modelData.slice(1)
           color: shell.overviewView === modelData ? shell.themeFg : shell.themeLabel; font.family: "monospace"; font.pixelSize: shell.pxLabel
@@ -2011,28 +2013,20 @@ ShellRoot {
         id: systemsView
         Layout.fillWidth: true
         Layout.fillHeight: true
-        visible: shell.page === "overview" && shell.overviewView === "systems"
+        visible: shell.page === "overview" && shell.overviewView === "systems" && !shell.storageOpen
         rows: shell.overviewRows
         warning: Metrics.qtColor(shell.themeColors.yellow || "#e0c36a"); critical: shell.sensorColor
         ink: shell.themeFg; mutedInk: shell.themeLabel; accent: shell.themeAccent; secondary: shell.themeCyan
         cardColor: shell.themeCard; borderColor: shell.themeBorder; track: shell.themeTrack
         onOpenMachine: function(index) { shell.selectTab(index + 1) }
-      }
-      FleetStorage {
-        cyberStyle: cyberAppearance
-        id: fleetStorage
-        Layout.fillWidth: true; Layout.fillHeight: true
-        visible: shell.page === "overview" && shell.overviewView === "storage"
-        rows: shell.overviewRows; ink: shell.themeFg; mutedInk: shell.themeLabel; accent: shell.themeAccent
-        warning: Metrics.qtColor(shell.themeColors.yellow || "#e0c36a"); critical: shell.sensorColor
-        cardColor: shell.themeCard; borderColor: shell.themeBorder; track: shell.themeTrack
+        onOpenStorage: shell.showStorage()
       }
       AgentsView {
         cyberStyle: cyberAppearance
         id: agentsView
         Layout.fillWidth: true
         Layout.fillHeight: true
-        visible: shell.agentsVisible
+        visible: shell.agentsVisible && !shell.storageOpen
         rows: shell.agentRows
         valueData: shell.fleetUsageValue
         accountActivity: shell.fleetAccountActivity

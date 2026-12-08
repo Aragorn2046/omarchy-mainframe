@@ -1305,8 +1305,14 @@ if [[ "${MAINFRAME_SMOKE_SKIP_STORAGE:-}" == "1" ]]; then
   echo "storage shutdown: SKIP (MAINFRAME_SMOKE_SKIP_STORAGE=1: no scannable disk in this environment)"
 else
   echo "== storage shutdown =="
-  if python3 "$ROOT/mainframe/tests/storage-shutdown-smoke.py" && \
-     python3 "$ROOT/mainframe/tests/storage-shutdown-smoke.py" --faults; then
+  # The shutdown test needs a short Unix socket path. Keep temporary files
+  # inside this checkout when the configured temporary directory is too long.
+  storage_tmpdir="${TMPDIR:-/tmp}"
+  if (( ${#storage_tmpdir} + 74 > 100 )) && [[ -w "/proc/$$/cwd" ]]; then
+    storage_tmpdir="/proc/$$/cwd"
+  fi
+  if TMPDIR="$storage_tmpdir" python3 "$ROOT/mainframe/tests/storage-shutdown-smoke.py" && \
+     TMPDIR="$storage_tmpdir" python3 "$ROOT/mainframe/tests/storage-shutdown-smoke.py" --faults; then
     echo "storage shutdown: pass"
   else
     echo "storage shutdown: FAIL"
@@ -1874,6 +1880,13 @@ if python3 "$ROOT/mainframe/tests/v15-smoke.py"; then
   echo "v1.5 fixture views: pass"
 else
   echo "v1.5 fixture views: FAIL"
+  fail=1
+fi
+echo "== v1.6 merged overview =="
+if python3 "$ROOT/mainframe/tests/v16-smoke.py"; then
+  echo "v1.6 merged overview: pass"
+else
+  echo "v1.6 merged overview: FAIL"
   fail=1
 fi
 fi

@@ -52,7 +52,7 @@ A sensor that throws is `null` with an entry in `errors`. The rest of that sampl
 
 ## Storage
 
-Click Disk to see root filesystem usage by category. Storage uses allocated blocks, counts hard links once, skips symbolic links and other devices or subvolumes, and scans readable parts of the home directory and system Flatpak and `/opt` directories. Unrecognised home files appear under Other. System & other is the remaining used space; system files are not scanned without admin rights. Filesystem snapshots and compressed or shared blocks can make category estimates approximate.
+The Systems overview combines CPU, memory and drive usage for each machine. Select `Storage ›` on the local card, or click Disk on the local dashboard, to see root filesystem usage by category. Storage uses allocated blocks, counts hard links once, skips symbolic links and other devices or subvolumes, and scans readable parts of the home directory and system Flatpak and `/opt` directories. Unrecognised home files appear under Other. System & other is the remaining used space; system files are not scanned without admin rights. Filesystem snapshots and compressed or shared blocks can make category estimates approximate.
 
 The scan runs on demand at low CPU and I/O priority. It shows progress and stops after ten minutes with partial results. Close Storage to cancel it, or select Rescan to start again. Results are cached for one hour in `$XDG_CACHE_HOME/mainframe/storage.json`. Remote tabs display a local-only notice. Select a category to open its folder in Baobab, or in the file manager if Baobab is unavailable.
 

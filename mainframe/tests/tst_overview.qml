@@ -8,6 +8,7 @@ TestCase {
   name: "Overview"
   width: 900; height: 700; visible: true; when: windowShown
   property int selected: -1
+  property int storageOpened: 0
   Cyber.CyberStyle { id: style; settings: ({}) }
   Cyber.CyberStyle { id: cyberAppearance; settings: ({}) }
   QtObject {
@@ -28,6 +29,7 @@ TestCase {
     ink: "white"; mutedInk: "gray"; accent: "blue"; secondary: "cyan"; cardColor: "black"; borderColor: "gray"; track: "gray"
     rows: [{name:"Machine", status:"connected", badge:"WSL", index:3, view:null}]
     onOpenMachine: function(index) { test.selected = index }
+    onOpenStorage: test.storageOpened++
   }
   Component {
     id: cpuHeaderComponent
@@ -39,7 +41,7 @@ TestCase {
     }
   }
   function init() {
-    test.width = 900
+    test.width = 900; test.height = 700; selected = -1; storageOpened = 0
     style.settings = ({})
     shell.cpuView = {percentText:"100%", tempText:"95°C", tempPeakText:"peak 100°C", tempLevel:"hot", freqText:"3.20 GHz"}
     overview.rows = [{name:"Machine", status:"connected", badge:"WSL", index:3, view:null}]
@@ -183,4 +185,95 @@ TestCase {
     compare(temp.text, "  47°C")
     compare(temp.color, overview.ink)
   }
+  function driveRow(used, label, bus) {
+    return {label:label || "Main disk", bus:bus || "Internal", used:used, total:1000}
+  }
+  function machine(drives, i, status) {
+    return {name:"Machine " + i, status:status || "connected", badge:"Linux", index:i,
+            view:{cpu:{percentText:"23%", tempText:"47°C", tempLevel:"normal", history:[10,23], cores:[]},
+                  mem:{usedText:"2 GB", fraction:0.5, swapText:"0"}, filesystems:drives}}
+  }
+  function test_drive_rows_cues_and_refresh() {
+    overview.rows = [machine([driveRow(840, "<main>", "Internal"), driveRow(850, "USB drive", "USB"), driveRow(950, "Backup", "Thunderbolt")], 0)]
+    wait(20)
+    var rep = findChild(overview, "overview-drives-repeater")
+    compare(rep.count, 3)
+    var first = rep.itemAt(0), warning = rep.itemAt(1), critical = rep.itemAt(2)
+    compare(findChild(first, "overview-drive-label").text, "<main>")
+    compare(findChild(first, "overview-drive-label").textFormat, Text.PlainText)
+    compare(findChild(first, "overview-drive-label").elide, Text.ElideMiddle)
+    verify(!findChild(first, "overview-drive-bus").visible)
+    compare(findChild(warning, "overview-drive-bus").text, "USB")
+    verify(findChild(warning, "overview-drive-bus").visible)
+    compare(findChild(first, "overview-drive-meter").fill, overview.accent)
+    compare(findChild(warning, "overview-drive-meter").fill, overview.warning)
+    compare(findChild(critical, "overview-drive-meter").fill, overview.critical)
+    verify(!findChild(warning, "overview-drive-meter").critical)
+    verify(findChild(critical, "overview-drive-meter").critical)
+    verify(findChild(warning, "overview-drive-usage").text.endsWith("85% !"))
+    verify(findChild(critical, "overview-drive-usage").text.endsWith("95% !!"))
+    verify(!findChild(critical, "overview-drive-usage").truncated)
+    overview.rows = [machine([driveRow(500, "Updated"), driveRow(850, "USB drive", "USB"), driveRow(950, "Backup", "Thunderbolt")], 0)]
+    compare(rep.itemAt(0), first)
+    compare(findChild(first, "overview-drive-label").text, "Updated")
+    overview.rows = [machine([], 0)]
+    wait(20)
+    compare(rep.count, 0)
+    verify(findChild(overview, "overview-no-storage").visible)
+  }
+  function test_layout_budgets_and_scrolling() {
+    var sizes = [{w:1520,h:887}, {w:872,h:513}, {w:700,h:513}]
+    for (var styleIndex = 0; styleIndex < 2; styleIndex++) {
+      style.settings = {style:styleIndex ? "cyberpunk" : "classic", cyber:{}}
+      for (var s = 0; s < sizes.length; s++) {
+        test.width = sizes[s].w; test.height = sizes[s].h
+        for (var n = 0; n < 3; n++) {
+          var count = [1,4,5][n], rows = []
+          for (var i = 0; i < count; i++) {
+            var disks = []
+            for (var d = 0; d < (i === 0 ? 12 : 3); d++) disks.push(driveRow(850, "Drive " + d, d % 2 ? "USB" : "Internal"))
+            rows.push(machine(i === count - 1 && count > 1 ? [] : disks, i, i === count - 1 && count > 1 ? "unreachable" : "connected"))
+          }
+          overview.rows = rows
+          wait(30)
+          compare(overview.checkLayout(), 0, "style=" + styleIndex + " size=" + sizes[s].w + " machines=" + count)
+          var card = findChild(overview, "overview-repeater").itemAt(0)
+          var cpu = findChild(card, "overview-cpu-row"), disk = findChild(card, "overview-disks")
+          verify(disk !== null && cpu !== null)
+          verify(disk.parent.y + disk.parent.height <= disk.parent.parent.height + 1, "body clipped " + disk.parent.y + "+" + disk.parent.height + ">" + disk.parent.parent.height)
+          verify(disk.y + disk.height <= disk.parent.height + 1, "disk clipped " + disk.y + "+" + disk.height + ">" + disk.parent.height)
+          if (sizes[s].w < 820) verify(disk.y > cpu.parent.y)
+          else compare(disk.y, cpu.parent.y)
+          if (overview.needs.reduce(function(sum, need) { return sum + need }, 0) + (count - 1) * 10 > overview.height) verify(overview.flick.contentHeight > overview.height)
+        }
+      }
+    }
+  }
+  function test_overflow_detector_rejects_bad_card_and_row() {
+    overview.rows = [machine([driveRow(950, "Drive", "USB")], 0)]
+    wait(30)
+    var card = findChild(overview, "overview-machine-card")
+    var row = findChild(card, "overview-drive-row")
+    compare(overview.checkLayout(), 0)
+    var old = row.width
+    row.width = 4
+    verify(overview.checkLayout() > 0)
+    row.width = old
+    card.height = 10
+    verify(overview.checkLayout() > 0)
+  }
+  function test_storage_link_only_opens_storage() {
+    overview.rows = [machine([], 0), machine([], 1)]
+    wait(30)
+    var rep = findChild(overview, "overview-repeater")
+    var link = findChild(rep.itemAt(0), "overview-storage-open")
+    verify(link.visible)
+    mouseClick(link, link.width / 2, link.height / 2)
+    compare(storageOpened, 1)
+    compare(selected, -1)
+    verify(!findChild(rep.itemAt(1), "overview-storage-open").visible)
+    mouseClick(rep.itemAt(0), 30, 20)
+    compare(selected, 0)
+  }
+
 }

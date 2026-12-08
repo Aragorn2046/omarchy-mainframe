@@ -4,6 +4,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
+import { createRequire } from "node:module";
+const Navigation = createRequire(import.meta.url)("../lib/navigation.js");
 
 // Requiring plain text on every Text also covers future changes to literals.
 // Ignore quoted strings and comments, then track braces so a nested object's
@@ -80,18 +82,18 @@ test("overview changes wait for settings and validate the first loaded view", ()
   const setter = source.match(/function setOverviewView\(value\) \{[\s\S]*?\n  \}/)[0];
   const writes = [];
   const state = {overviewView:"systems", settingsLoaded:false, settingsData:{settings:{showUnavailable:false}},
-    agentsVisible:false, saveConfig:(...args) => writes.push(args)};
+    agentsVisible:false, Navigation, saveConfig:(...args) => writes.push(args)};
   runInNewContext(`${setter}; setOverviewView("storage")`, state);
-  assert.equal(state.overviewView, "storage");
+  assert.equal(state.overviewView, "systems");
   assert.deepEqual(writes, []);
   state.settingsLoaded = true;
   state.settingsData.settings.showUnavailable = true;
   runInNewContext(`${setter}; setOverviewView("storage")`, state);
-  assert.equal(JSON.stringify(writes), '[["settings",{"overviewView":"storage","showUnavailable":true}]]');
+  assert.equal(JSON.stringify(writes), '[["settings",{"overviewView":"systems","showUnavailable":true}]]');
   const firstLoad = source.split('\n').find(line => line.includes('if (!shell.settingsLoaded) { shell.settingsLoaded = true;'));
-  for (const [saved, expected] of [["systems", "systems"], ["storage", "storage"], ["agents", "agents"], ["invalid", "systems"]]) {
+  for (const [saved, expected] of [["systems", "systems"], ["storage", "systems"], ["agents", "agents"], ["invalid", "systems"]]) {
     const shell = {settingsLoaded:false, smokeMode:false, overviewView:"agents", agentsVisible:false};
-    runInNewContext(firstLoad, {shell, data:{settings:{overviewView:saved}}});
+    runInNewContext(firstLoad, {shell, Navigation, data:{settings:{overviewView:saved}}});
     assert.equal(shell.overviewView, expected);
     assert.equal(shell.settingsLoaded, true);
   }
@@ -115,4 +117,22 @@ test("slow connection refresh reaches five seconds without fleet updates", () =>
   state.connectingTo = '';
   runInNewContext(fn + '; refreshConnectingSlow()', state);
   assert.equal(state.connectingSlow, false);
+});
+
+test('settings display and save normalize legacy overview without modifying the loaded value', () => {
+  const overlay = readFileSync(new URL('../SettingsOverlay.qml', import.meta.url), 'utf8');
+  assert.match(overlay, /model: \['systems','agents'\]/);
+  assert.match(overlay, /model\.indexOf\(Navigation\.view\(root\.config\.settings\.overviewView\)\)/);
+  const shellSource = readFileSync(new URL('../shell.qml', import.meta.url), 'utf8');
+  const handler = shellSource.split('\n').find(line => line.includes('onSave: function(kind, value)'));
+  assert.match(handler, /Navigation\.view\(value\.overviewView\)/);
+  const expression = handler.trim().slice('onSave: '.length);
+  const saved = [];
+  const shell = {overviewView:'agents', saveConfig:(kind, value) => saved.push({kind, value:{...value}})};
+  const callback = runInNewContext('(' + expression + ')', {shell, Navigation});
+  callback('settings', {overviewView:'storage'});
+  assert.equal(shell.overviewView, 'systems');
+  assert.equal(saved[0].value.overviewView, 'systems');
+  callback('settings', {overviewView:''});
+  assert.equal(saved[1].value.overviewView, 'systems');
 });

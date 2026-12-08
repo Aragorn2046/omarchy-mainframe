@@ -113,7 +113,7 @@ succeeds. Remove the key binding from `bindings.lua` if you added one.
 | `Right` / `l` / `Ctrl+Tab` / `Ctrl+PgDown` | Next tab; inactive while Storage is open |
 | `Ctrl+Shift+Tab` / `Ctrl+Backtab` / `Ctrl+PgUp` | Previous tab; inactive while Storage is open |
 | `1` / `2` / `3` / `4` / `5` / `6` / `7` / `8` / `9` | Select the corresponding tab |
-| `s` / `d` / `a` | Select Systems, Storage, or Agents in Overview |
+| `s` / `d` / `a` | Select Systems (s or d) or Agents (a) in Overview |
 | `Tab` / `Shift+Tab` / `Backtab` | Cycle Overview views |
 | `Backspace` / `Alt+Left` | Close Storage while Storage is open, or go back from a machine tab |
 | `Down` / `j` / `Up` / `k` | Scroll one step; pick a row while Storage is open |
@@ -198,9 +198,11 @@ A sensor the host cannot provide says "n/a". It does not take the rest of the ca
 Mainframe is a community project: issues, fixes, hardware support and design ideas are welcome. See
 [CONTRIBUTING.md](CONTRIBUTING.md). Please report security problems privately ([SECURITY.md](SECURITY.md)).
 
-## Agents and AI subscriptions
+## Overview
 
-Overview has Systems, Storage and Agents views. Collectors run independently for all machines while Overview is open. Select a machine card to open its dashboard.
+Overview has Systems and Agents views. Systems shows CPU, memory, and every reported drive for each machine. Select a machine card to open its dashboard, or choose `Storage ›` on the local card for the detailed local storage scan. Collectors run independently for all machines while Overview is open.
+
+## Agents and AI subscriptions
 
 ### Supported agents
 

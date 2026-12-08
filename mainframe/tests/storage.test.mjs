@@ -85,3 +85,16 @@ test('fleet storage rows prefer the label and preserve the bus through the metri
   assert.equal(view.filesystems[0].label, 'Backup240');
   assert.equal(view.filesystems[0].bus, 'USB');
 });
+
+
+test('card needs and water filling preserve every minimum', () => {
+  const F = require('../lib/fleet_storage.js');
+  assert.equal(F.cardNeed(0, true), 134);
+  assert.equal(F.cardNeed(12, true), 287);
+  assert.equal(F.cardNeed(1, false), 157);
+  assert.equal(F.cardNeed(12, false), 377);
+  assert.deepEqual(F.cardHeights(600, [134, 200, 134], 10), [190, 200, 190]);
+  assert.deepEqual(F.cardHeights(300, [134, 200, 134], 10), [134, 200, 134]);
+  assert.deepEqual(F.cardHeights(500, [], 10), []);
+  assert.deepEqual(F.cardHeights(300, [134], 10), [300]);
+});

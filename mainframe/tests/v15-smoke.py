@@ -14,6 +14,11 @@ with tempfile.TemporaryDirectory(prefix='mf15-') as tmp:
     for name in ('runtime', 'home', 'config/mainframe', 'state/omarchy/agents/usage', 'cache'):
         (base / name).mkdir(parents=True)
     (base / 'runtime').chmod(0o700)
+    # Keep the fixture independent of installed Omarchy usage collectors.
+    (base / 'omarchy/bin').mkdir(parents=True)
+    updater = base / 'omarchy/bin/omarchy-agent-usage-update'
+    updater.write_text('#!/bin/sh\nexit 0\n')
+    updater.chmod(0o755)
     (base / 'config/mainframe/hosts.json').write_text(json.dumps({'hosts': [{'name': n, 'ssh': n.lower().replace(' ', '-')} for n in ('Host A', 'Host B', 'Host C')]}))
     usage = base / 'state/omarchy/agents/usage'
     for i, name in enumerate(('Claude Alice', 'Claude Bob', 'Codex', 'Grok', 'Antigravity', 'ElevenLabs', 'Higgsfield')):
@@ -28,7 +33,7 @@ with tempfile.TemporaryDirectory(prefix='mf15-') as tmp:
         (usage / f'{i}.json').write_text('{' if i == 6 else json.dumps(record))
     for width in (1800, 900):
         for page in ('overview', 'agents', 'sessions'):
-            env = dict(os.environ, HOME=str(base/'home'), XDG_CONFIG_HOME=str(base/'config'),
+            env = dict(os.environ, HOME=str(base/'home'), OMARCHY_PATH=str(base/'omarchy'), XDG_CONFIG_HOME=str(base/'config'),
                        XDG_STATE_HOME=str(base/'state'), XDG_CACHE_HOME=str(base/'cache'), XDG_RUNTIME_DIR=str(base/'runtime'),
                        DBUS_SESSION_BUS_ADDRESS='unix:path='+str(base/'missing-bus'), QT_QPA_PLATFORM='offscreen',
                        QT_QPA_PLATFORMTHEME='', QSG_RENDER_LOOP='basic', MAINFRAME_SMOKE='1',
