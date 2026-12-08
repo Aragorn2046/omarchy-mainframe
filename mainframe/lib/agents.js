@@ -166,10 +166,18 @@ function category(d) {
 }
 function resetPrecision(value) {
   if (typeof value !== 'string') return -1;
-  var match = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::(\d{2})(?:\.(\d{1,9}))?)?(?:Z|[+-]\d{2}:\d{2})$/i.exec(value);
+  var match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:\d{2})$/i.exec(value);
   if (!match || match[0] !== value) return -1;
-  if (match[2]) return 1 + Math.min(3, match[2].length);
-  return match[1] ? 1 : 0;
+  var year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
+  var hour = Number(match[4]), minute = Number(match[5]), second = Number(match[6] || 0);
+  var leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  var days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (month < 1 || month > 12 || day < 1 || day > days[month - 1] ||
+      hour > 23 || minute > 59 || second > 59) return -1;
+  var zone = match[8];
+  if (zone.toUpperCase() !== 'Z' && (Number(zone.slice(1, 3)) > 23 || Number(zone.slice(4, 6)) > 59)) return -1;
+  if (match[7]) return 1 + Math.min(3, match[7].length);
+  return match[6] ? 1 : 0;
 }
 function sameLimit(a, b, atA, atB) {
   if (!a || !b || a.stale !== false || b.stale !== false) return false;
@@ -187,7 +195,7 @@ function sameLimit(a, b, atA, atB) {
   var wholeA = percentA % 1 === 0, wholeB = percentB % 1 === 0;
   var distinctive = precisionA > precisionB ? a.resetMs % 60000 !== 0 :
     precisionB > precisionA ? b.resetMs % 60000 !== 0 : a.resetMs % 60000 !== 0 && b.resetMs % 60000 !== 0;
-  if (!distinctive && !(percentA === percentB && !wholeA && !wholeB)) return false;
+  if (!distinctive) return false;
   var agrees;
   if (wholeA && wholeB) agrees = percentA === percentB;
   else if (wholeA || wholeB) {

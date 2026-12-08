@@ -525,6 +525,80 @@ function precisionCard(name, reset, percent = 0.3) {
     limitsFetchedAt:meterNow, hasLocalStats:false, limits:[{label:'Weekly', percent, resetsAt:reset}]});
 }
 
+test('equal fractional readings at whole-minute resets stay separate in every order', () => {
+  const resets = ['2027-02-01T00:00Z', '2027-02-01T00:00:00Z', '2027-02-01T00:00:00.000Z'];
+  for (const resetA of resets) for (const resetB of resets) {
+    const make = (id, name, label, resetsAt) => meterCard({id, name, updatedAt:meterUpdated,
+      limitsFetchedAt:meterNow, hasLocalStats:false, limits:[{label, percent:0.315, resetsAt}]});
+    const first = make('alpha', 'Grok Alpha', 'Monthly', resetA);
+    const second = make('beta', 'Grok Beta', 'Weekly', resetB);
+    const expected = JSON.stringify(A.fold([first, second]));
+    for (const order of permutations([first, second])) {
+      assert.equal(order[0].meterStale, false);
+      assert.equal(order[1].meterStale, false);
+      assert.equal(A.sameLimit(order[0].limits[0], order[1].limits[0], order[0].meterAt, order[1].meterAt), false);
+      const folded = A.fold(order);
+      assert.equal(JSON.stringify(folded), expected);
+      assert.deepEqual(folded.map(card => card.name), ['Grok Alpha', 'Grok Beta']);
+      assert.deepEqual(folded.map(card => card.limits[0].label), ['Monthly', 'Weekly']);
+      assert.deepEqual(folded.map(card => card.limits[0].percent), [31.5, 31.5]);
+      for (const card of folded) assert.equal(card.alsoReportedAs, undefined);
+    }
+  }
+});
+
+test('reset field validation rejects invalid dates and times without relying on Date.parse', () => {
+  const limit = precisionCard('Alpha', '2026-12-10T02:29:33.909Z', 0.309).limits[0];
+  // Keep the parsed instant finite so every string must pass reset-field validation itself.
+  for (const reset of [
+    '2027-00-01T02:29:33.909Z', '2027-13-01T02:29:33.909Z',
+    '2027-01-00T02:29:33.909Z', '2027-01-32T02:29:33.909Z',
+    '2027-04-31T02:29:33.909Z', '2027-02-29T02:29:33.909Z',
+    '2027-02-30T02:29:33.909Z', '2100-02-29T02:29:33.909Z',
+    '2027-01-01T24:29:33.909Z', '2027-01-01T02:60:33.909Z',
+    '2027-01-01T02:29:60.909Z', '2027-01-01T02:29:33.909+24:00',
+    '2027-01-01T02:29:33.909-24:00', '2027-01-01T02:29:33.909+00:60',
+    '2027-01-01T02:29:33.909-00:60',
+  ]) {
+    const other = {...limit, resetsAt:reset};
+    assert.equal(A.sameLimit(limit, other, meterNow, meterNow), false, reset);
+    assert.equal(A.sameLimit(other, limit, meterNow, meterNow), false, reset);
+  }
+  for (const reset of [
+    '2028-02-29T02:29:33.909Z', '2000-02-29T02:29:33.909Z',
+    '2400-02-29T02:29:33.909Z', '2027-04-30T23:59:59.909+23:59',
+    '2027-01-01T00:00:00.909-23:59',
+  ]) {
+    const other = {...limit, resetsAt:reset};
+    assert.equal(A.sameLimit(limit, other, meterNow, meterNow), true, reset);
+    assert.equal(A.sameLimit(other, limit, meterNow, meterNow), true, reset);
+  }
+});
+
+test('invalid calendar resets never fold, while leap day does', () => {
+  for (const [invalid, valid] of [
+    ['2027-02-30T02:29:33.909Z', '2027-03-02T02:29:33.909Z'],
+    ['2027-13-01T02:29:33.909Z', '2028-01-01T02:29:33.909Z'],
+    ['2027-01-01T24:29:33.909Z', '2027-01-02T00:29:33.909Z'],
+    ['2027-01-01T02:29:33.909+24:00', '2026-12-31T02:29:33.909Z'],
+  ]) {
+    const first = precisionCard('Alpha', invalid, 0.309), second = precisionCard('Beta', valid, 0.309);
+    if (invalid.indexOf('2027-02-30') === 0) assert.equal(first.limits[0].resetMs, second.limits[0].resetMs);
+    for (const order of permutations([first, second])) {
+      assert.equal(order[0].meterStale, false);
+      assert.equal(order[1].meterStale, false);
+      assert.equal(A.sameLimit(order[0].limits[0], order[1].limits[0], order[0].meterAt, order[1].meterAt), false, invalid);
+      assert.equal(A.fold(order).length, 2, invalid);
+    }
+  }
+  const leap = '2028-02-29T02:29:33.909Z';
+  const first = precisionCard('Alpha', leap, 0.309), second = precisionCard('Beta', leap, 0.309);
+  for (const order of permutations([first, second])) {
+    assert.equal(A.sameLimit(order[0].limits[0], order[1].limits[0], order[0].meterAt, order[1].meterAt), true);
+    assert.equal(A.fold(order).length, 1);
+  }
+});
+
 test('unknown reset syntax keeps fresh same-family cards separate in every order', () => {
   const zoneless = '2026-12-10T02:29:33.909';
   const cases = [
@@ -611,6 +685,10 @@ test('millisecond reset differences keep fresh same-family cards separate in eve
 test('resets agree only within the coarser declared precision', () => {
   const cases = [
     ['2026-12-10T02:29Z', '2026-12-10T02:29:59.999Z', true],
+    ['2026-12-10T02:29Z', '2026-12-10T02:29:00Z', false],
+    ['2026-12-10T02:29:00Z', '2026-12-10T02:29:00.000Z', false],
+    ['2026-12-10T02:29:00Z', '2026-12-10T02:29:00.001Z', true],
+    ['2026-12-10T02:29:00.001Z', '2026-12-10T02:29:00.001Z', true],
     ['2026-12-10T02:29Z', '2026-12-10T02:30:00.001Z', false],
     ['2026-12-10T02:29:33Z', '2026-12-10T02:29:33.909Z', true],
     ['2026-12-10T02:29:33Z', '2026-12-10T02:29:34Z', false],
@@ -809,6 +887,24 @@ test('same-meter cards fold fresh reports and keep the stale reading visible', (
   }
 });
 
+test('live fractional reports with a distinctive reset still fold', () => {
+  const reset = '2026-12-10T02:29:33.909Z', value = 30.899241603466954;
+  const record = (id, name, limits) => A.parse(JSON.stringify({id, name, updatedAt:meterUpdated,
+    limitsFetchedAt:meterNow, hasLocalStats:false, limits}), id, meterNow);
+  const limit = label => ({label, percent:value, resetsAt:reset});
+  const build = record('cursor', 'Cursor', [limit('Included total'), limit('Auto models')]);
+  const bot = record('grokbot', 'Grok Bot', [limit('Weekly')]);
+  const expected = JSON.stringify(A.fold([build, bot]));
+  for (const order of permutations([build, bot])) {
+    const folded = A.fold(order);
+    assert.equal(JSON.stringify(folded), expected);
+    assert.equal(folded.length, 1);
+    assert.equal(folded[0].name, 'Grok Build');
+    assert.deepEqual(folded[0].limits.map(item => item.readingPercent), [value, value]);
+    assert.deepEqual(folded[0].alsoReportedAs.map(report => report.name), ['Grok Bot']);
+  }
+});
+
 test('same-name fresh reports disclose their id and keep the real local activity', () => {
   const {live, other, cursor, bot} = meterFixtures();
   const unavailable = [cursor, bot].map(record => meterCard({...record, ready:false}));
@@ -929,9 +1025,8 @@ test('fold rejects ambiguous, incompatible, ended and account-owned meters', () 
   const coarseSecond = '2026-12-10T02:28:59Z';
   assert.equal(compare({...one, limits:[{...one.limits[0], resetsAt:preciseMinute}]}, changed(0.3095, coarseSecond)), 2);
   const sameFraction = A.fold([meterCard({...one, limits:[{...one.limits[0], resetsAt:minute}]}), meterCard(changed(0.30899241603466954, minute))]);
-  assert.equal(sameFraction.length, 1);
-  assert.equal(sameFraction[0].name, 'Grok');
-  assert.equal(sameFraction[0].alsoReportedAs[0].name, 'Grok Build');
+  assert.equal(sameFraction.length, 2);
+  assert.deepEqual(sameFraction.map(card => card.name), ['Grok', 'Grok Build']);
   const extra = {...changed(0.3), limitsStale:true, limitsFetchedAt:meterNow - 3 * 86400000,
     limits:[changed(0.3).limits[0], {label:'Monthly', percent:0.7, resetsAt:'2026-12-20T01:02:03Z'}]};
   assert.equal(compare(one, extra), 2);
