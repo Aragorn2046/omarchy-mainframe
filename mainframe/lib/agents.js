@@ -9,8 +9,12 @@ function units(n) {
   while (n >= 1000 && i < suffix.length - 1) { n /= 1000; i++; }
   return (i ? (Math.round(n * 10) / 10) : Math.round(n)) + suffix[i];
 }
+function updatedTime(updated, now) {
+  var t = Date.parse(updated);
+  return isFinite(t) && t <= now + 300000 ? t : null;
+}
 function age(updated, now) {
-  var t = Date.parse(updated); if (!isFinite(t)) return { text: 'Update time unknown', stale: true };
+  var t = updatedTime(updated, now); if (t === null) return { text: 'Update time unknown', stale: true };
   var mins = Math.max(0, Math.floor((now - t) / 60000));
   return { text: mins < 1 ? 'Updated just now' : 'Updated ' + mins + ' min ago', stale: now - t > 7200000 };
 }
@@ -104,7 +108,7 @@ function parse(text, filename, now) {
   var updated = age(d.updatedAt, now), limits = [], models = [], seenModels = Object.create(null), k, v;
   var meterAt = fetchTime(d.limitsFetchedAt, now);
   if (!Object.prototype.hasOwnProperty.call(d, 'limitsFetchedAt') && d.limitsStale !== true) {
-    meterAt = fetchTime(d.updatedAt, now);
+    meterAt = updatedTime(d.updatedAt, now);
   }
   var meterStale = d.limitsStale === true || meterAt === null || now - meterAt > 7200000;
   var meterAge = readingAge(meterAt, now);
@@ -123,12 +127,20 @@ function parse(text, filename, now) {
   models.sort(function(a,b) { return a.name.localeCompare(b.name); });
   var unavailable = d.ready === false || /unavailable|sign[ -]?in|not configured/i.test(String(d.usageStatusText || '')) || (!(Array.isArray(d.limits) && d.limits.length) && !d.modelUsage && !d.todayTokensByModel && !d.todayTotalTokens && !d.todayPrompts && !d.todaySessions && !(Array.isArray(d.recentDays) && d.recentDays.length));
   var hasToday = number(d.todayPrompts) || number(d.todaySessions) || number(d.todayTotalTokens) || (Array.isArray(d.recentDays) && d.recentDays.some(function(day) { return day && number(day.messageCount); }));
-  return {accountKeys:Array.isArray(d.accountKeys) ? d.accountKeys.filter(function(key) { return typeof key === 'string' && /^(claude|codex):(id|email|dir):[0-9a-f]{16}$/.test(key); }).slice(0, 8) : [], accountKeysStatus:['ok', 'no-identity', 'identity-too-large', 'identity-unreadable'].indexOf(d.accountKeysStatus) >= 0 ? d.accountKeysStatus : '', category:category(d), showLocalStats:d.hasLocalStats !== false || !!hasToday, id:safeHelp(d.id), provider:safeHelp(d.provider), dir:safeHelp(d.dir), updatedAt:d.updatedAt || '', unavailable:unavailable, name:displayName(d) || safeHelp(d.id) || safeHelp(filename) || 'Agent', rawName:safeHelp(d.name), tier:safeHelp(d.tierLabel), broken:false, age:updated.text, stale:updated.stale, meterAt:meterAt, meterStale:meterStale, meterAge:meterAge, limits:limits, models:models, activity:activity(d.recentDays, now), prompts:number(d.todayPrompts), sessions:number(d.todaySessions), tokens:number(d.todayTotalTokens), status:safeHelp(d.usageStatusText), help:(d.usageStatusText || unavailable || !limits.length) ? safeHelp(d.authHelpText) : '', sharedStatsWith:safeHelp(d.sharedStatsWith), sharedProjectsFolder:d.sharedProjectsFolder === true};
+  return {accountKeys:Array.isArray(d.accountKeys) ? d.accountKeys.filter(function(key) { return typeof key === 'string' && /^(claude|codex):(id|email|dir):[0-9a-f]{16}$/.test(key); }).slice(0, 8) : [], accountKeysStatus:['ok', 'no-identity', 'identity-too-large', 'identity-unreadable'].indexOf(d.accountKeysStatus) >= 0 ? d.accountKeysStatus : '', category:category(d), showLocalStats:d.hasLocalStats !== false || !!hasToday, id:safeHelp(d.id), provider:safeHelp(d.provider), dir:safeHelp(d.dir), updatedAt:d.updatedAt || '', unavailable:unavailable, name:displayName(d) || safeHelp(d.id) || safeHelp(filename) || 'Agent', rawName:safeHelp(d.name), tier:safeHelp(d.tierLabel), broken:false, age:updated.text, stale:updated.stale, meterAt:meterAt, meterStale:meterStale, meterAge:meterAge, meterSource:safeHelp(d.meterSource).slice(0, 40), limits:limits, models:models, activity:activity(d.recentDays, now), prompts:number(d.todayPrompts), sessions:number(d.todaySessions), tokens:number(d.todayTotalTokens), status:safeHelp(d.usageStatusText), help:(d.usageStatusText || unavailable || !limits.length) ? safeHelp(d.authHelpText) : '', sharedStatsWith:safeHelp(d.sharedStatsWith), sharedProjectsFolder:d.sharedProjectsFolder === true};
 }
-function percent(n, precise) { if (n == null || !isFinite(n)) return '—'; return (n > 0 && n < 1 ? Math.max(0.1, Math.round(n * 10) / 10).toFixed(1) : precise ? Math.round(n * 10) / 10 : Math.round(n)) + '%'; }
+function percent(n) { if (n == null || !isFinite(n)) return '—'; return (n > 0 && n < 1 ? Math.max(0.1, Math.round(n * 10) / 10).toFixed(1) : Math.round(n)) + '%'; }
+function reportPercent(n) { return n > 0 && n < 1 ? percent(n) : (Math.round(n * 10) / 10) + '%'; }
+function meterAppearance(limit) {
+  var stale = !!limit.stale, level = limit.level || '';
+  return {text:(level ? level + ' · ' : '') + (limit.percent == null ? '—' : (stale ? '≈' : '') + percent(limit.percent) + (stale ? ' · old' : '')),
+    tone:stale ? 'neutral' : level === 'Critical' ? 'critical' : level === 'Warning' ? 'warning' : 'accent',
+    critical:!stale && level === 'Critical'};
+}
 function sharedStatsPartner(card, items) {
   return items.filter(function(item) {
-    return item !== card && item !== card.origin && (item.name === card.sharedStatsWith || item.rawName === card.sharedStatsWith);
+    return item !== card && item !== card.origin && (item.name === card.sharedStatsWith || item.rawName === card.sharedStatsWith ||
+      (item.origin && (item.origin.name === card.sharedStatsWith || item.origin.rawName === card.sharedStatsWith)));
   })[0];
 }
 function sharedStatsName(card, items) {
@@ -177,8 +189,13 @@ function sameLimit(a, b, atA, atB) {
   var distinctive = precisionA > precisionB ? a.resetMs % 60000 !== 0 :
     precisionB > precisionA ? b.resetMs % 60000 !== 0 : a.resetMs % 60000 !== 0 && b.resetMs % 60000 !== 0;
   if (!distinctive && !(percentA === percentB && !wholeA && !wholeB)) return false;
-  var tolerance = wholeA || wholeB ? 1 : 0.1;
-  return Math.abs(atA - atB) <= 900000 && Math.abs(percentA - percentB) <= tolerance + 1e-9;
+  var agrees;
+  if (wholeA && wholeB) agrees = percentA === percentB;
+  else if (wholeA || wholeB) {
+    var whole = wholeA ? percentA : percentB, fraction = wholeA ? percentB : percentA;
+    agrees = whole === Math.floor(fraction) || whole === Math.round(fraction);
+  } else agrees = Math.abs(percentA - percentB) <= 0.1 + 2.220446049250313e-16 * Math.max(1, Math.abs(percentA), Math.abs(percentB));
+  return Math.abs(atA - atB) <= 900000 && agrees;
 }
 function realLocalData(card) {
   return !!(number(card.prompts) || number(card.sessions) || number(card.tokens) ||
@@ -188,15 +205,15 @@ function realLocalData(card) {
 function family(card) {
   return String(card.name || '').trim().split(/\s+/)[0].toLowerCase().replace(/[^a-z0-9]/g, '');
 }
-function canFold(card, protectedPartners) {
+function canFold(card) {
   var provider = String(card.provider || '').toLowerCase(), id = String(card.id || '').toLowerCase();
-  return (!protectedPartners || protectedPartners.indexOf(card) < 0) && !!family(card) && card.meterStale === false && !card.unavailable && !card.broken && !(card.accountKeys && card.accountKeys.length) &&
+  return !!family(card) && card.meterStale === false && !card.unavailable && !card.broken && !(card.accountKeys && card.accountKeys.length) &&
     provider !== 'claude' && provider !== 'codex' && !/^(claude|codex)(?:$|[-_])/.test(id) &&
     Array.isArray(card.limits) && card.limits.length > 0;
 }
 function covers(primary, candidate, protectedPartners) {
   return primary.category === candidate.category && family(primary) === family(candidate) &&
-    canFold(primary, protectedPartners) && canFold(candidate, protectedPartners) && candidate.limits.every(function(limit) {
+    protectedPartners.indexOf(candidate) < 0 && canFold(primary) && canFold(candidate) && candidate.limits.every(function(limit) {
     return primary.limits.some(function(other) { return sameLimit(other, limit, primary.meterAt, candidate.meterAt); });
   });
 }
@@ -214,6 +231,7 @@ function fold(items) {
   });
   var ordered = items.slice().sort(function(a, b) {
     return (a.meterStale === false ? 0 : 1) - (b.meterStale === false ? 0 : 1) ||
+      Number(protectedPartners.indexOf(b) >= 0) - Number(protectedPartners.indexOf(a) >= 0) ||
       ((b.limits || []).length - (a.limits || []).length) || Number(realLocalData(b)) - Number(realLocalData(a)) ||
       ((typeof b.meterAt === 'number' ? b.meterAt : 0) - (typeof a.meterAt === 'number' ? a.meterAt : 0)) ||
       compareText(a.name, b.name) || compareText(a.id, b.id) || compareText(JSON.stringify(a), JSON.stringify(b));
@@ -340,5 +358,5 @@ function pack(blocks, width, options) {
   return {columns:columns, columnWidth:columnWidth, height:bottom, blocks:result};
 }
 function sorted(items) { return items.slice().sort(function(a,b) { return a.name.localeCompare(b.name, undefined, {sensitivity:'base'}); }); }
-var api = {percent:percent, visible:visible, sharedStatsName:sharedStatsName, parse:parse, sorted:sorted, age:age, reset:reset, units:units, activity:activity, safeHelp:safeHelp, category:category, displayName:displayName, sameLimit:sameLimit, fold:fold, sections:sections, pack:pack};
+var api = {percent:percent, reportPercent:reportPercent, meterAppearance:meterAppearance, visible:visible, sharedStatsName:sharedStatsName, parse:parse, sorted:sorted, age:age, reset:reset, units:units, activity:activity, safeHelp:safeHelp, category:category, displayName:displayName, sameLimit:sameLimit, fold:fold, sections:sections, pack:pack};
 if (typeof module !== 'undefined' && module.exports) module.exports = api;

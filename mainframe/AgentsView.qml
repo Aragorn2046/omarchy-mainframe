@@ -31,7 +31,7 @@ Item {
   function providerText(providers) { return (providers || []).map(function(p) { return root.unbreakable((p.label || p.provider) + ' ' + p.count) }).join(' · ') }
   function reportText(reports) {
     return (reports || []).map(function(report) {
-      return report.name + (typeof report.percent === 'number' && isFinite(report.percent) ? ' (' + Agents.percent(report.percent, true) + ')' : '') + (report.stale ? (report.age === 'age unknown' ? ' (last reading age unknown)' : ' (last reading ' + report.age + ' ago)') : '')
+      return report.name + (typeof report.percent === 'number' && isFinite(report.percent) ? ' (' + Agents.reportPercent(report.percent) + ')' : '') + (report.stale ? (report.age === 'age unknown' ? ' (last reading age unknown)' : ' (last reading ' + report.age + ' ago)') : '')
     }).join(' · ')
   }
   function accountText(accounts) {
@@ -208,7 +208,7 @@ Item {
                     }
                     Text { textFormat: Text.PlainText; visible: !!card.modelData.broken; text: "Can't read this report"; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 12 }
                     Text { textFormat: Text.PlainText; visible: !card.modelData.broken; text: card.modelData.age || ''; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11 }
-                    Text { objectName: 'agents-meter-age'; textFormat: Text.PlainText; visible: !!card.modelData.meterStale && card.limits.length > 0; Layout.fillWidth: true; text: card.modelData.meterAge === 'age unknown' ? 'Last reading on this machine: age unknown' : 'Last reading ' + card.modelData.meterAge + ' ago on this machine'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
+                    Text { objectName: 'agents-meter-age'; textFormat: Text.PlainText; visible: !!card.modelData.meterStale && card.limits.length > 0; Layout.fillWidth: true; text: card.modelData.meterAge === 'age unknown' ? 'Last reading on ' + (card.modelData.meterSource || 'this machine') + ': age unknown' : 'Last reading ' + card.modelData.meterAge + ' ago on ' + (card.modelData.meterSource || 'this machine'); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
                     Text { visible: !!card.modelData.status; Layout.fillWidth: true; text: card.modelData.status || ''; textFormat: Text.PlainText; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
                     Text { visible: !!card.modelData.help; Layout.fillWidth: true; text: card.modelData.help || ''; textFormat: Text.PlainText; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
                     Repeater {
@@ -216,13 +216,14 @@ Item {
                       delegate: ColumnLayout {
                         required property int index
                         readonly property var modelData: card.limits[index] || ({label:'', percent:null, reset:''})
+                        readonly property var appearance: Agents.meterAppearance(modelData)
                         Layout.fillWidth: true; spacing: 3
                         RowLayout {
                           Layout.fillWidth: true
                           Text { objectName: 'agents-limit-title'; Layout.fillWidth: true; Layout.minimumWidth: 0; text: modelData.label || ''; textFormat: Text.PlainText; color: root.ink; font.family: 'monospace'; font.pixelSize: 11; wrapMode: card.modelData.kind === 'jev' ? Text.Wrap : Text.NoWrap; elide: card.modelData.kind === 'jev' ? Text.ElideNone : Text.ElideRight }
-                          Text { objectName: 'agents-limit-percent'; textFormat: Text.PlainText; text: (modelData.level ? modelData.level + ' · ' : '') + (modelData.percent == null ? '—' : (modelData.stale ? '≈' : '') + Agents.percent(modelData.percent, card.modelData.kind !== 'jev') + (modelData.stale ? ' · old' : '')); color: root.ink; font.family: 'monospace'; font.pixelSize: 11 }
+                          Text { objectName: 'agents-limit-percent'; textFormat: Text.PlainText; text: appearance.text; color: root.ink; font.family: 'monospace'; font.pixelSize: 11 }
                         }
-                        Meter { objectName: 'agents-limit-meter'; visible: card.modelData.kind !== 'jev' || modelData.percent != null; opacity: modelData.stale ? 0.4 : 1; cyberStyle: root.cyberStyle; Layout.fillWidth: true; implicitHeight: 6; fraction: modelData.percent == null ? 0 : modelData.percent / 100; fill: modelData.level === 'Critical' ? root.critical : modelData.level === 'Warning' ? root.warning : root.accent; track: root.track; critical: modelData.level === 'Critical'; warningInk: root.ink }
+                        Meter { objectName: 'agents-limit-meter'; visible: card.modelData.kind !== 'jev' || modelData.percent != null; opacity: modelData.stale ? 0.4 : 1; cyberStyle: root.cyberStyle; Layout.fillWidth: true; implicitHeight: 6; fraction: modelData.percent == null ? 0 : modelData.percent / 100; fill: appearance.tone === 'neutral' ? root.mutedInk : appearance.tone === 'critical' ? root.critical : appearance.tone === 'warning' ? root.warning : root.accent; track: root.track; critical: appearance.critical; warningInk: root.ink }
                         RowLayout {
                           Layout.fillWidth: true; visible: !!modelData.reset || !!modelData.forecast; spacing: 0
                           Text { objectName: 'agents-limit-reset'; textFormat: Text.PlainText; text: modelData.reset || ''; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: Math.max(0, parent.width - (forecastText.visible ? Math.min(parent.width, forecastText.implicitWidth) : 0)) }

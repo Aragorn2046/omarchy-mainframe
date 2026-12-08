@@ -51,8 +51,10 @@ test('limit thresholds, reset, units and staleness', () => {
   assert.equal(A.reset('2026-11-01T13:30:00Z', now), 'resets in 1 h 30 min');
   assert.equal(A.reset('bad', now), ''); assert.equal(A.reset('2026-10-01T00:00:00Z', now), 'resets now');
   assert.equal(A.units(1200000), '1.2M');
-  assert.equal(A.percent(30.9, true), '30.9%');
   assert.equal(A.percent(30.9), '31%');
+  assert.equal(A.reportPercent(30.9), '30.9%');
+  for (const [value, expected] of [[0, '0%'], [0.01, '0.1%'], [0.94, '0.9%'], [0.99, '1.0%'], [1.01, '1%'], [30.4, '30%'], [30.5, '31%'], [95.9, '96%']])
+    assert.equal(A.percent(value), expected);
 });
 test('sort, models, activity and help are safe', () => {
   assert.deepEqual(A.sorted([{name:'Z'},{name:'a'}]).map(x=>x.name), ['a','Z']);
@@ -596,9 +598,36 @@ test('meter timestamps use the strict shared date grammar', () => {
   for (const [value, expected] of cases.concat(extra)) {
     const record = {id:'grok', name:'Grok', limits:[{percent:96}], limitsFetchedAt:value};
     assert.equal(meterCard(record).meterAt, expected, value);
-    delete record.limitsFetchedAt;
-    record.updatedAt = value;
-    assert.equal(meterCard(record).meterAt, expected, 'updatedAt: ' + value);
+  }
+});
+
+test('fallback meter time uses the same date parsing as the card age', () => {
+  for (const value of ['2026-12-09T11:58:30.123456+00:00', '2026-12-09T11:58:30Z',
+    '2026-12-09T11:58:30', '2026-12-09t11:58:30z', '2026-02-30T00:00:00Z', 'bad', null]) {
+    const card = meterCard({id:'grok', name:'Grok', updatedAt:value, limits:[{percent:0.96}]});
+    const parsed = Date.parse(value);
+    const expected = Number.isFinite(parsed) && parsed <= meterNow + 300000 ? parsed : null;
+    assert.equal(card.meterAt, expected, String(value));
+    assert.equal(card.age, A.age(value, meterNow).text, String(value));
+    assert.equal(card.meterAge === 'age unknown', expected === null, String(value));
+    if (expected !== null && meterNow - expected <= 7200000) assert.equal(card.meterStale, false);
+  }
+  const future = meterCard({updatedAt:new Date(meterNow + 3600000).toISOString(), limits:[{percent:0.96}]});
+  assert.equal(future.age, 'Update time unknown');
+  assert.equal(future.meterAge, 'age unknown');
+  const recent = meterCard({updatedAt:new Date(meterNow - 60000).toISOString(), limits:[{percent:0.96}]});
+  assert.equal(recent.age, 'Updated 1 min ago');
+  assert.equal(recent.meterAt, meterNow - 60000);
+  assert.equal(recent.meterStale, false);
+  const stale = meterCard({updatedAt:meterUpdated, limitsStale:true, limits:[{percent:0.96}]});
+  assert.equal(stale.meterAt, null);
+  assert.equal(stale.meterAge, 'age unknown');
+});
+
+test('meter source is optional, sanitized and limited to 40 characters', () => {
+  for (const [value, expected] of [[undefined, ''], [null, ''], [123, ''], ['phone', 'phone'],
+    ['phone token=abc', 'phone [redacted]'], ['a '.repeat(30), 'a '.repeat(20)]]) {
+    assert.equal(meterCard({meterSource:value}).meterSource, expected);
   }
 });
 
@@ -611,7 +640,16 @@ test('stale and unknown-age readings retain their warning levels', () => {
       assert.equal(card.limits[0].level, level);
       assert.equal(card.limits[0].forecast, null);
       assert.equal(card.limits[0].stale, true);
+      const appearance = A.meterAppearance(card.limits[0]);
+      assert.equal(appearance.text, (level ? level + ' · ' : '') + '≈' + A.percent(value * 100) + ' · old');
+      assert.equal(appearance.tone, 'neutral');
+      assert.equal(appearance.critical, false);
     }
+  }
+  for (const [value, level, tone, critical] of [[0.4, '', 'accent', false], [0.8, 'Warning', 'warning', false], [0.96, 'Critical', 'critical', true]]) {
+    const card = meterCard({...old, limitsStale:false, limitsFetchedAt:meterNow,
+      limits:[{label:'Weekly', percent:value, resetsAt:meterReset}]});
+    assert.deepEqual(A.meterAppearance(card.limits[0]), {text:(level ? level + ' · ' : '') + A.percent(value * 100), tone, critical});
   }
 });
 
@@ -711,8 +749,10 @@ test('shared-stats partners cannot be absorbed and links still resolve', () => {
     const source = [owner, reporter, shared];
     for (const order of permutations(source)) {
       const folded = A.fold(A.visible(order, false));
-      assert.ok(folded.some(card => card.name === 'Grok Build' && card.limits.length === 1));
-      assert.ok(folded.some(card => card.name === 'Grok Bot' && card.limits.length === 1));
+      const primary = folded.find(card => card.name === 'Grok Build');
+      assert.ok(primary && primary.limits.length === 1);
+      assert.deepEqual(primary.alsoReportedAs.map(report => report.name), ['Grok Bot']);
+      assert.ok(!folded.some(card => card.name === 'Grok Bot'));
       const consumer = folded.find(card => card.name === 'Consumer');
       assert.equal(A.sharedStatsName(consumer, folded), 'Grok Build');
     }
@@ -733,7 +773,7 @@ test('fold rejects ambiguous, incompatible, ended and account-owned meters', () 
   assert.equal(compare(one, {...changed(0.308), limitsFetchedAt:meterNow}), 1);
   assert.equal(compare(one, {...changed(0.3079), limitsFetchedAt:meterNow}), 2);
   const whole = {...one, limits:[{...one.limits[0], percent:0.3}]};
-  assert.equal(compare(whole, {...changed(0.31), limitsFetchedAt:meterNow}), 1);
+  assert.equal(compare(whole, {...changed(0.31), limitsFetchedAt:meterNow}), 2);
   assert.equal(compare(whole, {...changed(0.311), limitsFetchedAt:meterNow}), 2);
   assert.equal(compare({...one, limitsStale:true, limits:[{...one.limits[0], percent:0.05}]}, changed(0.30899241603466954)), 2);
   const parsedFresh = meterCard(one), parsedStale = meterCard({...one, limitsStale:true});
@@ -772,6 +812,20 @@ test('fold rejects ambiguous, incompatible, ended and account-owned meters', () 
   assert.equal(compare({...one, limitsFetchedAt:0, updatedAt:null}, changed(0.3)), 2);
   const untouched = meterCard({...one, limits:[]});
   assert.strictEqual(A.fold([untouched])[0], untouched);
+});
+
+test('same-meter agreement respects whole-number rounding in either order', () => {
+  const source = (name, value) => A.parse(JSON.stringify({id:name, name:'Grok ' + name,
+    limitsFetchedAt:meterNow, limits:[{label:'Weekly', percent:value, resetsAt:meterReset}]}), name, meterNow);
+  for (const [a, b, agrees] of [[30, 30.9, true], [30, 31, false], [30.0, 30.05, true],
+    [30.9, 31.05, false], [31, 30.4, false], [31, 30.5, true], [30, 30, true],
+    [30.1, 30.2, true], [30.2, 30.3, true], [30.1, 30.201, false], [30.1, 30.2000000005, false]]) {
+    const alpha = source('Alpha', a), beta = source('Beta', b);
+    for (const [first, second] of [[alpha, beta], [beta, alpha]]) {
+      assert.equal(A.sameLimit(first.limits[0], second.limits[0], first.meterAt, second.meterAt), agrees, `${a} vs ${b}`);
+      assert.equal(A.fold([first, second]).length, agrees ? 1 : 2, `${a} vs ${b}`);
+    }
+  }
 });
 
 test('fold prefers more limits and then local data over a newer report', () => {

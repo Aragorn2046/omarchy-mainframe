@@ -912,15 +912,15 @@ TestCase {
   }
   function test_normalized_limits_show_matching_text_and_meter() {
     // Values match the records emitted by agents_usage.py for helper fractions.
-    var record = {name:'Agent', updatedAt:new Date().toISOString(), limits:[{label:'Session', percent:29},
+    var record = {name:'Agent', limits:[{label:'Session', percent:29},
                                        {title:'Fable Weekly', percent:80}]}
     view.rows = [Agents.parse(JSON.stringify(record), 'agent', Date.now())]
     var card = findChild(view, 'agents-cards-repeater').itemAt(0)
     var limits = findChild(card, 'agents-limits-repeater')
     compare(limits.count, 2)
-    compare(findChild(limits.itemAt(0), 'agents-limit-percent').text, '29%')
+    compare(findChild(limits.itemAt(0), 'agents-limit-percent').text, '≈29% · old')
     compare(findChild(limits.itemAt(0), 'agents-limit-meter').shown, 0.29)
-    compare(findChild(limits.itemAt(1), 'agents-limit-percent').text, 'Warning · 80%')
+    compare(findChild(limits.itemAt(1), 'agents-limit-percent').text, 'Warning · ≈80% · old')
     compare(findChild(limits.itemAt(1), 'agents-limit-meter').shown, 0.8)
     compare(findChild(limits.itemAt(1), 'agents-limit-title').text, 'Fable Weekly')
     record.limits = [{percent:null}, {percent:true}, {percent:false}, {}, {}, {}]
@@ -1009,8 +1009,8 @@ TestCase {
     compare(card.rowIndex, 0)
     compare(card.limits.length, 2)
     var buildLimits = findChild(card, 'agents-limits-repeater')
-    compare(findChild(buildLimits.itemAt(0), 'agents-limit-percent').text, '30.9%')
-    compare(findChild(buildLimits.itemAt(1), 'agents-limit-percent').text, '30.9%')
+    compare(findChild(buildLimits.itemAt(0), 'agents-limit-percent').text, '31%')
+    compare(findChild(buildLimits.itemAt(1), 'agents-limit-percent').text, '31%')
     var note = findChild(card, 'agents-meter-reports')
     verify(note.visible)
     verify(note.text.indexOf('Grok Bot (30%)') >= 0)
@@ -1084,10 +1084,33 @@ TestCase {
     cases.concat(extra).forEach(function(fixture) {
       var source = {id:'grok', name:'Grok', limits:[{percent:96}], limitsFetchedAt:fixture[0]}
       compare(Agents.parse(JSON.stringify(source), 'grok', now).meterAt, fixture[1], fixture[0])
-      delete source.limitsFetchedAt
-      source.updatedAt = fixture[0]
-      compare(Agents.parse(JSON.stringify(source), 'grok', now).meterAt, fixture[1], 'updatedAt: ' + fixture[0])
     })
+  }
+
+  function test_fallback_meter_time_uses_card_date_parser() {
+    var now = Date.parse('2026-12-09T12:00:00Z')
+    var values = ['2026-12-09T11:58:30.123456+00:00', '2026-12-09T11:58:30Z',
+      '2026-12-09T11:58:30', '2026-12-09t11:58:30z', '2026-02-30T00:00:00Z', 'bad', null]
+    values.forEach(function(value) {
+      var source = {id:'grok', name:'Grok', updatedAt:value, limits:[{percent:96}]}
+      var parsed = Date.parse(value)
+      var expected = isFinite(parsed) && parsed <= now + 300000 ? parsed : null
+      var card = Agents.parse(JSON.stringify(source), 'grok', now)
+      compare(card.meterAt, expected, String(value))
+      compare(card.age, Agents.age(value, now).text, String(value))
+      compare(card.meterAge === 'age unknown', expected === null, String(value))
+      if (expected !== null && now - expected <= 7200000) compare(card.meterStale, false)
+    })
+    var future = Agents.parse(JSON.stringify({updatedAt:new Date(now + 3600000).toISOString(), limits:[{percent:96}]}), 'grok', now)
+    compare(future.age, 'Update time unknown')
+    compare(future.meterAge, 'age unknown')
+    var recent = Agents.parse(JSON.stringify({updatedAt:new Date(now - 60000).toISOString(), limits:[{percent:96}]}), 'grok', now)
+    compare(recent.age, 'Updated 1 min ago')
+    compare(recent.meterAt, now - 60000)
+    compare(recent.meterStale, false)
+    var stale = Agents.parse(JSON.stringify({updatedAt:new Date(now).toISOString(), limitsStale:true, limits:[{percent:96}]}), 'grok', now)
+    compare(stale.meterAt, null)
+    compare(stale.meterAge, 'age unknown')
   }
 
   function test_fold_keeps_shared_stats_partner_visible() {
@@ -1099,7 +1122,7 @@ TestCase {
     var consumer = record({id:'grokconsumer', name:'Grok Consumer', todayPrompts:1, sharedStatsWith:'Cursor'})
     view.rows = Agents.visible([owner, reporter, consumer], false)
     var cards = findChild(view, 'agents-cards-repeater')
-    compare(cards.count, 3)
+    compare(cards.count, 2)
     var shared = null, partner = null
     for (var i = 0; i < cards.count; i++) {
       if (cards.itemAt(i).modelData.name === 'Grok Consumer') shared = cards.itemAt(i)
@@ -1107,6 +1130,7 @@ TestCase {
     }
     verify(partner !== null)
     compare(partner.limits.length, 1)
+    compare(findChild(partner, 'agents-meter-reports').text, 'Same meter also reported by Grok Bot (30%)')
     verify(shared !== null)
     compare(findChild(shared, 'agents-shared-stats').text, 'Local stats shared with Grok Build')
     tryVerify(function() { return view.checkLayout() === 0 })
@@ -1121,11 +1145,39 @@ TestCase {
     compare(findChild(card, 'agents-meter-age').text, 'Last reading 3 d ago on this machine')
     compare(findChild(card, 'agents-limit-percent').text, 'Critical · ≈96% · old')
     compare(findChild(card, 'agents-limit-meter').opacity, 0.4)
+    compare(findChild(card, 'agents-limit-meter').fill, view.mutedInk)
+    compare(findChild(card, 'agents-limit-meter').critical, false)
+    verify(!findChild(card, 'agents-limit-forecast').visible)
     data.limitsStale = false
     data.limitsFetchedAt = 0
     view.rows = [Agents.parse(JSON.stringify(data), 'grok', now)]
     compare(findChild(card, 'agents-meter-age').text, 'Last reading on this machine: age unknown')
     compare(findChild(card, 'agents-limit-percent').text, 'Critical · ≈96% · old')
+    compare(findChild(card, 'agents-limit-meter').fill, view.mutedInk)
+    compare(findChild(card, 'agents-limit-meter').critical, false)
+    verify(!findChild(card, 'agents-limit-forecast').visible)
+    data.meterSource = 'Phone'
+    data.limitsFetchedAt = now - 3.3 * 86400000
+    view.rows = [Agents.parse(JSON.stringify(data), 'grok', now)]
+    compare(findChild(card, 'agents-meter-age').text, 'Last reading 3 d ago on Phone')
+    data.limitsFetchedAt = 0
+    view.rows = [Agents.parse(JSON.stringify(data), 'grok', now)]
+    compare(findChild(card, 'agents-meter-age').text, 'Last reading on Phone: age unknown')
+    data.limits[0].percent = 80
+    view.rows = [Agents.parse(JSON.stringify(data), 'grok', now)]
+    compare(findChild(card, 'agents-limit-percent').text, 'Warning · ≈80% · old')
+    compare(findChild(card, 'agents-limit-meter').fill, view.mutedInk)
+    compare(findChild(card, 'agents-limit-meter').critical, false)
+    data.limitsFetchedAt = now
+    view.rows = [Agents.parse(JSON.stringify(data), 'grok', now)]
+    compare(findChild(card, 'agents-limit-percent').text, 'Warning · 80%')
+    compare(findChild(card, 'agents-limit-meter').fill, view.warning)
+    compare(findChild(card, 'agents-limit-meter').critical, false)
+    data.limits[0].percent = 96
+    view.rows = [Agents.parse(JSON.stringify(data), 'grok', now)]
+    compare(findChild(card, 'agents-limit-percent').text, 'Critical · 96%')
+    compare(findChild(card, 'agents-limit-meter').fill, view.critical)
+    compare(findChild(card, 'agents-limit-meter').critical, true)
     data.limits[0].resetsAt = '2026-12-09T11:00:00Z'
     view.rows = [Agents.parse(JSON.stringify(data), 'grok', now)]
     compare(findChild(card, 'agents-limit-percent').text, '—')

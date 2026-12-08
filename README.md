@@ -355,9 +355,9 @@ python3 mainframe/config_manager.py refresh
 | Value at API prices | The same transcript scan, priced at API list rates |
 | Running now | Process scan on each reporting machine |
 
-When multiple reports match the same meter, Mainframe shows the meter once and names the other reports and their values on the card. A report with local activity keeps its own card and names its meters and the card that shows them. A match requires the same family and category, the same warning level band, a matching future reset, and fresh readings taken within 15 minutes that agree. Older or stale readings stay on their own cards with their age.
+When multiple reports match the same meter, Mainframe shows the meter once and names the other reports and their values on the card. A report with local activity keeps its own card and names its meters and the card that shows them. A card named as another visible card's shared-stats partner stays visible and takes priority as the meter's primary card when it covers the matching reports. A match requires the same family and category, the same warning level band, a matching future reset, and fresh readings taken within 15 minutes that agree. Two whole-number readings must match exactly. A whole-number and a fractional reading agree when the whole number is the fractional value rounded or rounded down. Two fractional readings may differ by at most 0.1 percentage point. Older or stale readings stay on their own cards with their age.
 
-Limit readings older than two hours, marked stale by the source, or with an unknown age show their last reading age. These readings keep their warning level but do not produce forecasts. A window that has ended shows no percentage.
+Limit readings older than two hours, marked stale by the source, or with an unknown age show their last reading age and source, defaulting to this machine. Their text keeps the warning level, but their bars use a muted fill without critical styling. They do not produce forecasts. A window that has ended shows no percentage.
 
 ### Running now
 
