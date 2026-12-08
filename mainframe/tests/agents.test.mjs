@@ -565,9 +565,10 @@ test('meter freshness uses the fetch time and ended windows hide their percent',
   assert.equal(fallback.meterAt, meterNow);
   assert.equal(fallback.meterStale, false);
   const futureUpdated = meterCard({...withoutFetch, limitsStale:false, updatedAt:new Date(meterNow + 3600000).toISOString()});
-  assert.equal(futureUpdated.meterAt, null);
-  assert.equal(futureUpdated.meterStale, true);
-  assert.equal(futureUpdated.meterAge, 'age unknown');
+  assert.equal(futureUpdated.age, 'Updated just now');
+  assert.equal(futureUpdated.meterAt, meterNow);
+  assert.equal(futureUpdated.meterStale, false);
+  assert.equal(futureUpdated.meterAge, '0 min');
   const staleWithoutFetch = meterCard({...withoutFetch, limitsStale:true, updatedAt:meterUpdated});
   assert.equal(staleWithoutFetch.meterAt, null);
   const ended = meterCard({...old, limits:[{label:'Weekly', percent:0.26, resetsAt:'2026-12-09T11:59:59Z'}]});
@@ -603,18 +604,29 @@ test('meter timestamps use the strict shared date grammar', () => {
 
 test('fallback meter time uses the same date parsing as the card age', () => {
   for (const value of ['2026-12-09T11:58:30.123456+00:00', '2026-12-09T11:58:30Z',
-    '2026-12-09T11:58:30', '2026-12-09t11:58:30z', '2026-02-30T00:00:00Z', 'bad', null]) {
+    '2026-12-09T11:58:30', '2026-12-09t11:58:30z', '2026-02-30T00:00:00Z',
+    new Date(meterNow + 1000).toISOString(), 'bad', null]) {
     const card = meterCard({id:'grok', name:'Grok', updatedAt:value, limits:[{percent:0.96}]});
     const parsed = Date.parse(value);
-    const expected = Number.isFinite(parsed) && parsed <= meterNow + 300000 ? parsed : null;
+    const expected = Number.isFinite(parsed) ? Math.min(parsed, meterNow) : null;
     assert.equal(card.meterAt, expected, String(value));
     assert.equal(card.age, A.age(value, meterNow).text, String(value));
     assert.equal(card.meterAge === 'age unknown', expected === null, String(value));
     if (expected !== null && meterNow - expected <= 7200000) assert.equal(card.meterStale, false);
   }
-  const future = meterCard({updatedAt:new Date(meterNow + 3600000).toISOString(), limits:[{percent:0.96}]});
-  assert.equal(future.age, 'Update time unknown');
-  assert.equal(future.meterAge, 'age unknown');
+  const futureRecord = {updatedAt:new Date(meterNow + 3600000).toISOString(),
+    limits:[{label:'Weekly', percent:0.96, resetsAt:meterReset,
+      history:[[meterNow / 1000 - 4 * 3600, 80], [meterNow / 1000, 96]]}]};
+  const future = meterCard(futureRecord);
+  const current = meterCard({...futureRecord, updatedAt:meterUpdated});
+  assert.equal(future.age, 'Updated just now');
+  assert.equal(future.stale, false);
+  assert.equal(future.meterAt, meterNow);
+  assert.equal(future.meterAge, '0 min');
+  assert.equal(future.meterStale, false);
+  assert.equal(future.limits[0].level, 'Critical');
+  assert.equal(future.limits[0].forecast.kind, 'full');
+  assert.deepEqual(future.limits[0].forecast, current.limits[0].forecast);
   const recent = meterCard({updatedAt:new Date(meterNow - 60000).toISOString(), limits:[{percent:0.96}]});
   assert.equal(recent.age, 'Updated 1 min ago');
   assert.equal(recent.meterAt, meterNow - 60000);
@@ -912,6 +924,86 @@ test('fold uses stars and never chains through an absorbed report', () => {
     assert.equal(result[0].alsoReportedAs[0].name, 'Grok Bot');
     assert.equal(result[1].name, 'Grok');
     assert.equal(result[1].limits.length, 1);
+  }
+});
+
+test('every report in a fold group agrees pairwise in sorted order', () => {
+  const {cursor, bot} = meterFixtures();
+  for (const local of [false, true]) {
+    const primary = meterCard({...cursor, limitsFetchedAt:meterNow,
+      limits:cursor.limits.map(limit => ({...limit, percent:0.3}))});
+    const first = meterCard({...bot, id:'alpha', name:'Grok Alpha', limitsFetchedAt:meterNow,
+      todayPrompts:local ? 1 : 0, limits:[{...bot.limits[0], percent:0.301}]});
+    const second = meterCard({...bot, id:'beta', name:'Grok Beta', limitsFetchedAt:meterNow,
+      limits:[{...bot.limits[0], percent:0.309}]});
+    assert.equal(A.sameLimit(primary.limits[0], first.limits[0], primary.meterAt, first.meterAt), true);
+    assert.equal(A.sameLimit(primary.limits[0], second.limits[0], primary.meterAt, second.meterAt), true);
+    assert.equal(A.sameLimit(first.limits[0], second.limits[0], first.meterAt, second.meterAt), false);
+    const expected = JSON.stringify(A.fold([primary, first, second]));
+    for (const order of permutations([primary, first, second])) {
+      const result = A.fold(order);
+      assert.equal(JSON.stringify(result), expected);
+      assert.equal(result[0].name, 'Grok Build');
+      assert.equal(result[0].limits.length, 2);
+      if (local) {
+        assert.deepEqual(result.map(card => card.name), ['Grok Build', 'Grok Alpha', 'Grok Beta']);
+        assert.equal(result[1].meterFoldedInto, 'Grok Build');
+        assert.equal(result[1].limits.length, 0);
+      } else {
+        assert.deepEqual(result.map(card => card.name), ['Grok Build', 'Grok Beta']);
+        assert.deepEqual(result[0].alsoReportedAs.map(report => report.name), ['Grok Alpha']);
+      }
+      assert.equal(result.at(-1).limits[0].percent, 30.9);
+    }
+  }
+});
+
+test('pairwise agreement also checks reading time and reset for every absorbed report', () => {
+  const {cursor, bot} = meterFixtures();
+  const preciseReset = Date.parse('2026-12-10T02:29:33.500Z');
+  for (const variants of [
+    [{at:meterNow - 10 * 60000}, {at:meterNow}, {at:meterNow - 19 * 60000}],
+    [{reset:preciseReset}, {reset:preciseReset + 1000}, {reset:preciseReset - 1000}],
+  ]) {
+    const card = (source, name, variant) => meterCard({...source, name,
+      limitsFetchedAt:variant.at ?? meterNow,
+      limits:source.limits.map(limit => ({...limit, percent:0.3,
+        resetsAt:new Date(variant.reset ?? preciseReset).toISOString()}))});
+    const primary = card(cursor, 'Grok Build', variants[0]);
+    const first = card(bot, 'Grok Alpha', variants[1]);
+    const second = card({...bot, id:'beta'}, 'Grok Beta', variants[2]);
+    assert.equal(A.sameLimit(primary.limits[0], first.limits[0], primary.meterAt, first.meterAt), true);
+    assert.equal(A.sameLimit(primary.limits[0], second.limits[0], primary.meterAt, second.meterAt), true);
+    assert.equal(A.sameLimit(first.limits[0], second.limits[0], first.meterAt, second.meterAt), false);
+    const expected = JSON.stringify(A.fold([primary, first, second]));
+    for (const order of permutations([primary, first, second])) {
+      const result = A.fold(order);
+      assert.equal(JSON.stringify(result), expected);
+      assert.deepEqual(result.map(item => item.name), ['Grok Build', 'Grok Beta']);
+      assert.deepEqual(result[0].alsoReportedAs.map(report => report.name), ['Grok Alpha']);
+      assert.equal(result[1].limits.length, 1);
+    }
+  }
+});
+
+test('a later report must agree with every previously absorbed report', () => {
+  const {cursor, bot} = meterFixtures();
+  const primary = meterCard({...cursor, limitsFetchedAt:meterNow,
+    limits:cursor.limits.map(limit => ({...limit, percent:0.3}))});
+  const report = (id, name, percent) => meterCard({...bot, id, name, limitsFetchedAt:meterNow,
+    limits:[{...bot.limits[0], percent}]});
+  const first = report('alpha', 'Grok Alpha', 0.305);
+  const second = report('beta', 'Grok Beta', 0.304);
+  const last = report('gamma', 'Grok Gamma', 0.306);
+  assert.equal(A.sameLimit(first.limits[0], last.limits[0], first.meterAt, last.meterAt), true);
+  assert.equal(A.sameLimit(second.limits[0], last.limits[0], second.meterAt, last.meterAt), false);
+  const expected = JSON.stringify(A.fold([primary, first, second, last]));
+  for (const order of permutations([primary, first, second, last])) {
+    const result = A.fold(order);
+    assert.equal(JSON.stringify(result), expected);
+    assert.deepEqual(result.map(card => card.name), ['Grok Build', 'Grok Gamma']);
+    assert.deepEqual(result[0].alsoReportedAs.map(report => report.name), ['Grok Alpha', 'Grok Beta']);
+    assert.equal(result[1].limits[0].percent, 30.6);
   }
 });
 

@@ -9,12 +9,8 @@ function units(n) {
   while (n >= 1000 && i < suffix.length - 1) { n /= 1000; i++; }
   return (i ? (Math.round(n * 10) / 10) : Math.round(n)) + suffix[i];
 }
-function updatedTime(updated, now) {
-  var t = Date.parse(updated);
-  return isFinite(t) && t <= now + 300000 ? t : null;
-}
 function age(updated, now) {
-  var t = updatedTime(updated, now); if (t === null) return { text: 'Update time unknown', stale: true };
+  var t = Date.parse(updated); if (!isFinite(t)) return { text: 'Update time unknown', stale: true };
   var mins = Math.max(0, Math.floor((now - t) / 60000));
   return { text: mins < 1 ? 'Updated just now' : 'Updated ' + mins + ' min ago', stale: now - t > 7200000 };
 }
@@ -108,7 +104,8 @@ function parse(text, filename, now) {
   var updated = age(d.updatedAt, now), limits = [], models = [], seenModels = Object.create(null), k, v;
   var meterAt = fetchTime(d.limitsFetchedAt, now);
   if (!Object.prototype.hasOwnProperty.call(d, 'limitsFetchedAt') && d.limitsStale !== true) {
-    meterAt = updatedTime(d.updatedAt, now);
+    var updatedAt = Date.parse(d.updatedAt);
+    meterAt = isFinite(updatedAt) ? Math.min(updatedAt, now) : null;
   }
   var meterStale = d.limitsStale === true || meterAt === null || now - meterAt > 7200000;
   var meterAge = readingAge(meterAt, now);
@@ -239,12 +236,16 @@ function fold(items) {
   var primaries = [], kept = [];
   ordered.forEach(function(card) {
     var primary = null;
-    for (var i = 0; i < primaries.length; i++) if (covers(primaries[i].card, card, protectedPartners)) { primary = primaries[i]; break; }
+    for (var i = 0; i < primaries.length; i++) if (primaries[i].members.every(function(member) {
+      return covers(member, card, protectedPartners);
+    })) { primary = primaries[i]; break; }
     if (!primary) {
-      primary = {card:card, reports:[]}; primaries.push(primary); kept.push({card:card, primary:primary});
-    } else if (realLocalData(card)) {
-      kept.push({card:card, primary:primary, folded:true});
-    } else primary.reports.push(card);
+      primary = {card:card, reports:[], members:[card]}; primaries.push(primary); kept.push({card:card, primary:primary});
+    } else {
+      primary.members.push(card);
+      if (realLocalData(card)) kept.push({card:card, primary:primary, folded:true});
+      else primary.reports.push(card);
+    }
   });
   kept.forEach(function(entry) {
     var name = String(entry.card.name || '');

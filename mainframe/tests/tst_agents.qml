@@ -1090,20 +1090,32 @@ TestCase {
   function test_fallback_meter_time_uses_card_date_parser() {
     var now = Date.parse('2026-12-09T12:00:00Z')
     var values = ['2026-12-09T11:58:30.123456+00:00', '2026-12-09T11:58:30Z',
-      '2026-12-09T11:58:30', '2026-12-09t11:58:30z', '2026-02-30T00:00:00Z', 'bad', null]
+      '2026-12-09T11:58:30', '2026-12-09t11:58:30z', '2026-02-30T00:00:00Z',
+      new Date(now + 1000).toISOString(), 'bad', null]
     values.forEach(function(value) {
       var source = {id:'grok', name:'Grok', updatedAt:value, limits:[{percent:96}]}
       var parsed = Date.parse(value)
-      var expected = isFinite(parsed) && parsed <= now + 300000 ? parsed : null
+      var expected = isFinite(parsed) ? Math.min(parsed, now) : null
       var card = Agents.parse(JSON.stringify(source), 'grok', now)
       compare(card.meterAt, expected, String(value))
       compare(card.age, Agents.age(value, now).text, String(value))
       compare(card.meterAge === 'age unknown', expected === null, String(value))
       if (expected !== null && now - expected <= 7200000) compare(card.meterStale, false)
     })
-    var future = Agents.parse(JSON.stringify({updatedAt:new Date(now + 3600000).toISOString(), limits:[{percent:96}]}), 'grok', now)
-    compare(future.age, 'Update time unknown')
-    compare(future.meterAge, 'age unknown')
+    var futureData = {updatedAt:new Date(now + 3600000).toISOString(),
+      limits:[{label:'Weekly', percent:96, resetsAt:'2026-12-10T02:29:33Z',
+        history:[[now / 1000 - 4 * 3600, 80], [now / 1000, 96]]}]}
+    var future = Agents.parse(JSON.stringify(futureData), 'grok', now)
+    futureData.updatedAt = new Date(now).toISOString()
+    var current = Agents.parse(JSON.stringify(futureData), 'grok', now)
+    compare(future.age, 'Updated just now')
+    compare(future.stale, false)
+    compare(future.meterAt, now)
+    compare(future.meterAge, '0 min')
+    compare(future.meterStale, false)
+    compare(future.limits[0].level, 'Critical')
+    compare(future.limits[0].forecast.kind, 'full')
+    compare(JSON.stringify(future.limits[0].forecast), JSON.stringify(current.limits[0].forecast))
     var recent = Agents.parse(JSON.stringify({updatedAt:new Date(now - 60000).toISOString(), limits:[{percent:96}]}), 'grok', now)
     compare(recent.age, 'Updated 1 min ago')
     compare(recent.meterAt, now - 60000)
