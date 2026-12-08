@@ -980,4 +980,69 @@ TestCase {
     tryVerify(function() { return line.truncated && reset.width < 1 })
   }
 
+  function test_fold_notes_keep_rows_and_wrap_without_overlaps() {
+    var now = Date.parse('2026-12-09T12:00:00Z')
+    var reset = '2026-12-10T02:29:33.909000+00:00'
+    function record(id, name, percent, fetched, extra) {
+      var source = {id:id, name:name, updatedAt:new Date(now).toISOString(), limitsFetchedAt:fetched,
+        hasLocalStats:false, limits:[{label:'Weekly', percent:percent, resetsAt:reset}]}
+      return Agents.parse(JSON.stringify(Object.assign(source, extra || {})), id, now)
+    }
+    var build = record('cursor', 'Cursor', 30.9, now-60000, {limits:[{label:'Included total',percent:30.9,resetsAt:reset},{label:'Auto models',percent:30.9,resetsAt:reset}]})
+    var bot = record('grokbot', 'Grok Bot', 30.9, now-58000)
+    var old = record('grok', 'Grok', 26, now-3.3*86400000, {limitsStale:true})
+    var longName = record('extra', 'Reporter with a long descriptive name that wraps inside the card', 30.9, now-57000)
+    view.rows = [build, bot, old, longName]
+    var card = findChild(view, 'agents-cards-repeater').itemAt(0)
+    compare(card.modelData.name, 'Grok Build')
+    compare(card.rowIndex, 0)
+    compare(card.limits.length, 2)
+    var note = findChild(card, 'agents-meter-reports')
+    verify(note.visible)
+    verify(note.text.indexOf('Grok Bot') >= 0)
+    verify(note.text.indexOf('Grok (last reading 3 d ago)') >= 0)
+    verify(note.text.indexOf('Cursor') < 0)
+    for (var widthIndex = 0; widthIndex < 3; widthIndex++) {
+      testCase.width = [350, 900, 1600][widthIndex]
+      tryVerify(function() { return card.height === card.contentHeight && view.checkLayout() === 0 })
+      verify(note.width <= card.width - 24)
+    }
+    testCase.width = 350
+    tryVerify(function() { return note.lineCount > 1 && view.checkLayout() === 0 })
+    var local = record('grok', 'Grok', 30, now-60000, {todayPrompts:3, todayTotalTokens:150})
+    view.rows = [build, bot, local]
+    var cards = findChild(view, 'agents-cards-repeater')
+    compare(cards.count, 2)
+    var retained = cards.itemAt(1)
+    compare(retained.rowIndex, 2)
+    compare(retained.limits.length, 0)
+    compare(findChild(retained, 'agents-meter-folded').text, 'Weekly meter: same as Grok Build (shown there)')
+    verify(findChild(retained, 'agents-meter-folded').visible)
+    tryVerify(function() { return view.checkLayout() === 0 })
+  }
+
+  function test_meter_age_and_live_provider_label() {
+    var now = Date.parse('2026-12-09T12:00:00Z')
+    var data = {id:'grok', name:'Grok', updatedAt:new Date(now).toISOString(), limitsStale:true,
+      limitsFetchedAt:now-3.3*86400000, limits:[{label:'Weekly',percent:96,resetsAt:'2026-12-10T02:29:33Z'}]}
+    view.rows = [Agents.parse(JSON.stringify(data), 'grok', now)]
+    var card = findChild(view, 'agents-cards-repeater').itemAt(0)
+    compare(findChild(card, 'agents-meter-age').text, 'Last reading 3 d ago')
+    compare(findChild(card, 'agents-limit-percent').text, '≈96% · old')
+    compare(findChild(card, 'agents-limit-meter').opacity, 0.4)
+    data.limitsFetchedAt = 0
+    view.rows = [Agents.parse(JSON.stringify(data), 'grok', now)]
+    compare(findChild(card, 'agents-meter-age').text, 'Last reading: age unknown')
+    data.limits[0].resetsAt = '2026-12-09T11:00:00Z'
+    view.rows = [Agents.parse(JSON.stringify(data), 'grok', now)]
+    compare(findChild(card, 'agents-limit-percent').text, '—')
+    compare(findChild(card, 'agents-limit-reset').text, 'window ended')
+    view.fleetLiveAgents = LiveAgents.summarize([{host:'local',local:true,receivedMs:now,live:{supported:true,sessions:[{provider:'cursor-agent'}]}}], [], now)
+    compare(findChild(view, 'agents-live-host-providers').text.replace(/\u00a0/g, ' '), 'Grok Build 1')
+    view.toggleHost('local')
+    var session = findChild(view, 'agents-live-session')
+    verify(session.text.indexOf('Grok Build · Grok Build (no account)') === 0)
+    tryVerify(function() { return view.checkLayout() === 0 })
+  }
+
 }

@@ -105,3 +105,12 @@ test('remember retains earlier reports and records local arrival time', () => {
   store = remember(store, 'other', {}, now+5, 3);
   assert.equal(store.host.receivedMs,now); assert.equal(store.host.generation,2); assert.equal(store.other.receivedMs,now+5);
 });
+test('Grok Build labels retain the original process provider key', () => {
+  const result = summarize([entry('local', [session('cursor-agent', null), session('cursor-agent', null, 'api')], {local:true})], [], now);
+  assert.deepEqual(result.hosts[0].sessions.map(x => [x.provider, x.label, x.account]), [
+    ['cursor-agent', 'Grok Build', 'Grok Build (no account)'],
+    ['cursor-agent', 'Grok Build', 'Grok Build API key']
+  ]);
+  assert.deepEqual(result.hosts[0].providers, [{provider:'cursor-agent', label:'Grok Build', count:2}]);
+  assert.deepEqual(result.providers, [{provider:'cursor-agent', label:'Grok Build', count:2}]);
+});

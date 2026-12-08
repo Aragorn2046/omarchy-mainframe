@@ -214,6 +214,35 @@ runpy.run_path(sys.argv[1], run_name="__main__")
                 result = subprocess.run(['python3', '-c', runner, str(SCRIPT)], env=env, capture_output=True, text=True, check=True)
                 self.assertEqual([json.loads(item['raw']) for item in json.loads(result.stdout)], [records[2]])
 
+    def test_recent_different_ids_with_same_name_remain_independent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); usage = root / 'state/omarchy/agents/usage'; usage.mkdir(parents=True)
+            first = {'id':'grok', 'name':'Grok', 'updatedAt':'2026-12-09T12:00:00Z',
+                     'tierLabel':'SuperGrok', 'limits':[{'label':'Weekly', 'percent':0.3,
+                     'resetsAt':'2026-12-10T02:29:33.909000+00:00'}]}
+            second = {'id':'other-grok', 'name':'Grok', 'updatedAt':'2026-12-09T13:00:00+01:00',
+                      'tierLabel':'Grok Pro', 'limits':[{'label':'Weekly (7-day)', 'percent':0.3,
+                      'resetsAt':'2026-12-10T02:29:33Z'}]}
+            (usage / 'grok.json').write_text(json.dumps(first))
+            (usage / 'other-grok.json').write_text(json.dumps(second))
+            env = dict(os.environ, HOME=str(root), XDG_STATE_HOME=str(root / 'state'), XDG_CACHE_HOME=str(root / 'cache'))
+            def read():
+                result = subprocess.run([sys.executable, str(SCRIPT)], env=env, capture_output=True, text=True, check=True)
+                return [json.loads(item['raw']) for item in json.loads(result.stdout)]
+            self.assertEqual({record['id'] for record in read()}, {'grok', 'other-grok'})
+            second['updatedAt'] = '2026-12-06T12:00:00Z'
+            (usage / 'other-grok.json').write_text(json.dumps(second))
+            self.assertEqual([record['id'] for record in read()], ['grok'])
+
+    def test_freshness_compares_timezones_as_instants(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); usage = root / 'state/omarchy/agents/usage'; usage.mkdir(parents=True)
+            for filename, updated in [('first', '2026-12-09T12:15:00+02:00'), ('second', '2026-12-09T10:30:00Z')]:
+                (usage / (filename + '.json')).write_text(json.dumps({'id':'grok', 'name':'Grok', 'updatedAt':updated}))
+            env = dict(os.environ, HOME=str(root), XDG_STATE_HOME=str(root / 'state'), XDG_CACHE_HOME=str(root / 'cache'))
+            result = subprocess.run([sys.executable, str(SCRIPT)], env=env, capture_output=True, text=True, check=True)
+            self.assertEqual([json.loads(item['raw'])['updatedAt'] for item in json.loads(result.stdout)], ['2026-12-09T10:30:00Z'])
+
     def test_newer_omarchy_records_collapse_with_configured_accounts(self):
         for stale_first in (True, False):
             with self.subTest(stale_first=stale_first), tempfile.TemporaryDirectory() as tmp:

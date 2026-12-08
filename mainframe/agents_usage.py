@@ -166,6 +166,16 @@ def realpath(path):
         raise ValueError('invalid path')
     return realpaths[path]
 
+def updated_timestamp(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.datetime.fromisoformat(value.replace('Z', '+00:00'))
+        stamp = parsed.timestamp()
+        return stamp if math.isfinite(stamp) else None
+    except (ValueError, OverflowError, OSError):
+        return None
+
 def match_strength(d, o):
     if not d or not o or str(d.get('provider') or '').casefold() != str(o.get('provider') or '').casefold():
         return 0
@@ -177,6 +187,9 @@ def match_strength(d, o):
     except (ValueError, OSError):
         pass
     if d.get('name') and str(d['name']).casefold() == str(o.get('name', '')).casefold():
+        first, second = updated_timestamp(d.get('updatedAt')), updated_timestamp(o.get('updatedAt'))
+        if d.get('id') and o.get('id') and d['id'] != o['id'] and first is not None and second is not None and abs(first - second) <= 86400:
+            return 0
         return 1
     return 0
 
@@ -208,7 +221,9 @@ for i in unmatched:
 
 def freshness(i):
     updated = (identities[i] or {}).get('updatedAt')
-    return (isinstance(updated, str), updated if isinstance(updated, str) else '',
+    stamp = updated_timestamp(updated)
+    return (stamp is not None, stamp if stamp is not None else 0,
+            isinstance(updated, str), updated if stamp is None and isinstance(updated, str) else '',
             bool(records[i].get('mainframe')))
 
 merged = []
@@ -349,13 +364,7 @@ def _history_number(value):
 
 
 def _history_updated(value):
-    if not isinstance(value, str):
-        return None
-    try:
-        result = datetime.datetime.fromisoformat(value.replace('Z', '+00:00')).timestamp()
-        return result if math.isfinite(result) else None
-    except (ValueError, OverflowError, OSError):
-        return None
+    return updated_timestamp(value)
 
 
 def _history_reset(value):
@@ -369,6 +378,13 @@ def _history_reset(value):
         return result if math.isfinite(result) else None
     except (ValueError, OverflowError, OSError):
         return None
+
+def _history_fetched(value, now):
+    if _history_number(value) and value > 0:
+        stamp = value / 1000
+    else:
+        stamp = _history_reset(value)
+    return stamp if stamp is not None and stamp > 0 and stamp <= now + 300 else None
 
 
 def _history_directory():
@@ -457,7 +473,9 @@ def _update_usage_history(merged, now):
             except (ValueError, TypeError, OverflowError):
                 continue
             updated = _history_updated(record.get('updatedAt'))
-            sample_time = now if updated is None else updated
+            fetched = _history_fetched(record.get('limitsFetchedAt'), now)
+            observed = fetched if fetched is not None else updated
+            sample_time = now if observed is None else observed
             labels_seen = {}
             for limit in record['limits']:
                 if not isinstance(limit, dict):
@@ -476,8 +494,9 @@ def _update_usage_history(merged, now):
                 samples = clean.get(key, [])
                 percent = limit.get('percent')
                 reset = _history_reset(limit.get('resetsAt'))
-                if (_history_number(percent) and 0 <= percent <= 100 and
-                        (updated is None or not samples or sample_time > samples[-1]['time'])):
+                if (record.get('limitsStale') is not True and sample_time <= now and
+                        _history_number(percent) and 0 <= percent <= 100 and
+                        (observed is None or not samples or sample_time > samples[-1]['time'])):
                     if samples:
                         previous = samples[-1]
                         old_reset = previous['resetsAt']

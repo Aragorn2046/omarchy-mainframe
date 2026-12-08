@@ -252,6 +252,8 @@ For command accounts, `percent` is on a 0–100 scale: `55` means 55%. Omarchy c
 
 Records refresh every ten minutes while Mainframe runs. On opening Agents, Omarchy collector records older than one minute also refresh, except for providers covered by a Mainframe account or disabled in the Omarchy agents widget. Press `r` to force a refresh. Existing Omarchy usage files also appear. Unavailable providers are hidden unless enabled in Display settings.
 
+Grok Build (formerly Cursor) uses the Omarchy `cursor` usage record and the `cursor-agent` CLI process key. Mainframe shows the name Grok Build while keeping those keys unchanged.
+
 ### Per-account usage across machines
 
 Account bars show daily transcript tokens from every reporting machine. Claude counts input, output, cache read and cache write tokens. Codex counts input + output tokens (cached input is part of input). Days are UTC calendar days, and the label shows `TOKENS · N DAYS (UTC) · <scope>`, where N is the number of days from the first day with data, at most 14, so every desktop shows the same numbers.
@@ -346,6 +348,10 @@ python3 mainframe/config_manager.py refresh
 | Token bars | Transcripts across reporting hosts |
 | Value at API prices | The same transcript scan, priced at API list rates |
 | Running now | Process scan on each reporting machine |
+
+When multiple reports match the same meter, Mainframe shows the meter once and names the other reports on the card. A report with local activity keeps its own card and points to the shared meter. These matches use the reset time and reading values, so the note makes the match visible.
+
+Limit readings older than two hours, or marked stale by the source, show their last reading age. Stale readings do not produce forecasts or warning colours. A window that has ended shows no percentage.
 
 ### Running now
 

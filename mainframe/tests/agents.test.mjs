@@ -43,7 +43,9 @@ test('empty, malformed and unknown schema files are independent', () => {
 });
 test('limit thresholds, reset, units and staleness', () => {
   const card = A.parse(JSON.stringify({updatedAt:'2026-11-01T09:59:59Z', limits:[{percent:79},{percent:80},{percent:95},{label:'no percent'}]}), 'x', now);
-  assert.deepEqual(card.limits.map(x=>x.level), ['', 'Warning', 'Critical', '']);
+  assert.deepEqual(card.limits.map(x=>x.level), ['', '', '', '']);
+  const fresh = A.parse(JSON.stringify({updatedAt:'2026-11-01T11:59:59Z', limits:[{percent:79},{percent:80},{percent:95},{label:'no percent'}]}), 'x', now);
+  assert.deepEqual(fresh.limits.map(x=>x.level), ['', 'Warning', 'Critical', '']);
   assert.equal(card.stale, true); assert.equal(A.age('2026-11-01T10:00:00Z', now).stale, false);
   assert.equal(A.age('bad', now).stale, true);
   assert.equal(A.reset('2026-11-01T13:30:00Z', now), 'resets in 1 h 30 min');
@@ -468,4 +470,188 @@ test('account keys are validated and local activity starts at first day', () => 
   assert.deepEqual(A.activity([{date:'2026-10-30', messageCount:4}], now).map(x => x.count), [4, 0, 0]);
   assert.deepEqual(A.activity([{date:'2026-01-01', messageCount:1}], now), []);
   assert.deepEqual(A.activity([{date:'2026-01-01', messageCount:1}, {date:'2026-10-31', messageCount:3}], now).map(x => x.count), [3, 0]);
+});
+
+const meterNow = Date.parse('2026-12-09T12:00:00Z');
+const meterReset = '2026-12-10T02:29:33.909000+00:00';
+const meterUpdated = new Date(meterNow).toISOString();
+// These fractions are the source readings. The reader converts them to percent.
+function meterCard(record) {
+  const normalized = {...record, limits:(record.limits || []).map(limit => ({...limit,
+    percent:typeof limit.percent === 'number' ? Math.round(limit.percent * 10000) / 100 : limit.percent}))};
+  return A.parse(JSON.stringify(normalized), record.id, meterNow);
+}
+function meterFixtures() {
+  const cursor = {id:'cursor', name:'Cursor', ready:true, tierLabel:'Premium', updatedAt:meterUpdated,
+    limitsFetchedAt:meterNow - 60000, hasLocalStats:false, limits:[
+      {label:'Included total', title:'Weekly', percent:0.30899241603466954, resetsAt:meterReset},
+      {label:'Auto models', title:'Auto models Weekly', percent:0.30899241603466954, resetsAt:meterReset}]};
+  const bot = {id:'grokbot', name:'Grok Bot', ready:true, tierLabel:'Grok Bot Plan', updatedAt:meterUpdated,
+    limitsFetchedAt:meterNow - 58000, hasLocalStats:false,
+    limits:[{label:'Weekly', percent:0.30899241603466954, resetsAt:meterReset}]};
+  const old = {id:'grok', name:'Grok', tierLabel:'SuperGrok', updatedAt:meterUpdated, limitsStale:true,
+    limitsFetchedAt:meterNow - 3.3 * 86400000, usageStatusText:'Limits paused', authHelpText:'Run login',
+    todayPrompts:0, todaySessions:0, todayTotalTokens:0, limits:[{label:'Weekly', percent:0.26, resetsAt:meterReset}]};
+  const live = {id:'grok', name:'Grok', tierLabel:'SuperGrok', updatedAt:meterUpdated,
+    limitsFetchedAt:meterNow - 60000, todayPrompts:3, todaySessions:2, todayTotalTokens:150,
+    limits:[{label:'Weekly', percent:0.3, resetsAt:meterReset}]};
+  const other = {id:'other-grok', name:'Grok', tierLabel:'Grok Pro', updatedAt:meterUpdated, hasLocalStats:false,
+    limits:[{label:'Weekly (7-day)', percent:0.3, resetsAt:'2026-12-10T02:29:33Z'}]};
+  return {cursor, bot, old, live, other};
+}
+function permutations(values) {
+  if (values.length < 2) return [values];
+  return values.flatMap((value, i) => permutations(values.filter((_, j) => i !== j)).map(rest => [value, ...rest]));
+}
+
+test('Grok Build rename is limited to the old exact identity', () => {
+  for (const [record, expected] of [
+    [{id:'cursor', name:'Cursor'}, 'Grok Build'], [{id:'CURSOR', name:'  cursor  '}, 'Grok Build'],
+    [{provider:'cursor'}, 'Grok Build'], [{id:'cursor', name:'Grok Build'}, 'Grok Build'],
+    [{id:'cursor', name:'Work Cursor'}, 'Work Cursor'], [{id:'grok', name:'Grok'}, 'Grok']
+  ]) assert.equal(meterCard(record).name, expected);
+  assert.equal(meterCard({id:'cursor', name:'Cursor'}).category, 'llm');
+});
+
+test('meter freshness uses the fetch time and ended windows hide their percent', () => {
+  const {old} = meterFixtures();
+  const card = meterCard({...old, limits:[{label:'Weekly', percent:0.96, resetsAt:meterReset,
+    history:[[meterNow / 1000 - 7200, 80], [meterNow / 1000, 96]]}]});
+  assert.equal(card.stale, false);
+  assert.equal(card.meterStale, true);
+  assert.equal(card.meterAge, '3 d');
+  assert.equal(card.limits[0].stale, true);
+  assert.equal(card.limits[0].forecast, null);
+  assert.equal(card.limits[0].level, '');
+  assert.equal(meterCard({...old, limitsStale:false}).meterStale, true);
+  const freshFetch = meterCard({...old, limitsStale:false, updatedAt:'2026-12-01T12:00:00Z', limitsFetchedAt:meterNow-60000,
+    limits:[{label:'Weekly', percent:0.4, resetsAt:meterReset, history:[[meterNow / 1000 - 7200, 20], [meterNow / 1000, 40]]}]});
+  assert.equal(freshFetch.meterStale, false);
+  assert.notEqual(freshFetch.limits[0].forecast, null);
+  const unknown = meterCard({...old, limitsFetchedAt:0});
+  assert.equal(unknown.meterAt, null);
+  assert.equal(unknown.meterAge, 'age unknown');
+  const future = meterCard({...old, limitsStale:false, limitsFetchedAt:meterNow + 3600000});
+  assert.equal(future.meterAt, meterNow);
+  assert.equal(future.meterStale, false);
+  const zoned = meterCard({...old, limitsStale:false, limitsFetchedAt:new Date(meterNow - 60000).toISOString()});
+  assert.equal(zoned.meterAt, meterNow - 60000);
+  const noZone = meterCard({...old, limitsStale:false, limitsFetchedAt:'2026-12-01T00:00:00'});
+  assert.equal(noZone.meterAt, meterNow);
+  const ended = meterCard({...old, limits:[{label:'Weekly', percent:0.26, resetsAt:'2026-12-09T11:59:59Z'}]});
+  assert.equal(ended.limits[0].percent, null);
+  assert.equal(ended.limits[0].reset, 'window ended');
+  assert.equal(ended.limits[0].forecast, null);
+});
+
+test('same-meter cards fold fresh reports and disclose an old reading', () => {
+  const {cursor, bot, old} = meterFixtures();
+  const input = [cursor, bot, old].map(meterCard);
+  for (const order of permutations(input)) {
+    const folded = A.fold(order);
+    assert.equal(folded.length, 1);
+    assert.equal(folded[0].name, 'Grok Build');
+    assert.equal(folded[0].limits.length, 2);
+    assert.equal(folded[0].meterStale, false);
+    assert.deepEqual(folded[0].alsoReportedAs.map(report => report.name), ['Grok Bot', 'Grok']);
+    assert.equal(folded[0].alsoReportedAs[1].age, '3 d');
+    assert.equal(folded[0].alsoReportedAs[1].stale, true);
+    assert.equal(folded[0].origin, input[0]);
+    assert.doesNotMatch(JSON.stringify(folded), /Cursor|26%/);
+  }
+});
+
+test('same-name fresh reports disclose their id and keep the real local activity', () => {
+  const {live, other, cursor, bot} = meterFixtures();
+  const unavailable = [cursor, bot].map(record => meterCard({...record, ready:false}));
+  const local = [live, other].map(meterCard).concat(unavailable);
+  const visible = A.visible(local, false);
+  const folded = A.fold(visible);
+  assert.equal(folded.length, 1);
+  assert.equal(folded[0].name, 'Grok');
+  assert.equal(folded[0].tier, 'SuperGrok');
+  assert.equal(folded[0].alsoReportedAs[0].name, 'Grok (other-grok)');
+  assert.equal(folded[0].tokens, 150);
+  const combined = [cursor, bot, live].map(meterCard);
+  const expected = JSON.stringify(A.fold(combined));
+  for (const order of permutations(combined)) {
+    const cards = A.fold(order);
+    assert.equal(JSON.stringify(cards), expected);
+    assert.deepEqual(cards.map(card => card.name), ['Grok Build', 'Grok']);
+    assert.equal(cards[0].limits.length, 2);
+    assert.equal(cards[1].limits.length, 0);
+    assert.equal(cards[1].meterFoldedInto, 'Grok Build');
+    assert.equal(cards[1].tokens, 150);
+    assert.strictEqual(cards[1].origin, combined[2]);
+  }
+});
+
+test('fold rejects ambiguous, incompatible, ended and account-owned meters', () => {
+  const {cursor, live} = meterFixtures();
+  const one = {...cursor, limits:[cursor.limits[0]]};
+  const compare = (a, b) => A.fold([meterCard(a), meterCard(b)]).length;
+  const changed = (percent, reset = meterReset) => ({...live, limits:[{label:'Weekly', percent, resetsAt:reset}]});
+  assert.equal(compare({...one, limitsFetchedAt:meterNow - 5 * 60000}, {...changed(0.4), limitsFetchedAt:meterNow}), 2);
+  assert.equal(compare(one, {...changed(0.4), limitsFetchedAt:meterNow - 20 * 60000}), 2);
+  const minute = '2026-12-10T02:29:00Z';
+  assert.equal(compare({...one, limits:[{...one.limits[0], resetsAt:minute}]}, changed(0.307, minute)), 2);
+  const preciseMinute = '2026-12-10T02:29:00.000Z';
+  const coarseSecond = '2026-12-10T02:28:59Z';
+  assert.equal(compare({...one, limits:[{...one.limits[0], resetsAt:preciseMinute}]}, changed(0.3095, coarseSecond)), 2);
+  assert.equal(compare({...one, limits:[{...one.limits[0], resetsAt:minute}]}, changed(0.30899241603466954, minute)), 1);
+  const extra = {...changed(0.3), limitsStale:true, limitsFetchedAt:meterNow - 3 * 86400000,
+    limits:[changed(0.3).limits[0], {label:'Monthly', percent:0.7, resetsAt:'2026-12-20T01:02:03Z'}]};
+  assert.equal(compare(one, extra), 2);
+  const past = '2026-12-09T11:59:00Z';
+  assert.equal(compare({...one, limits:[{...one.limits[0], resetsAt:past}]}, changed(0.3, past)), 2);
+  const accountKeys = ['claude:id:0123456789abcdef'];
+  assert.equal(compare({...one, accountKeys}, {...changed(0.3), accountKeys}), 2);
+  assert.equal(compare({...one, ready:false}, changed(0.3)), 2);
+  assert.equal(compare({...one, limitsFetchedAt:0, updatedAt:null}, changed(0.3)), 2);
+  const untouched = meterCard({...one, limits:[]});
+  assert.strictEqual(A.fold([untouched])[0], untouched);
+});
+
+test('fold uses stars and never chains through an absorbed report', () => {
+  const {cursor, bot, live} = meterFixtures();
+  const one = meterCard({...cursor, limitsFetchedAt:meterNow-180000,
+    limits:cursor.limits.map(limit => ({...limit, percent:0.3}))});
+  const middle = meterCard({...bot, limitsFetchedAt:meterNow-60000,
+    limits:[{...bot.limits[0], percent:0.309}]});
+  const end = meterCard({...live, limitsFetchedAt:meterNow-58000,
+    limits:[{...live.limits[0], percent:0.318}]});
+  const expected = JSON.stringify(A.fold([one, middle, end]));
+  for (const order of permutations([one, middle, end])) {
+    const result = A.fold(order);
+    assert.equal(JSON.stringify(result), expected);
+    assert.equal(result.length, 2);
+    assert.equal(result[0].name, 'Grok Build');
+    assert.equal(result[0].alsoReportedAs[0].name, 'Grok Bot');
+    assert.equal(result[1].name, 'Grok');
+    assert.equal(result[1].limits.length, 1);
+  }
+});
+
+test('a just-ended older reading can match a newer open reset within one second', () => {
+  const {live, other} = meterFixtures();
+  const earlier = meterCard({...other, limitsFetchedAt:meterNow-120000,
+    limits:[{label:'Weekly', percent:0.3, resetsAt:new Date(meterNow-400).toISOString()}]});
+  const newer = meterCard({...live, limitsFetchedAt:meterNow-60000,
+    limits:[{label:'Weekly', percent:0.3, resetsAt:new Date(meterNow+500).toISOString()}]});
+  assert.equal(earlier.limits[0].percent, null);
+  assert.equal(earlier.limits[0].reset, 'window ended');
+  const folded = A.fold([earlier, newer]);
+  assert.equal(folded.length, 1);
+  assert.equal(folded[0].limits[0].percent, 30);
+  assert.equal(folded[0].alsoReportedAs[0].name, 'Grok (other-grok)');
+});
+
+test('fold disambiguates visible names without mutating input cards', () => {
+  const {live, other} = meterFixtures();
+  const cards = [meterCard(live), meterCard({...other, limits:[]})];
+  const folded = A.fold(cards);
+  assert.deepEqual(folded.map(card => card.name), ['Grok', 'Grok (other-grok)']);
+  assert.strictEqual(folded[0], cards[0]);
+  assert.strictEqual(folded[1].origin, cards[1]);
+  assert.equal(cards[1].name, 'Grok');
 });

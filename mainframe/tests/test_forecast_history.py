@@ -64,6 +64,33 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(self.update(now=NOW+3603, updated=stamp(NOW+540)), [[NOW-60, 40], [NOW+540, 40]])
         self.assertEqual(self.update(percent=41, now=NOW+3604, updated=stamp(NOW+541)), [[NOW-60, 40], [NOW+540, 40], [NOW+541, 41]])
 
+    def test_stale_records_keep_history_without_adding_a_sample(self):
+        self.update()
+        before = self.read()
+        item = {'file':'unit.json', 'raw':''}
+        record = {'id':'unit', 'updatedAt':datetime.datetime.fromtimestamp(NOW+1200, datetime.timezone.utc).isoformat(),
+                  'limitsFetchedAt':NOW * 1000, 'limitsStale':True,
+                  'limits':[{'label':'Weekly', 'percent':80}]}
+        self.module['_update_usage_history']([(item, record)], NOW+1200)
+        self.assertEqual(self.read(), before)
+        self.assertEqual(json.loads(item['raw'])['limits'][0]['history'], [[NOW, 40]])
+
+    def test_fetch_time_stamps_samples_and_rejects_far_future_times(self):
+        item = {'file':'unit.json', 'raw':''}
+        record = {'id':'unit', 'updatedAt':datetime.datetime.fromtimestamp(NOW, datetime.timezone.utc).isoformat(),
+                  'limitsFetchedAt':(NOW-600) * 1000,
+                  'limits':[{'label':'Weekly', 'percent':40}]}
+        self.module['_update_usage_history']([(item, record)], NOW)
+        self.assertEqual(self.read()[self.key][0]['time'], NOW-600)
+        record['limitsFetchedAt'] = datetime.datetime.fromtimestamp(NOW-500, datetime.timezone.utc).isoformat()
+        record['limits'][0]['percent'] = 41
+        self.module['_update_usage_history']([(item, record)], NOW)
+        self.assertEqual(self.read()[self.key][-1]['time'], NOW-500)
+        record['limitsFetchedAt'] = (NOW+3600) * 1000
+        record['limits'][0]['percent'] = 42
+        self.module['_update_usage_history']([(item, record)], NOW)
+        self.assertEqual(self.read()[self.key][-1]['time'], NOW)
+
     def test_retention_and_key_caps(self):
         sample = lambda t: {'time':t, 'percent':40, 'resetsAt':None}
         data = {self.key: [sample(NOW-9*86400)] + [sample(NOW-5000+i) for i in range(510)]}
