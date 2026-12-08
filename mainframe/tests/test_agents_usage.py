@@ -271,6 +271,44 @@ runpy.run_path(sys.argv[1], run_name="__main__")
                     (usage / 'other-grok.json').write_text(json.dumps(second))
                     self.assertEqual({record['id'] for record in read()}, {'grok', 'other-grok'})
 
+    def test_idless_name_match_cannot_bridge_two_ids_in_any_order(self):
+        records = [
+            {'id':'a', 'name':'Shared', 'provider':'example', 'updatedAt':'2026-01-01T00:01:00Z'},
+            {'id':'b', 'name':'Shared', 'provider':'example', 'updatedAt':'2026-01-01T00:02:00Z'},
+            {'name':'Shared', 'provider':'example', 'updatedAt':'2026-01-01T00:00:00Z'},
+        ]
+        runner = '''import contextlib, io, json, runpy, sys
+with contextlib.redirect_stdout(io.StringIO()):
+    state = runpy.run_path(sys.argv[1], run_name="__main__")
+groups = [sorted(state['identities'][index].get('id', '') for index in group)
+          for group in state['groups'].values()]
+print(json.dumps(sorted(groups)))
+'''
+        partitions = set()
+        for order in itertools.permutations(records):
+            with self.subTest(order=[record.get('id') for record in order]), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp); usage = root / 'state/omarchy/agents/usage'; usage.mkdir(parents=True)
+                for index, record in enumerate(order):
+                    (usage / f'{index}.json').write_text(json.dumps(record))
+                env = dict(os.environ, XDG_STATE_HOME=str(root / 'state'), XDG_CACHE_HOME=str(root / 'cache'))
+                result = subprocess.run([sys.executable, '-c', runner, str(SCRIPT)], env=env, capture_output=True, text=True, check=True)
+                partition = json.loads(result.stdout)
+                self.assertEqual(len(partition), 2)
+                self.assertEqual(sorted(identity for group in partition for identity in group), ['', 'a', 'b'])
+                self.assertTrue(all(not ('a' in group and 'b' in group) for group in partition))
+                partitions.add(result.stdout.strip())
+        self.assertEqual(len(partitions), 1)
+
+    def test_strong_directory_match_can_join_different_ids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); usage = root / 'state/omarchy/agents/usage'; usage.mkdir(parents=True)
+            for ident in ('a', 'b'):
+                (usage / f'{ident}.json').write_text(json.dumps({
+                    'id':ident, 'name':'Shared', 'provider':'example', 'dir':str(root / 'same')}))
+            env = dict(os.environ, XDG_STATE_HOME=str(root / 'state'), XDG_CACHE_HOME=str(root / 'cache'))
+            result = subprocess.run([sys.executable, str(SCRIPT)], env=env, capture_output=True, text=True, check=True)
+            self.assertEqual(len(json.loads(result.stdout)), 1)
+
     def test_configured_anchor_matches_same_name_with_different_id(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); usage = root / 'state/omarchy/agents/usage'; cache = root / 'cache/mainframe/agents'

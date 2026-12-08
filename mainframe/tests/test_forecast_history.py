@@ -121,22 +121,29 @@ class HistoryTest(unittest.TestCase):
                 self.assertEqual(item['raw'], 'source')
 
     def test_fetch_time_iso_forms_match_the_meter_parser(self):
-        stamp = lambda year, month, day, hour=0, minute=0, second=0, microsecond=0: datetime.datetime(
-            year, month, day, hour, minute, second, microsecond, tzinfo=datetime.timezone.utc).timestamp()
         cases = [
-            ('2026-02-29T00:00Z', stamp(2026, 3, 1)),
-            ('2026-04-31T12:00Z', stamp(2026, 5, 1, 12)),
-            ('2026-01-01t24:00:00.000z', stamp(2026, 1, 2)),
-            ('2026-01-01T02:03:04.123456+0200', stamp(2026, 1, 1, 0, 3, 4, 123000)),
-            ('2026-01-01T00:00-03:30', stamp(2026, 1, 1, 3, 30)),
+            ('2026-01-01T00:00:00.123456+00:00', 1767225600123),
+            ('2026-01-01T00:00:00.123Z', 1767225600123),
+            ('2026-01-01T00:00:00Z', 1767225600000),
+            ('2026-01-01T24:00:00Z', None),
+            ('2026-02-30T00:00:00Z', None),
+            ('2026-01-01t00:00:00z', None),
+            ('2026-01-01T00:00:00+0200', None),
+            ('2026-01-01T00:00:00', None),
         ]
-        for value, expected in cases:
+        stamp = lambda *args: datetime.datetime(*args, tzinfo=datetime.timezone.utc).timestamp() * 1000
+        extra = [
+            ('2024-02-29T03:04:05.123456789+02:30', stamp(2024, 2, 29, 0, 34, 5, 123000)),
+            ('2026-01-01T00:00:00-03:30', stamp(2026, 1, 1, 3, 30)),
+            ('2026-02-29T00:00:00Z', None), ('2026-04-31T12:00:00Z', None),
+            ('2026-01-01T00:00Z', None), ('2026-01-01T00:00:00.1234567890Z', None),
+            ('2026-01-01T00:00:00+24:00', None), ('2026-01-01T00:00:00+01:60', None),
+            ('2026-01-01T00:00:00Z\n', None),
+        ]
+        for value, expected in cases + extra:
             with self.subTest(value=value):
-                self.assertEqual(self.module['_history_fetched'](value, NOW), expected)
-        for value in ('2026-01-01T24:00:01Z', '2026-01-01T24:00:00.0001Z',
-                      '2026-01-01T25:00Z', '2026-01-01T00:60Z'):
-            with self.subTest(value=value):
-                self.assertIsNone(self.module['_history_fetched'](value, NOW))
+                result = self.module['_history_fetched'](value, NOW)
+                self.assertEqual(result * 1000 if result is not None else None, expected)
 
     def test_fetch_time_within_future_skew_waits_until_its_time(self):
         self.update(reset=None)

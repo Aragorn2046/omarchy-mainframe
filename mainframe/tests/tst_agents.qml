@@ -1000,9 +1000,9 @@ TestCase {
       return Agents.parse(JSON.stringify(Object.assign(source, extra || {})), id, now)
     }
     var build = record('cursor', 'Cursor', 30.9, now-57000, {limits:[{label:'Included total',percent:30.9,resetsAt:reset},{label:'Auto models',percent:30.9,resetsAt:reset}]})
-    var bot = record('grokbot', 'Grok Bot', 30.9, now-60000)
+    var bot = record('grokbot', 'Grok Bot', 30, now-60000)
     var old = record('grok', 'Grok', 26, now-3.3*86400000, {limitsStale:true})
-    var longName = record('extra', 'Reporter with a long descriptive name that wraps inside the card', 30.9, now-59000)
+    var longName = record('extra', 'Grok reporter with a long descriptive name that wraps inside the card', 30.9, now-59000)
     view.rows = [build, bot, old, longName]
     var card = findChild(view, 'agents-cards-repeater').itemAt(0)
     compare(card.modelData.name, 'Grok Build')
@@ -1013,14 +1013,14 @@ TestCase {
     compare(findChild(buildLimits.itemAt(1), 'agents-limit-percent').text, '30.9%')
     var note = findChild(card, 'agents-meter-reports')
     verify(note.visible)
-    verify(note.text.indexOf('Grok Bot') >= 0)
+    verify(note.text.indexOf('Grok Bot (30%)') >= 0)
     verify(note.text.indexOf('Grok (last reading 3 d ago)') < 0)
     verify(note.text.indexOf('Cursor') < 0)
     var originalCards = findChild(view, 'agents-cards-repeater')
     compare(originalCards.count, 2)
     var oldCard = originalCards.itemAt(1)
     compare(oldCard.modelData.name, 'Grok')
-    compare(findChild(oldCard, 'agents-meter-age').text, 'Last reading 3 d ago')
+    compare(findChild(oldCard, 'agents-meter-age').text, 'Last reading 3 d ago on this machine')
     compare(findChild(oldCard, 'agents-limit-percent').text, '≈26% · old')
     compare(findChild(oldCard, 'agents-limit-meter').opacity, 0.4)
     verify(!findChild(oldCard, 'agents-limit-forecast').visible)
@@ -1032,14 +1032,16 @@ TestCase {
     }
     testCase.width = 350
     tryVerify(function() { return note.lineCount > 1 && view.checkLayout() === 0 })
-    var local = record('grok', 'Grok', 30, now-60000, {todayPrompts:3, todayTotalTokens:150})
-    view.rows = [build, bot, local]
+    var local = record('grok', 'Grok', 30, now-60000, {todayPrompts:3, todayTotalTokens:150,
+      limits:[{label:'Daily',percent:30,resetsAt:reset},{label:'Monthly',percent:30,resetsAt:reset}]})
+    var wideBuild = record('cursor', 'Cursor', 30.9, now-57000, {limits:[{label:'Included total',percent:30.9,resetsAt:reset},{label:'Auto models',percent:30.9,resetsAt:reset},{label:'Third',percent:30.9,resetsAt:reset}]})
+    view.rows = [wideBuild, bot, local]
     var cards = findChild(view, 'agents-cards-repeater')
     compare(cards.count, 2)
     var retained = cards.itemAt(1)
     compare(retained.rowIndex, 2)
     compare(retained.limits.length, 0)
-    compare(findChild(retained, 'agents-meter-folded').text, 'Weekly meter: same as Grok Build (shown there)')
+    compare(findChild(retained, 'agents-meter-folded').text, 'Daily, Monthly: same meter as Grok Build (shown there)')
     verify(findChild(retained, 'agents-meter-folded').visible)
     tryVerify(function() { return view.checkLayout() === 0 })
   }
@@ -1059,19 +1061,71 @@ TestCase {
     tryVerify(function() { return view.checkLayout() === 0 })
   }
 
+  function test_fetch_time_strict_grammar_in_real_js() {
+    var now = Date.parse('2026-12-09T12:00:00Z')
+    var cases = [
+      ['2026-01-01T00:00:00.123456+00:00', 1767225600123],
+      ['2026-01-01T00:00:00.123Z', 1767225600123],
+      ['2026-01-01T00:00:00Z', 1767225600000],
+      ['2026-01-01T24:00:00Z', null],
+      ['2026-02-30T00:00:00Z', null],
+      ['2026-01-01t00:00:00z', null],
+      ['2026-01-01T00:00:00+0200', null],
+      ['2026-01-01T00:00:00', null]
+    ]
+    var extra = [
+      ['2024-02-29T03:04:05.123456789+02:30', Date.UTC(2024, 1, 29, 0, 34, 5, 123)],
+      ['2026-01-01T00:00:00-03:30', Date.UTC(2026, 0, 1, 3, 30)],
+      ['2026-02-29T00:00:00Z', null], ['2026-04-31T12:00:00Z', null],
+      ['2026-01-01T00:00Z', null], ['2026-01-01T00:00:00.1234567890Z', null],
+      ['2026-01-01T00:00:00+24:00', null], ['2026-01-01T00:00:00+01:60', null],
+      ['2026-01-01T00:00:00Z\n', null]
+    ]
+    cases.concat(extra).forEach(function(fixture) {
+      var source = {id:'grok', name:'Grok', limits:[{percent:96}], limitsFetchedAt:fixture[0]}
+      compare(Agents.parse(JSON.stringify(source), 'grok', now).meterAt, fixture[1], fixture[0])
+      delete source.limitsFetchedAt
+      source.updatedAt = fixture[0]
+      compare(Agents.parse(JSON.stringify(source), 'grok', now).meterAt, fixture[1], 'updatedAt: ' + fixture[0])
+    })
+  }
+
+  function test_fold_keeps_shared_stats_partner_visible() {
+    var now = Date.parse('2026-12-09T12:00:00Z')
+    var reset = '2026-12-10T02:29:33Z'
+    function record(data) { return Agents.parse(JSON.stringify(data), data.id, now) }
+    var owner = record({id:'cursor', name:'Cursor', limitsFetchedAt:now-2000, limits:[{label:'Weekly',percent:30,resetsAt:reset}]})
+    var reporter = record({id:'grokbot', name:'Grok Bot', limitsFetchedAt:now, limits:[{label:'Weekly',percent:30,resetsAt:reset}]})
+    var consumer = record({id:'grokconsumer', name:'Grok Consumer', todayPrompts:1, sharedStatsWith:'Cursor'})
+    view.rows = Agents.visible([owner, reporter, consumer], false)
+    var cards = findChild(view, 'agents-cards-repeater')
+    compare(cards.count, 3)
+    var shared = null, partner = null
+    for (var i = 0; i < cards.count; i++) {
+      if (cards.itemAt(i).modelData.name === 'Grok Consumer') shared = cards.itemAt(i)
+      if (cards.itemAt(i).modelData.name === 'Grok Build') partner = cards.itemAt(i)
+    }
+    verify(partner !== null)
+    compare(partner.limits.length, 1)
+    verify(shared !== null)
+    compare(findChild(shared, 'agents-shared-stats').text, 'Local stats shared with Grok Build')
+    tryVerify(function() { return view.checkLayout() === 0 })
+  }
+
   function test_meter_age_and_live_provider_label() {
     var now = Date.parse('2026-12-09T12:00:00Z')
     var data = {id:'grok', name:'Grok', updatedAt:new Date(now).toISOString(), limitsStale:true,
       limitsFetchedAt:now-3.3*86400000, limits:[{label:'Weekly',percent:96,resetsAt:'2026-12-10T02:29:33Z'}]}
     view.rows = [Agents.parse(JSON.stringify(data), 'grok', now)]
     var card = findChild(view, 'agents-cards-repeater').itemAt(0)
-    compare(findChild(card, 'agents-meter-age').text, 'Last reading 3 d ago')
-    compare(findChild(card, 'agents-limit-percent').text, '≈96% · old')
+    compare(findChild(card, 'agents-meter-age').text, 'Last reading 3 d ago on this machine')
+    compare(findChild(card, 'agents-limit-percent').text, 'Critical · ≈96% · old')
     compare(findChild(card, 'agents-limit-meter').opacity, 0.4)
     data.limitsStale = false
     data.limitsFetchedAt = 0
     view.rows = [Agents.parse(JSON.stringify(data), 'grok', now)]
-    compare(findChild(card, 'agents-meter-age').text, 'Last reading: age unknown')
+    compare(findChild(card, 'agents-meter-age').text, 'Last reading on this machine: age unknown')
+    compare(findChild(card, 'agents-limit-percent').text, 'Critical · ≈96% · old')
     data.limits[0].resetsAt = '2026-12-09T11:00:00Z'
     view.rows = [Agents.parse(JSON.stringify(data), 'grok', now)]
     compare(findChild(card, 'agents-limit-percent').text, '—')

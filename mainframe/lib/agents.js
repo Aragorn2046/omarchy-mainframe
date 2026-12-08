@@ -70,7 +70,25 @@ function displayName(d) {
 function fetchTime(value, now) {
   var t = null;
   if (typeof value === 'number' && isFinite(value) && value > 0) t = value;
-  else if (typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)$/i.test(value)) t = Date.parse(value);
+  else if (typeof value === 'string') {
+    var match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/.exec(value);
+    if (!match || match[0] !== value) return null;
+    var year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
+    var hour = Number(match[4]), minute = Number(match[5]), second = Number(match[6]);
+    var leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    var days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    // Years below 100 cannot produce a positive timestamp and Date.UTC treats them as 1900-1999.
+    if (year < 100 || month < 1 || month > 12 || day < 1 || day > days[month - 1] ||
+        hour > 23 || minute > 59 || second > 59) return null;
+    var zone = match[8], offset = 0;
+    if (zone !== 'Z') {
+      var zoneHours = Number(zone.slice(1, 3)), zoneMinutes = Number(zone.slice(4, 6));
+      if (zoneHours > 23 || zoneMinutes > 59) return null;
+      offset = (zoneHours * 60 + zoneMinutes) * (zone.charAt(0) === '+' ? 1 : -1);
+    }
+    var millis = Number(((match[7] || '') + '000').slice(0, 3));
+    t = Date.UTC(year, month - 1, day, hour, minute - offset, second, millis);
+  }
   return t !== null && isFinite(t) && t > 0 && t <= now + 300000 ? t : null;
 }
 function readingAge(t, now) {
@@ -86,8 +104,7 @@ function parse(text, filename, now) {
   var updated = age(d.updatedAt, now), limits = [], models = [], seenModels = Object.create(null), k, v;
   var meterAt = fetchTime(d.limitsFetchedAt, now);
   if (!Object.prototype.hasOwnProperty.call(d, 'limitsFetchedAt') && d.limitsStale !== true) {
-    var updatedMs = Date.parse(d.updatedAt);
-    if (isFinite(updatedMs) && updatedMs > 0 && updatedMs <= now + 300000) meterAt = updatedMs;
+    meterAt = fetchTime(d.updatedAt, now);
   }
   var meterStale = d.limitsStale === true || meterAt === null || now - meterAt > 7200000;
   var meterAge = readingAge(meterAt, now);
@@ -98,7 +115,7 @@ function parse(text, filename, now) {
     var readingPercent = pct, resetMs = Date.parse(l.resetsAt); if (!isFinite(resetMs)) resetMs = null;
     var open = resetMs === null ? null : resetMs > now;
     if (open === false) pct = null;
-    var limit = {label:safeHelp(l.title) || safeHelp(l.label) || 'Limit', percent:pct, readingPercent:readingPercent, reset:open === false ? 'window ended' : reset(l.resetsAt, now), resetsAt:l.resetsAt, resetMs:resetMs, open:open, stale:meterStale, history:history, level:!meterStale && pct >= 95 ? 'Critical' : !meterStale && pct >= 80 ? 'Warning' : ''};
+    var limit = {label:safeHelp(l.title) || safeHelp(l.label) || 'Limit', percent:pct, readingPercent:readingPercent, reset:open === false ? 'window ended' : reset(l.resetsAt, now), resetsAt:l.resetsAt, resetMs:resetMs, open:open, stale:meterStale, history:history, level:pct >= 95 ? 'Critical' : pct >= 80 ? 'Warning' : ''};
     limit.forecast = meterStale || meterAt === null || open === false ? null : forecastForLimit(limit, now); limits.push(limit);
   });
   if (d.modelUsage && typeof d.modelUsage === 'object' && !Array.isArray(d.modelUsage)) for (k in d.modelUsage) if (Object.prototype.hasOwnProperty.call(d.modelUsage,k)) { v=d.modelUsage[k]; if (!v || typeof v !== 'object') continue; seenModels[k] = true; models.push({name:safeHelp(k), input:number(v.inputTokens), output:number(v.outputTokens), cache:number(v.cacheReadInputTokens)+number(v.cacheCreationInputTokens)}); }
@@ -152,6 +169,7 @@ function sameLimit(a, b, atA, atB) {
   if (typeof percentA !== 'number' || typeof percentB !== 'number' || !isFinite(percentA) || !isFinite(percentB) ||
       typeof a.resetMs !== 'number' || typeof b.resetMs !== 'number' || !isFinite(a.resetMs) || !isFinite(b.resetMs) ||
       typeof atA !== 'number' || typeof atB !== 'number' || !isFinite(atA) || !isFinite(atB)) return false;
+  if ((percentA >= 95 ? 2 : percentA >= 80 ? 1 : 0) !== (percentB >= 95 ? 2 : percentB >= 80 ? 1 : 0)) return false;
   if (Math.abs(a.resetMs - b.resetMs) > 1000) return false;
   if (a.open !== true || b.open !== true) return false;
   var wholeA = percentA % 1 === 0, wholeB = percentB % 1 === 0;
@@ -167,14 +185,18 @@ function realLocalData(card) {
     (Array.isArray(card.models) && card.models.length) ||
     (Array.isArray(card.activity) && card.activity.some(function(day) { return day && number(day.count); })));
 }
-function canFold(card) {
+function family(card) {
+  return String(card.name || '').trim().split(/\s+/)[0].toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+function canFold(card, protectedPartners) {
   var provider = String(card.provider || '').toLowerCase(), id = String(card.id || '').toLowerCase();
-  return card.meterStale === false && !card.unavailable && !card.broken && !(card.accountKeys && card.accountKeys.length) &&
+  return (!protectedPartners || protectedPartners.indexOf(card) < 0) && !!family(card) && card.meterStale === false && !card.unavailable && !card.broken && !(card.accountKeys && card.accountKeys.length) &&
     provider !== 'claude' && provider !== 'codex' && !/^(claude|codex)(?:$|[-_])/.test(id) &&
     Array.isArray(card.limits) && card.limits.length > 0;
 }
-function covers(primary, candidate) {
-  return canFold(primary) && canFold(candidate) && candidate.limits.every(function(limit) {
+function covers(primary, candidate, protectedPartners) {
+  return primary.category === candidate.category && family(primary) === family(candidate) &&
+    canFold(primary, protectedPartners) && canFold(candidate, protectedPartners) && candidate.limits.every(function(limit) {
     return primary.limits.some(function(other) { return sameLimit(other, limit, primary.meterAt, candidate.meterAt); });
   });
 }
@@ -185,6 +207,11 @@ function copyCard(card) {
 }
 function fold(items) {
   function compareText(a, b) { a = String(a || ''); b = String(b || ''); return a < b ? -1 : a > b ? 1 : 0; }
+  var protectedPartners = items.filter(function(item) {
+    return items.some(function(other) {
+      return other !== item && !!other.sharedStatsWith && (item.name === other.sharedStatsWith || item.rawName === other.sharedStatsWith);
+    });
+  });
   var ordered = items.slice().sort(function(a, b) {
     return (a.meterStale === false ? 0 : 1) - (b.meterStale === false ? 0 : 1) ||
       ((b.limits || []).length - (a.limits || []).length) || Number(realLocalData(b)) - Number(realLocalData(a)) ||
@@ -194,7 +221,7 @@ function fold(items) {
   var primaries = [], kept = [];
   ordered.forEach(function(card) {
     var primary = null;
-    for (var i = 0; i < primaries.length; i++) if (covers(primaries[i].card, card)) { primary = primaries[i]; break; }
+    for (var i = 0; i < primaries.length; i++) if (covers(primaries[i].card, card, protectedPartners)) { primary = primaries[i]; break; }
     if (!primary) {
       primary = {card:card, reports:[]}; primaries.push(primary); kept.push({card:card, primary:primary});
     } else if (realLocalData(card)) {
@@ -212,6 +239,7 @@ function fold(items) {
     if (entry.name !== card.name || entry.folded || primary.card === card && primary.reports.length) result = copyCard(card);
     if (entry.name !== card.name) result.name = entry.name;
     if (entry.folded) {
+      result.meterFoldedLabels = card.limits.map(function(limit) { return limit.label; });
       result.limits = [];
       var target = kept.filter(function(item) { return item.card === primary.card; })[0];
       result.meterFoldedInto = target.name;
@@ -220,7 +248,8 @@ function fold(items) {
       result.alsoReportedAs = (card.alsoReportedAs || []).concat(primary.reports.map(function(report) {
         var name = report.name;
         if (report.id && (String(name).toLowerCase() === String(card.name).toLowerCase() || primary.reports.some(function(other) { return other !== report && String(other.name).toLowerCase() === String(name).toLowerCase(); }))) name += ' (' + report.id + ')';
-        return {name:name, tier:report.tier, age:report.meterAge, stale:report.meterStale === true};
+        return {name:name, tier:report.tier, age:report.meterAge, stale:report.meterStale === true,
+          percent:Math.round(report.limits[0].percent * 10) / 10};
       }));
     }
     return result;

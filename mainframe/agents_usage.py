@@ -203,19 +203,37 @@ for i, item in enumerate(records):
         groups[anchor].append(i)
     else:
         unmatched.append(i)
-# Preserve transitive merging for records without a configured anchor, without
-# letting an unconfigured record bridge two configured accounts.
+# Preserve transitive merging without allowing name-only links to bridge distinct ids.
 parents = {i: i for i in unmatched}
+component_ids = {i: {json.dumps(identities[i]['id'], sort_keys=True)}
+                 if identities[i] and identities[i].get('id') else set() for i in unmatched}
 def find(i):
     while parents[i] != i:
         parents[i] = parents[parents[i]]
         i = parents[i]
     return i
 
+# Strong links establish components first. Stable content keys make an id-less
+# record choose the same component regardless of input order.
+def identity_key(i):
+    return json.dumps(identities[i], sort_keys=True, ensure_ascii=True)
+
+edges = []
 for pos, i in enumerate(unmatched):
     for j in unmatched[:pos]:
-        if match_strength(identities[i], identities[j], reject_different_ids=True):
-            parents[find(i)] = find(j)
+        strength = match_strength(identities[i], identities[j], reject_different_ids=True)
+        if strength:
+            key_a, key_b = sorted((identity_key(i), identity_key(j)))
+            edges.append((-strength, key_a, key_b, i, j))
+for negative_strength, _, _, i, j in sorted(edges):
+    left, right = find(i), find(j)
+    if left == right:
+        continue
+    left_ids, right_ids = component_ids[left], component_ids[right]
+    if negative_strength == -1 and left_ids and right_ids and not left_ids.intersection(right_ids):
+        continue
+    parents[left] = right
+    component_ids[right] = left_ids | right_ids
 for i in unmatched:
     groups.setdefault(find(i), []).append(i)
 
@@ -383,28 +401,26 @@ def _history_fetched(value, now):
     if _history_number(value) and value > 0:
         stamp = value / 1000
     elif isinstance(value, str):
-        # Match the ISO form accepted by fetchTime in lib/agents.js.  Date.parse
-        # also accepts day overflow and 24:00, so normalize those in UTC.
-        match = re.fullmatch(r'(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)(?::(\d\d)(?:\.(\d+))?)?(Z|[+-]\d\d:?\d\d)',
-                             value, re.IGNORECASE | re.ASCII)
+        # Match the strict timestamp grammar and millisecond precision in agents.js.
+        match = re.fullmatch(r'(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d{1,9}))?(Z|[+-]\d\d:\d\d)',
+                             value, re.ASCII)
         if not match:
             return None
         year, month, day, hour, minute, second, fraction, zone = match.groups()
-        year, month, day, hour, minute, second = map(int, (year, month, day, hour, minute, second or '0'))
-        if not (1 <= month <= 12 and 1 <= day <= 31 and hour <= 24 and minute <= 59 and second <= 59):
-            return None
-        if hour == 24 and (minute or second or any(char != '0' for char in fraction or '')):
+        year, month, day, hour, minute, second = map(int, (year, month, day, hour, minute, second))
+        if not (hour <= 23 and minute <= 59 and second <= 59):
             return None
         offset = 0
-        if zone.upper() != 'Z':
+        if zone != 'Z':
             zone_hours, zone_minutes = int(zone[1:3]), int(zone[-2:])
             if zone_hours > 23 or zone_minutes > 59:
                 return None
             offset = (zone_hours * 60 + zone_minutes) * (1 if zone[0] == '+' else -1)
         try:
-            parsed = datetime.datetime(year, month, 1, tzinfo=datetime.timezone.utc)
-            parsed += datetime.timedelta(days=day - 1, hours=hour, minutes=minute - offset,
-                                         seconds=second, milliseconds=int((fraction or '')[:3].ljust(3, '0')))
+            parsed = datetime.datetime(year, month, day, hour, minute, second,
+                                       int((fraction or '')[:3].ljust(3, '0')) * 1000,
+                                       tzinfo=datetime.timezone.utc)
+            parsed -= datetime.timedelta(minutes=offset)
             stamp = parsed.timestamp()
         except (ValueError, OverflowError, OSError):
             return None
@@ -499,6 +515,7 @@ def _update_usage_history(merged, now):
             except (ValueError, TypeError, OverflowError):
                 continue
             has_fetch_time = 'limitsFetchedAt' in record
+            # An explicitly unusable fetch time must never create a history sample.
             observed = (_history_fetched(record['limitsFetchedAt'], now) if has_fetch_time
                         else _history_updated(record.get('updatedAt')))
             sample_time = now if observed is None else observed

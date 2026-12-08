@@ -355,9 +355,9 @@ python3 mainframe/config_manager.py refresh
 | Value at API prices | The same transcript scan, priced at API list rates |
 | Running now | Process scan on each reporting machine |
 
-When multiple reports match the same meter, Mainframe shows the meter once and names the other reports on the card. A report with local activity keeps its own card and points to the shared meter. A match requires fresh readings taken within 15 minutes that agree and have a matching future reset. Older readings stay visible on their own cards with their age.
+When multiple reports match the same meter, Mainframe shows the meter once and names the other reports and their values on the card. A report with local activity keeps its own card and names its meters and the card that shows them. A match requires the same family and category, the same warning level band, a matching future reset, and fresh readings taken within 15 minutes that agree. Older or stale readings stay on their own cards with their age.
 
-Limit readings older than two hours, or marked stale by the source, show their last reading age. Stale readings do not produce forecasts or warning colours. A window that has ended shows no percentage.
+Limit readings older than two hours, marked stale by the source, or with an unknown age show their last reading age. These readings keep their warning level but do not produce forecasts. A window that has ended shows no percentage.
 
 ### Running now
 
