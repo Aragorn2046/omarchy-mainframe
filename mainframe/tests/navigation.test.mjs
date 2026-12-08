@@ -319,6 +319,75 @@ test('legacy overview and Storage routing stay local to Overview', () => {
   assert.equal(scanner.running, false);
 });
 
+test('Overview Storage keeps navigation and category opening local after a remote tab', () => {
+  const shellSource = read('../shell.qml');
+  const storageSource = read('../StorageView.qml');
+  const localExpression = shellSource.match(/readonly property bool storageLocal:\s*([^\n]+)/)?.[1];
+  assert.ok(localExpression);
+  const state = {page:'overview', overviewView:'systems', selectedIndex:1, storageOpen:true,
+    helpOpen:false, storagePending:true};
+  const isLocal = new Function('state', `with (state) { return ${localExpression}; }`);
+  assert.equal(isLocal(state), true);
+  assert.match(shellSource, /remote:\s*!shell\.storageLocal/);
+
+  const list = {visible:true, contentY:0, contentHeight:200, height:100, contentItem:{}};
+  const rows = [{name:'Apps'}, {name:'Documents'}];
+  const rowItems = rows.map((_, index) => ({height:36,
+    mapToItem(item) { assert.equal(item, list.contentItem); return {y:index * 37}; }}));
+  const rowRepeater = {itemAt(index) { return rowItems[index]; }};
+  const storageView = {flick:list, currentRow:0, keyboardSelection:true};
+  const opener = {running:false, command:[]};
+  const handlerBody = shellSource.match(/onOpenCategory:\s*function\(category\)\s*\{([^}]*)\}/)?.[1];
+  assert.ok(handlerBody);
+  const openCategory = new Function('category', 'storageOpener', 'Quickshell', handlerBody);
+  const root = {openCategory(category) { openCategory(category, opener, {shellDir:'/fixture'}); }};
+  Object.assign(storageView, new Function('state', 'list', 'rows', 'rowRepeater', 'root', `with (state) {
+    ${qmlFunction(storageSource, 'moveRow')}
+    ${qmlFunction(storageSource, 'openCurrentRow')}
+    return {moveRow, openCurrentRow};
+  }`)(storageView, list, rows, rowRepeater, root));
+
+  const systems = {visible:true, flick:{visible:true, contentY:0, contentHeight:500, height:100}};
+  const scrollActive = new Function('state', 'storageView', 'systemsView', 'Navigation', `with (state) {
+    const helpFlick = {visible:false}, agentsView = {visible:false};
+    ${qmlFunction(shellSource, 'scrollActive')} return scrollActive;
+  }`)(state, storageView, systems, {scrollTarget});
+  const moveVertical = new Function('state', 'storageView', 'scrollActive', `with (state) {
+    ${qmlFunction(shellSource, 'moveVertical')} return moveVertical;
+  }`)(state, storageView, scrollActive);
+  moveVertical(1);
+  assert.equal(storageView.currentRow, 1);
+  assert.equal(systems.flick.contentY, 0);
+
+  const enter = shortcutBlocks(shellSource).find(block => sequences(block).includes('Enter'));
+  const enterBody = enter?.match(/onActivated:\s*([^\n]+)/)?.[1];
+  assert.ok(enterBody);
+  new Function('shell', 'storageView', enterBody)(state, storageView);
+  assert.deepEqual(opener.command, ['python3', '/fixture/collect.py', '--storage-open', 'Documents']);
+  assert.equal(opener.running, true);
+  opener.running = false;
+  root.openCategory('Images');
+  assert.deepEqual(opener.command, ['python3', '/fixture/collect.py', '--storage-open', 'Images']);
+  assert.equal(opener.running, true);
+  root.openCategory('Videos');
+  assert.equal(opener.command.at(-1), 'Images');
+
+  let stopped = 0, selectedTab = null;
+  const goBack = new Function('state', 'storageView', 'stopStorage', 'selectTab', `with (state) {
+    ${qmlFunction(shellSource, 'closeStorage')}
+    ${qmlFunction(shellSource, 'goBack')} return goBack;
+  }`)(state, storageView, () => stopped++, index => { selectedTab = index; });
+  goBack();
+  assert.equal(state.storageOpen, false);
+  assert.equal(storageView.keyboardSelection, false);
+  assert.equal(state.storagePending, false);
+  assert.equal(stopped, 1);
+  assert.equal(selectedTab, null);
+  assert.equal(state.page, 'overview');
+  assert.equal(state.overviewView, 'systems');
+  assert.equal(state.selectedIndex, 1);
+});
+
 test('Overview Storage link belongs to the local machine, independent of row position', () => {
   const source = read('../OverviewView.qml');
   const storage = source.match(/id:\s*storageLink[\s\S]*?visible:\s*([^\n]+)/);

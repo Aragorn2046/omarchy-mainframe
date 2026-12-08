@@ -13,11 +13,13 @@ Item {
   property color ink; property color mutedInk; property color accent; property color secondary
   property color cardColor; property color borderColor; property color track
   property color warning; property color critical
-  readonly property bool wide: width >= 820
-  readonly property real diskWidth: wide ? Math.round(Math.max(0, width - 24 - 40) * 0.42) : Math.max(0, width - 24)
-  readonly property real driveLabelWidth: Math.max(96, Math.min(200, diskWidth * 0.30))
   readonly property real driveUsageWidth: Math.ceil(usageMetrics.width) + 3
   readonly property real driveMinimumLabelWidth: Math.ceil(labelMetrics.width)
+  readonly property real wideDiskWidth: Math.round(Math.max(0, width - 24 - 40) * 0.42)
+  readonly property real wideDriveLabelWidth: Math.max(160, Math.min(200, wideDiskWidth * 0.30))
+  readonly property bool wide: wideDiskWidth - wideDriveLabelWidth - 12 - driveUsageWidth >= 120
+  readonly property real diskWidth: wide ? wideDiskWidth : Math.max(0, width - 24)
+  readonly property real driveLabelWidth: wide ? wideDriveLabelWidth : Math.max(96, Math.min(200, diskWidth * 0.30))
   TextMetrics { id: usageMetrics; font.family: 'monospace'; font.pixelSize: 11; text: '9.99 TB / 9.99 TB  100% !!' }
   TextMetrics { id: labelMetrics; font.family: 'monospace'; font.pixelSize: 12; text: 'MMMMMMMM' }
   readonly property var needs: rows.map(function(row) {
@@ -184,7 +186,8 @@ Item {
                       function layoutFailures() {
                         var failures = []
                         if (labelGroup.width < root.driveMinimumLabelWidth || label.width < root.driveMinimumLabelWidth - 1) failures.push("label too narrow")
-                        if (meter.width < 40) failures.push("meter too narrow")
+                        if (root.wide && labelGroup.width < 160) failures.push("wide label group too narrow")
+                        if (meter.width < (root.wide ? 120 : 40)) failures.push("meter too narrow")
                         if (usage.truncated || usage.paintedWidth > usage.width + 1) failures.push("usage truncated (" + Math.round(usage.paintedWidth) + "/" + Math.round(usage.width) + ", truncated=" + usage.truncated + ")")
                         if (labelGroup.x + labelGroup.width > width + 1 || bus.x + bus.width > labelGroup.width + 1 || label.x + label.width > labelGroup.width + 1 || meter.x + meter.width > width + 1 || usage.x + usage.width > width + 1) failures.push("row bounds")
                         return failures

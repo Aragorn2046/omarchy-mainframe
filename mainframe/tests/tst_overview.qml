@@ -224,7 +224,8 @@ TestCase {
     verify(findChild(overview, "overview-no-storage").visible)
   }
   function test_layout_budgets_and_scrolling() {
-    var sizes = [{w:1520,h:887}, {w:872,h:513}, {w:700,h:513}]
+    var sizes = [{w:1520,h:887,wide:true}, {w:1720,h:1012,wide:true},
+                 {w:872,h:513,wide:false}, {w:700,h:513,wide:false}]
     for (var styleIndex = 0; styleIndex < 2; styleIndex++) {
       style.settings = {style:styleIndex ? "cyberpunk" : "classic", cyber:{}}
       for (var s = 0; s < sizes.length; s++) {
@@ -238,16 +239,73 @@ TestCase {
           }
           overview.rows = rows
           wait(30)
+          compare(overview.wide, sizes[s].wide)
           compare(overview.checkLayout(), 0, "style=" + styleIndex + " size=" + sizes[s].w + " machines=" + count)
           var card = findChild(overview, "overview-repeater").itemAt(0)
           var cpu = findChild(card, "overview-cpu-row"), disk = findChild(card, "overview-disks")
           verify(disk !== null && cpu !== null)
           verify(disk.parent.y + disk.parent.height <= disk.parent.parent.height + 1, "body clipped " + disk.parent.y + "+" + disk.parent.height + ">" + disk.parent.parent.height)
           verify(disk.y + disk.height <= disk.parent.height + 1, "disk clipped " + disk.y + "+" + disk.height + ">" + disk.parent.height)
-          if (sizes[s].w < 820) verify(disk.y > cpu.parent.y)
-          else compare(disk.y, cpu.parent.y)
+          if (overview.wide) compare(disk.y, cpu.parent.y)
+          else verify(disk.y > cpu.parent.y)
           if (overview.needs.reduce(function(sum, need) { return sum + need }, 0) + (count - 1) * 10 > overview.height) verify(overview.flick.contentHeight > overview.height)
         }
+      }
+    }
+  }
+  function test_wide_threshold_uses_disk_row_budget() {
+    overview.rows = [machine([driveRow(500, "Local"), driveRow(950, "Backup", "USB")], 0)]
+    test.height = 700
+    var threshold = 900
+    while (threshold <= 1520) {
+      test.width = threshold
+      if (overview.wide) break
+      threshold++
+    }
+    verify(threshold > 1100 && threshold <= 1520)
+    test.width = threshold - 1
+    wait(30)
+    verify(!overview.wide)
+    compare(overview.needs[0], 177)
+    compare(overview.checkLayout(), 0)
+    test.width = threshold
+    wait(30)
+    verify(overview.wide)
+    compare(overview.needs[0], 134)
+    compare(overview.checkLayout(), 0)
+    var row = findChild(overview, "overview-drive-row")
+    var group = findChild(row, "overview-drive-label-group")
+    var meter = findChild(row, "overview-drive-meter")
+    var usage = findChild(row, "overview-drive-usage")
+    verify(group.width >= 160)
+    verify(meter.width >= 120)
+    compare(usage.width, overview.driveUsageWidth)
+    verify(!usage.truncated)
+    group.width = 159
+    verify(row.layoutFailures().indexOf("wide label group too narrow") >= 0)
+  }
+  function test_drive_names_and_bus_fit_at_real_sizes() {
+    var sizes = [{w:872,h:513,wide:false}, {w:1520,h:887,wide:true}, {w:1720,h:1012,wide:true}]
+    for (var s = 0; s < sizes.length; s++) {
+      test.width = sizes[s].w; test.height = sizes[s].h
+      var machines = []
+      for (var i = 0; i < 4; i++)
+        machines.push(machine([driveRow(500, "Samsung SSD 980 PRO 2TB"), driveRow(850, "Backup", "Thunderbolt")], i))
+      overview.rows = machines
+      wait(30)
+      compare(overview.wide, sizes[s].wide)
+      compare(overview.checkLayout(), 0, "size=" + sizes[s].w)
+      if (!overview.wide) verify(overview.flick.contentHeight > overview.height)
+      var cards = findChild(overview, "overview-repeater")
+      compare(cards.count, 4)
+      for (var c = 0; c < cards.count; c++) {
+        var drives = findChild(cards.itemAt(c), "overview-drives-repeater")
+        var label = findChild(drives.itemAt(0), "overview-drive-label")
+        var bus = findChild(drives.itemAt(1), "overview-drive-bus")
+        compare(label.text, "Samsung SSD 980 PRO 2TB")
+        compare(bus.text, "Thunderbolt")
+        verify(!label.truncated && label.implicitWidth <= label.width + 0.01, "drive label truncated at " + sizes[s].w)
+        verify(bus.visible && !bus.truncated && bus.implicitWidth <= bus.width + 0.01, "bus tag truncated at " + sizes[s].w)
       }
     }
   }
