@@ -165,11 +165,11 @@ function category(d) {
   return 'other';
 }
 function resetPrecision(value) {
-  if (typeof value !== 'string') return 0;
-  var match = /T\d\d:\d\d(?::\d\d(?:\.(\d+))?)?/i.exec(value);
-  if (!match) return 0;
-  if (match[1]) return 1 + Math.min(3, match[1].length);
-  return match[0].length > 6 ? 1 : 0;
+  if (typeof value !== 'string') return -1;
+  var match = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::(\d{2})(?:\.(\d{1,9}))?)?(?:Z|[+-]\d{2}:\d{2})$/i.exec(value);
+  if (!match || match[0] !== value) return -1;
+  if (match[2]) return 1 + Math.min(3, match[2].length);
+  return match[1] ? 1 : 0;
 }
 function sameLimit(a, b, atA, atB) {
   if (!a || !b || a.stale !== false || b.stale !== false) return false;
@@ -180,6 +180,7 @@ function sameLimit(a, b, atA, atB) {
       typeof atA !== 'number' || typeof atB !== 'number' || !isFinite(atA) || !isFinite(atB)) return false;
   if ((percentA >= 95 ? 2 : percentA >= 80 ? 1 : 0) !== (percentB >= 95 ? 2 : percentB >= 80 ? 1 : 0)) return false;
   var precisionA = resetPrecision(a.resetsAt), precisionB = resetPrecision(b.resetsAt);
+  if (precisionA === -1 || precisionB === -1) return false;
   var resetUnit = [60000, 1000, 100, 10, 1][Math.min(precisionA, precisionB)];
   if (Math.floor(a.resetMs / resetUnit) !== Math.floor(b.resetMs / resetUnit)) return false;
   if (a.open !== true || b.open !== true) return false;

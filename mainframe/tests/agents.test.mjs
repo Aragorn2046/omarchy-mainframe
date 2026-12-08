@@ -525,6 +525,63 @@ function precisionCard(name, reset, percent = 0.3) {
     limitsFetchedAt:meterNow, hasLocalStats:false, limits:[{label:'Weekly', percent, resetsAt:reset}]});
 }
 
+test('unknown reset syntax keeps fresh same-family cards separate in every order', () => {
+  const zoneless = '2026-12-10T02:29:33.909';
+  const cases = [
+    ['2026-12-10 02:29:33.909Z', '2026-12-10T02:29:34.909Z'],
+    [zoneless, new Date(Date.parse(zoneless)).toISOString()],
+    ['2027', '2027-01-01T00:00:34.909Z'],
+    [2027, '2027-01-01T00:00:34.909Z'],
+    ['December 10, 2026 02:29:33.909 GMT', '2026-12-10T02:29:34.909Z'],
+    ['not a reset', '2026-12-10T02:29:34.909Z'],
+  ];
+  for (const [unknown, valid] of cases) {
+    const first = precisionCard('Alpha', unknown), second = precisionCard('Beta', valid);
+    assert.equal(first.meterStale, false);
+    assert.equal(second.meterStale, false);
+    assert.equal(first.limits[0].percent, 30);
+    assert.equal(first.limits[0].reset, A.reset(unknown, meterNow));
+    const expected = JSON.stringify(A.fold([first, second]));
+    for (const order of permutations([first, second])) {
+      assert.equal(A.sameLimit(order[0].limits[0], order[1].limits[0], order[0].meterAt, order[1].meterAt), false, String(unknown));
+      const folded = A.fold(order);
+      assert.equal(JSON.stringify(folded), expected);
+      assert.equal(folded.length, 2, String(unknown));
+      for (const card of folded) {
+        assert.equal(card.limits.length, 1);
+        assert.equal(card.alsoReportedAs, undefined);
+        assert.equal(card.meterFoldedInto, undefined);
+      }
+    }
+  }
+});
+
+test('folding recognizes only the complete reset grammar', () => {
+  const limit = precisionCard('Alpha', '2026-12-10T02:29:33.909Z').limits[0];
+  for (const reset of [
+    '2026-12-10T02:29Z', '2026-12-10t02:29z',
+    '2026-12-10T02:29:33Z', '2026-12-10t02:29:33z',
+    '2026-12-10T02:29:33.9Z', '2026-12-10T02:29:33.90+00:00',
+    '2026-12-10T02:29:33.909-01:30', '2026-12-10T02:29:33.909123456Z',
+  ]) {
+    const other = {...limit, resetsAt:reset};
+    assert.equal(A.sameLimit(limit, other, meterNow, meterNow), true, reset);
+    assert.equal(A.sameLimit(other, limit, meterNow, meterNow), true, reset);
+  }
+  for (const reset of [
+    '', null, 2027, '2027', 'not a reset', '2026-12-10 02:29:33.909Z',
+    '2026-12-10T02:29:33.909', '2026-12-10T02:29:33.909Z\n',
+    ' 2026-12-10T02:29:33.909Z', '2026-12-10T02:29:33.909Z trailing',
+    '2026-12-10T02:29:33.9090000000Z', '2026-12-10T02:29:33.Z',
+    '2026-12-10T02:29.9Z', '2026-12-10T02:29:33+0000',
+    '2026-12-10T02:29:33+00', '2026-12-10T02:29:33zZ',
+  ]) {
+    const other = {...limit, resetsAt:reset};
+    assert.equal(A.sameLimit(limit, other, meterNow, meterNow), false, String(reset));
+    assert.equal(A.sameLimit(other, limit, meterNow, meterNow), false, String(reset));
+  }
+});
+
 test('millisecond reset differences keep fresh same-family cards separate in every order', () => {
   const reset = '2026-12-10T02:29:33.909Z';
   for (const [otherReset, agrees] of [
