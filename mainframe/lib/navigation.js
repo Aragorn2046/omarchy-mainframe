@@ -1,8 +1,8 @@
-function view(value) { return ['systems', 'storage', 'agents'].indexOf(value) >= 0 ? value : 'systems'; }
-function cycle(value, step) { var all = ['systems', 'storage', 'agents']; return all[(all.indexOf(view(value)) + (step < 0 ? 2 : 1)) % 3]; }
+function view(value) { return value === 'agents' ? 'agents' : 'systems'; }
+function cycle(value, step) { return view(value) === 'systems' ? 'agents' : 'systems'; }
 function key(value, k, shift) {
   if (k === 's') return 'systems';
-  if (k === 'd') return 'storage';
+  if (k === 'd') return 'systems';
   if (k === 'a') return 'agents';
   if (k === 'Tab') return cycle(value, shift ? -1 : 1);
   return view(value);
@@ -25,7 +25,7 @@ var keyHelp = [
   {group:'Tabs', keys:['Right', 'l', 'Ctrl+Tab', 'Ctrl+PgDown'], action:'Next tab; inactive while Storage is open'},
   {group:'Tabs', keys:['Ctrl+Shift+Tab', 'Ctrl+Backtab', 'Ctrl+PgUp'], action:'Previous tab; inactive while Storage is open'},
   {group:'Tabs', keys:['1', '2', '3', '4', '5', '6', '7', '8', '9'], action:'Select the corresponding tab'},
-  {group:'Views', keys:['s', 'd', 'a'], action:'Select Systems, Storage, or Agents in Overview'},
+  {group:'Views', keys:['s', 'd', 'a'], action:'Select Systems (s or d) or Agents (a) in Overview'},
   {group:'Views', keys:['Tab', 'Shift+Tab', 'Backtab'], action:'Cycle Overview views'},
   {group:'Views', keys:['Backspace', 'Alt+Left'], action:'Close Storage while Storage is open, or go back from a machine tab'},
   {group:'Scroll', keys:['Down', 'j', 'Up', 'k'], action:'Scroll one step; pick a row while Storage is open'},

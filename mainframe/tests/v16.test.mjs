@@ -18,8 +18,8 @@ test('settings read errors appear as plain text', () => {
   assert.match(readFileSync(resolve('mainframe/SettingsOverlay.qml'), 'utf8'), /textFormat: Text\.PlainText; text: root\.message/);
 });
 test('overview navigation keys and cycling', () => {
-  assert.equal(N.key('systems','d'), 'storage'); assert.equal(N.key('storage','a'), 'agents');
-  assert.equal(N.key('agents','Tab'), 'systems'); assert.equal(N.key('systems','Tab',true), 'agents');
+  assert.equal(N.key('systems','d'), 'systems'); assert.equal(N.view('storage'), 'systems'); assert.equal(N.key('storage','a'), 'agents');
+  assert.equal(N.key('agents','Tab'), 'systems'); assert.equal(N.key('systems','Tab',true), 'agents'); assert.equal(N.key('agents','d'), 'systems');
 });
 test('slow connection is visible without changing retry policy', () => {
   assert.equal(H.statusOf({phase:'connecting', since:100}, 5099), 'connecting');
@@ -108,7 +108,7 @@ test('a newer settings save supersedes a deferred pending save in memory and on 
     const onExit = source.split('\n').find(line => line.includes('if (shell.pendingSettings) Qt.callLater'));
     assert.ok(onExit);
     const callbacks = [], writes = [];
-    const state = {settingsLoaded:true, settingsData:{settings:{}}, settingsRevision:0, pendingSettings:null,
+    const state = {settingsLoaded:true, settingsData:{settings:{}}, settingsRevision:0, pendingSettings:null, Navigation:N,
       settingsOverlay:{message:''}, Quickshell:{shellDir:resolve('mainframe')}, Qt:{callLater:fn => callbacks.push(fn)}};
     state.shell = state;
     let running = false;
@@ -121,7 +121,9 @@ test('a newer settings save supersedes a deferred pending save in memory and on 
       }
     }};
     runInNewContext(save + '; this.saveConfig = saveConfig', state);
-    state.saveConfig('settings', {overviewView:'systems'});
+    state.settingsData.settings.overviewView = 'storage';
+    state.saveConfig('settings', {showUnavailable:true});
+    assert.equal(JSON.parse(writes[0]).data.overviewView, 'systems');
     state.saveConfig('settings', {overviewView:'storage'});
     state.configWriter.running = false;
     runInNewContext(onExit, state);

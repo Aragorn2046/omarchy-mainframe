@@ -914,6 +914,7 @@ if machine:
 
 layout_line = last_word(log, "LAYOUT")
 gauge_line = last_word(log, "GAUGE")
+storage_line = last_word(log, "STORAGE")
 for line in log.splitlines():
     if re.search(r"(?:^|\s)(LAYOUT|SMOKE|GAUGE)(?:\s|$)", line):
         print(line.strip())
@@ -922,6 +923,17 @@ if layout_line is None:
     print("qml %dx%d: FAIL (no layout, qs exit %s)" % (width, height, code))
     sys.stdout.write(log)
     fail = True
+elif storage_line is not None:
+    got = tokens(layout_line)
+    storage = tokens(storage_line)
+    page_line = next((line for line in log.splitlines() if re.search(r"(?:^|\s)PAGE name=storage-detail(?:\s|$)", line)), None)
+    page = tokens(page_line or "")
+    if ("view=storage-detail" not in layout_line or page_line is None or
+            any(got.get(key) != value for key, value in {"w": width, "h": height, "overflow": 0}.items()) or
+            got.get("rows") is None or got.get("rows") != storage.get("rows") or
+            page.get("rows") != storage.get("rows") or page.get("overflow") != got.get("overflow")):
+        print("qml %dx%d: FAIL storage detail layout or page" % (width, height))
+        fail = True
 elif machine:
     if "view=machine" not in layout_line or gauge_line is None:
         print("qml %dx%d: FAIL (local machine layout or gauge missing)" % (width, height))
@@ -1302,7 +1314,7 @@ PY
 fi
 
 if [[ "${MAINFRAME_SMOKE_SKIP_STORAGE:-}" == "1" ]]; then
-  echo "storage shutdown: SKIP (MAINFRAME_SMOKE_SKIP_STORAGE=1: no scannable disk in this environment)"
+  echo "storage shutdown and drill-in: SKIP (MAINFRAME_SMOKE_SKIP_STORAGE=1: no scannable disk in this environment)"
 else
   echo "== storage shutdown =="
   if python3 "$ROOT/mainframe/tests/storage-shutdown-smoke.py" && \
@@ -1310,6 +1322,13 @@ else
     echo "storage shutdown: pass"
   else
     echo "storage shutdown: FAIL"
+    fail=1
+  fi
+  echo "== storage drill-in =="
+  if python3 "$ROOT/mainframe/tests/storage-smoke.py"; then
+    echo "storage drill-in: pass"
+  else
+    echo "storage drill-in: FAIL"
     fail=1
   fi
 fi
@@ -1874,6 +1893,13 @@ if python3 "$ROOT/mainframe/tests/v15-smoke.py"; then
   echo "v1.5 fixture views: pass"
 else
   echo "v1.5 fixture views: FAIL"
+  fail=1
+fi
+echo "== v1.6 merged overview =="
+if python3 "$ROOT/mainframe/tests/v16-smoke.py"; then
+  echo "v1.6 merged overview: pass"
+else
+  echo "v1.6 merged overview: FAIL"
   fail=1
 fi
 fi

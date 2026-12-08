@@ -478,4 +478,16 @@ TestCase {
     style.sampleTick = 2; compare(pulse.opacity, 1)
   }
 
+  function test_overview_drive_meter_segments() {
+    overview.rows = [{name:"Machine", status:"connected", index:0, view:{filesystems:[{label:"Disk", used:950, total:1000}]}}]
+    var drive = findChild(overview, "overview-drive-meter")
+    verify(drive !== null)
+    style.settings = {style:"cyberpunk", cyber:{segmentedMeters:true}}
+    verify(loader(drive, "cyber-segments-loader").active)
+    verify(drive.critical)
+    compare(drive.fill, overview.critical)
+    style.settings = {style:"classic"}
+    verify(!loader(drive, "cyber-segments-loader").active)
+  }
+
 }

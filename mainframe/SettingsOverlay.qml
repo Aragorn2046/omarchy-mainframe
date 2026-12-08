@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import "lib/agents.js" as Agents
+import "lib/navigation.js" as Navigation
 
 Rectangle {
   id: root
@@ -97,7 +98,7 @@ Rectangle {
         ThemedCheckBox { ink: root.ink; mutedInk: root.mutedInk; accent: root.accent; cardColor: root.cardColor; borderColor: root.borderColor; text: 'Show unavailable providers'; checked: root.config.settings.showUnavailable === true; onClicked: root.saveSetting('showUnavailable', checked) }
         RowLayout {
           Text { textFormat: Text.PlainText; text: 'Default overview'; color: root.ink; font.family: 'monospace'; font.pixelSize: 15 }
-          ThemedComboBox { ink: root.ink; mutedInk: root.mutedInk; accent: root.accent; cardColor: root.cardColor; borderColor: root.borderColor; model: ['systems','storage','agents']; currentIndex: Math.max(0, model.indexOf(root.config.settings.overviewView)); onActivated: root.saveSetting('overviewView', currentText) }
+          ThemedComboBox { ink: root.ink; mutedInk: root.mutedInk; accent: root.accent; cardColor: root.cardColor; borderColor: root.borderColor; model: ['systems','agents']; currentIndex: Math.max(0, model.indexOf(Navigation.view(root.config.settings.overviewView))); onActivated: root.saveSetting('overviewView', currentText) }
         }
         Text { textFormat: Text.PlainText; text: 'STYLE'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 15; font.bold: true }
         RowLayout {

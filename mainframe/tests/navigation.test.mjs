@@ -268,3 +268,132 @@ test('storage refresh preserves the selected category or clamps the row', () => 
   assert.equal(state.currentRow, 0);
   assert.equal(state.selectedCategory, '');
 });
+
+test('legacy overview and Storage routing stay local to Overview', () => {
+  const source = read('../shell.qml');
+  const nav = require('../lib/navigation.js');
+  assert.equal(nav.view('storage'), 'systems');
+  assert.equal(nav.key('agents', 'd'), 'systems');
+  assert.equal(nav.cycle('systems', 1), 'agents');
+  assert.equal(nav.cycle('systems', -1), 'agents');
+  assert.equal(nav.cycle('agents', 1), 'systems');
+  assert.match(source, /readonly property bool storageLocal:\s*page === "overview" \|\| selectedIndex === 0/);
+  assert.match(source, /remote:\s*!shell\.storageLocal/);
+  assert.doesNotMatch(source, /\bFleetStorage\s*\{/);
+  assert.match(source, /model:\s*\["systems", "agents"\]/);
+  assert.match(source, /systemsView\.openStorage\(\)/);
+  for (const key of ['s', 'd', 'a', 'Tab', 'Shift+Tab', 'Backtab']) {
+    const block = shortcutBlocks(source).find(item => sequences(item).includes(key));
+    const enabled = block.match(/enabled:\s*([^;\n]+)/)?.[1] || '';
+    const handler = block.match(/onActivated:\s*([^\n]+)/)?.[1] || '';
+    assert.doesNotMatch(enabled, /shell\.page|shell\.storageOpen/, key);
+    assert.match(handler, /shell\.page === "overview"/, key);
+    assert.match(handler, /!shell\.storageOpen/, key);
+    const calls = [];
+    const shell = {settingsOpen:false, storageOpen:false, page:'machine',
+      setOverviewView(value) { calls.push(value); }, cycleOverview(value) { calls.push(value); }};
+    const activate = new Function('shell', handler);
+    activate(shell);
+    shell.page = 'overview'; shell.storageOpen = true;
+    activate(shell);
+    assert.equal(calls.length, 0, key);
+    shell.storageOpen = false;
+    activate(shell);
+    assert.equal(calls.length, 1, key);
+  }
+  const scanner = {running:false, command:[]};
+  const state = {page:'overview', selectedIndex:2, quitting:false, storageOpen:false, storageError:'', storageProgress:{},
+    get storageLocal() { return this.page === 'overview' || this.selectedIndex === 0; }};
+  const run = new Function('state', 'storageScanner', 'Quickshell', `with (state) {
+    ${qmlFunction(source, 'startStorage')}
+    ${qmlFunction(source, 'showStorage')}
+    return {startStorage, showStorage};
+  }`)(state, scanner, {shellDir:'/fixture'});
+  run.showStorage();
+  assert.equal(state.storageOpen, true);
+  assert.equal(scanner.running, true);
+  assert.deepEqual(scanner.command, ['python3', '-u', '/fixture/collect.py', '--storage']);
+  scanner.running = false;
+  state.page = 'machine';
+  run.startStorage(false);
+  assert.equal(scanner.running, false);
+});
+
+test('Overview Storage keeps navigation and category opening local after a remote tab', () => {
+  const shellSource = read('../shell.qml');
+  const storageSource = read('../StorageView.qml');
+  const localExpression = shellSource.match(/readonly property bool storageLocal:\s*([^\n]+)/)?.[1];
+  assert.ok(localExpression);
+  const state = {page:'overview', overviewView:'systems', selectedIndex:1, storageOpen:true,
+    helpOpen:false, storagePending:true};
+  const isLocal = new Function('state', `with (state) { return ${localExpression}; }`);
+  assert.equal(isLocal(state), true);
+  assert.match(shellSource, /remote:\s*!shell\.storageLocal/);
+
+  const list = {visible:true, contentY:0, contentHeight:200, height:100, contentItem:{}};
+  const rows = [{name:'Apps'}, {name:'Documents'}];
+  const rowItems = rows.map((_, index) => ({height:36,
+    mapToItem(item) { assert.equal(item, list.contentItem); return {y:index * 37}; }}));
+  const rowRepeater = {itemAt(index) { return rowItems[index]; }};
+  const storageView = {flick:list, currentRow:0, keyboardSelection:true};
+  const opener = {running:false, command:[]};
+  const handlerBody = shellSource.match(/onOpenCategory:\s*function\(category\)\s*\{([^}]*)\}/)?.[1];
+  assert.ok(handlerBody);
+  const openCategory = new Function('category', 'storageOpener', 'Quickshell', handlerBody);
+  const root = {openCategory(category) { openCategory(category, opener, {shellDir:'/fixture'}); }};
+  Object.assign(storageView, new Function('state', 'list', 'rows', 'rowRepeater', 'root', `with (state) {
+    ${qmlFunction(storageSource, 'moveRow')}
+    ${qmlFunction(storageSource, 'openCurrentRow')}
+    return {moveRow, openCurrentRow};
+  }`)(storageView, list, rows, rowRepeater, root));
+
+  const systems = {visible:true, flick:{visible:true, contentY:0, contentHeight:500, height:100}};
+  const scrollActive = new Function('state', 'storageView', 'systemsView', 'Navigation', `with (state) {
+    const helpFlick = {visible:false}, agentsView = {visible:false};
+    ${qmlFunction(shellSource, 'scrollActive')} return scrollActive;
+  }`)(state, storageView, systems, {scrollTarget});
+  const moveVertical = new Function('state', 'storageView', 'scrollActive', `with (state) {
+    ${qmlFunction(shellSource, 'moveVertical')} return moveVertical;
+  }`)(state, storageView, scrollActive);
+  moveVertical(1);
+  assert.equal(storageView.currentRow, 1);
+  assert.equal(systems.flick.contentY, 0);
+
+  const enter = shortcutBlocks(shellSource).find(block => sequences(block).includes('Enter'));
+  const enterBody = enter?.match(/onActivated:\s*([^\n]+)/)?.[1];
+  assert.ok(enterBody);
+  new Function('shell', 'storageView', enterBody)(state, storageView);
+  assert.deepEqual(opener.command, ['python3', '/fixture/collect.py', '--storage-open', 'Documents']);
+  assert.equal(opener.running, true);
+  opener.running = false;
+  root.openCategory('Images');
+  assert.deepEqual(opener.command, ['python3', '/fixture/collect.py', '--storage-open', 'Images']);
+  assert.equal(opener.running, true);
+  root.openCategory('Videos');
+  assert.equal(opener.command.at(-1), 'Images');
+
+  let stopped = 0, selectedTab = null;
+  const goBack = new Function('state', 'storageView', 'stopStorage', 'selectTab', `with (state) {
+    ${qmlFunction(shellSource, 'closeStorage')}
+    ${qmlFunction(shellSource, 'goBack')} return goBack;
+  }`)(state, storageView, () => stopped++, index => { selectedTab = index; });
+  goBack();
+  assert.equal(state.storageOpen, false);
+  assert.equal(storageView.keyboardSelection, false);
+  assert.equal(state.storagePending, false);
+  assert.equal(stopped, 1);
+  assert.equal(selectedTab, null);
+  assert.equal(state.page, 'overview');
+  assert.equal(state.overviewView, 'systems');
+  assert.equal(state.selectedIndex, 1);
+});
+
+test('Overview Storage link belongs to the local machine, independent of row position', () => {
+  const source = read('../OverviewView.qml');
+  const storage = source.match(/id:\s*storageLink[\s\S]*?visible:\s*([^\n]+)/);
+  assert.ok(storage);
+  assert.equal(storage[1].trim(), 'card.modelData.index === 0');
+  const visible = new Function('card', `return ${storage[1]};`);
+  assert.equal(visible({index:0, modelData:{index:7}}), false);
+  assert.equal(visible({index:1, modelData:{index:0}}), true);
+});
