@@ -5,6 +5,7 @@ import hashlib
 import math
 import os
 from pathlib import Path
+import re
 import sys
 import stat
 import time
@@ -166,7 +167,17 @@ def realpath(path):
         raise ValueError('invalid path')
     return realpaths[path]
 
-def match_strength(d, o):
+def updated_timestamp(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.datetime.fromisoformat(value.replace('Z', '+00:00'))
+        stamp = parsed.timestamp()
+        return stamp if math.isfinite(stamp) else None
+    except (ValueError, OverflowError, OSError):
+        return None
+
+def match_strength(d, o, reject_different_ids=False):
     if not d or not o or str(d.get('provider') or '').casefold() != str(o.get('provider') or '').casefold():
         return 0
     if d.get('id') and d.get('id') == o.get('id'):
@@ -177,6 +188,8 @@ def match_strength(d, o):
     except (ValueError, OSError):
         pass
     if d.get('name') and str(d['name']).casefold() == str(o.get('name', '')).casefold():
+        if reject_different_ids and d.get('id') and o.get('id') and d['id'] != o['id']:
+            return 0
         return 1
     return 0
 
@@ -190,25 +203,45 @@ for i, item in enumerate(records):
         groups[anchor].append(i)
     else:
         unmatched.append(i)
-# Preserve transitive merging for records without a configured anchor, without
-# letting an unconfigured record bridge two configured accounts.
+# Preserve transitive merging without allowing name-only links to bridge distinct ids.
 parents = {i: i for i in unmatched}
+component_ids = {i: {json.dumps(identities[i]['id'], sort_keys=True)}
+                 if identities[i] and identities[i].get('id') else set() for i in unmatched}
 def find(i):
     while parents[i] != i:
         parents[i] = parents[parents[i]]
         i = parents[i]
     return i
 
+# Strong links establish components first. Stable content keys make an id-less
+# record choose the same component regardless of input order.
+def identity_key(i):
+    return json.dumps(identities[i], sort_keys=True, ensure_ascii=True)
+
+edges = []
 for pos, i in enumerate(unmatched):
     for j in unmatched[:pos]:
-        if match_strength(identities[i], identities[j]):
-            parents[find(i)] = find(j)
+        strength = match_strength(identities[i], identities[j], reject_different_ids=True)
+        if strength:
+            key_a, key_b = sorted((identity_key(i), identity_key(j)))
+            edges.append((-strength, key_a, key_b, i, j))
+for negative_strength, _, _, i, j in sorted(edges):
+    left, right = find(i), find(j)
+    if left == right:
+        continue
+    left_ids, right_ids = component_ids[left], component_ids[right]
+    if negative_strength == -1 and left_ids and right_ids and not left_ids.intersection(right_ids):
+        continue
+    parents[left] = right
+    component_ids[right] = left_ids | right_ids
 for i in unmatched:
     groups.setdefault(find(i), []).append(i)
 
 def freshness(i):
     updated = (identities[i] or {}).get('updatedAt')
-    return (isinstance(updated, str), updated if isinstance(updated, str) else '',
+    stamp = updated_timestamp(updated)
+    return (stamp is not None, stamp if stamp is not None else 0,
+            isinstance(updated, str), updated if stamp is None and isinstance(updated, str) else '',
             bool(records[i].get('mainframe')))
 
 merged = []
@@ -349,13 +382,7 @@ def _history_number(value):
 
 
 def _history_updated(value):
-    if not isinstance(value, str):
-        return None
-    try:
-        result = datetime.datetime.fromisoformat(value.replace('Z', '+00:00')).timestamp()
-        return result if math.isfinite(result) else None
-    except (ValueError, OverflowError, OSError):
-        return None
+    return updated_timestamp(value)
 
 
 def _history_reset(value):
@@ -369,6 +396,37 @@ def _history_reset(value):
         return result if math.isfinite(result) else None
     except (ValueError, OverflowError, OSError):
         return None
+
+def _history_fetched(value, now):
+    if _history_number(value) and value > 0:
+        stamp = value / 1000
+    elif isinstance(value, str):
+        # Match the strict timestamp grammar and millisecond precision in agents.js.
+        match = re.fullmatch(r'(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d{1,9}))?(Z|[+-]\d\d:\d\d)',
+                             value, re.ASCII)
+        if not match:
+            return None
+        year, month, day, hour, minute, second, fraction, zone = match.groups()
+        year, month, day, hour, minute, second = map(int, (year, month, day, hour, minute, second))
+        if not (hour <= 23 and minute <= 59 and second <= 59):
+            return None
+        offset = 0
+        if zone != 'Z':
+            zone_hours, zone_minutes = int(zone[1:3]), int(zone[-2:])
+            if zone_hours > 23 or zone_minutes > 59:
+                return None
+            offset = (zone_hours * 60 + zone_minutes) * (1 if zone[0] == '+' else -1)
+        try:
+            parsed = datetime.datetime(year, month, day, hour, minute, second,
+                                       int((fraction or '')[:3].ljust(3, '0')) * 1000,
+                                       tzinfo=datetime.timezone.utc)
+            parsed -= datetime.timedelta(minutes=offset)
+            stamp = parsed.timestamp()
+        except (ValueError, OverflowError, OSError):
+            return None
+    else:
+        return None
+    return stamp if stamp is not None and stamp > 0 and stamp <= now + 300 else None
 
 
 def _history_directory():
@@ -456,8 +514,11 @@ def _update_usage_history(merged, now):
                 json.dumps(record, allow_nan=False)
             except (ValueError, TypeError, OverflowError):
                 continue
-            updated = _history_updated(record.get('updatedAt'))
-            sample_time = now if updated is None else updated
+            has_fetch_time = 'limitsFetchedAt' in record
+            # An explicitly unusable fetch time must never create a history sample.
+            observed = (_history_fetched(record['limitsFetchedAt'], now) if has_fetch_time
+                        else _history_updated(record.get('updatedAt')))
+            sample_time = now if observed is None else observed
             labels_seen = {}
             for limit in record['limits']:
                 if not isinstance(limit, dict):
@@ -476,8 +537,9 @@ def _update_usage_history(merged, now):
                 samples = clean.get(key, [])
                 percent = limit.get('percent')
                 reset = _history_reset(limit.get('resetsAt'))
-                if (_history_number(percent) and 0 <= percent <= 100 and
-                        (updated is None or not samples or sample_time > samples[-1]['time'])):
+                if (record.get('limitsStale') is not True and (not has_fetch_time or observed is not None) and sample_time <= now and
+                        _history_number(percent) and 0 <= percent <= 100 and
+                        (observed is None or not samples or sample_time > samples[-1]['time'])):
                     if samples:
                         previous = samples[-1]
                         old_reset = previous['resetsAt']

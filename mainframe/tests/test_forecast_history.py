@@ -64,6 +64,104 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(self.update(now=NOW+3603, updated=stamp(NOW+540)), [[NOW-60, 40], [NOW+540, 40]])
         self.assertEqual(self.update(percent=41, now=NOW+3604, updated=stamp(NOW+541)), [[NOW-60, 40], [NOW+540, 40], [NOW+541, 41]])
 
+    def test_stale_records_keep_history_without_adding_a_sample(self):
+        self.update()
+        before = self.read()
+        item = {'file':'unit.json', 'raw':''}
+        record = {'id':'unit', 'updatedAt':datetime.datetime.fromtimestamp(NOW+1200, datetime.timezone.utc).isoformat(),
+                  'limitsFetchedAt':NOW * 1000, 'limitsStale':True,
+                  'limits':[{'label':'Weekly', 'percent':80}]}
+        self.module['_update_usage_history']([(item, record)], NOW+1200)
+        self.assertEqual(self.read(), before)
+        self.assertEqual(json.loads(item['raw'])['limits'][0]['history'], [[NOW, 40]])
+
+    def test_fetch_time_stamps_samples_and_rejects_far_future_times(self):
+        item = {'file':'unit.json', 'raw':''}
+        record = {'id':'unit', 'updatedAt':datetime.datetime.fromtimestamp(NOW, datetime.timezone.utc).isoformat(),
+                  'limitsFetchedAt':(NOW-600) * 1000,
+                  'limits':[{'label':'Weekly', 'percent':40}]}
+        self.module['_update_usage_history']([(item, record)], NOW)
+        self.assertEqual(self.read()[self.key][0]['time'], NOW-600)
+        record['limitsFetchedAt'] = datetime.datetime.fromtimestamp(NOW-500, datetime.timezone.utc).isoformat()
+        record['limits'][0]['percent'] = 41
+        self.module['_update_usage_history']([(item, record)], NOW)
+        self.assertEqual(self.read()[self.key][-1]['time'], NOW-500)
+        record['limitsFetchedAt'] = (NOW+3600) * 1000
+        record['limits'][0]['percent'] = 42
+        self.module['_update_usage_history']([(item, record)], NOW)
+        self.assertEqual(self.read()[self.key][-1]['time'], NOW-500)
+        self.assertEqual(json.loads(item['raw'])['limits'][0]['history'], [[NOW-600, 40], [NOW-500, 41]])
+
+    def test_explicit_unusable_fetch_times_never_add_a_sample(self):
+        stamp = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat()
+        self.assertEqual(self.update(reset=None, updated=stamp(NOW-600)), [[NOW-600, 40]])
+        before = self.read()
+        values = [0, -1, None, True, False, [], {}, '0', 'not a time', '2027-01-01',
+                  '2027-01-01T12:00:00', '2027-01-01 12:00:00+00:00',
+                  '20270101T120000Z', '2027-01-01T12:00:00+00:00:00',
+                  '2027-01-32T12:00:00Z', '2027-01-01T12:00:00+24:00',
+                  (NOW+301)*1000, 10**400]
+        for value in values:
+            with self.subTest(value=value):
+                item = {'file':'unit.json', 'raw':'source'}
+                record = {'id':'unit', 'updatedAt':stamp(NOW), 'limitsFetchedAt':value,
+                          'limits':[{'label':'Weekly', 'percent':80}]}
+                self.assertIsNone(self.module['_history_fetched'](value, NOW))
+                self.module['_update_usage_history']([(item, record)], NOW)
+                self.assertEqual(self.read(), before)
+                self.assertEqual(json.loads(item['raw'])['limits'][0]['history'], [[NOW-600, 40]])
+        for value in (float('nan'), float('inf'), float('-inf')):
+            with self.subTest(value=value):
+                item = {'file':'unit.json', 'raw':'source'}
+                record = {'id':'unit', 'updatedAt':stamp(NOW), 'limitsFetchedAt':value,
+                          'limits':[{'label':'Weekly', 'percent':80}]}
+                self.assertIsNone(self.module['_history_fetched'](value, NOW))
+                self.module['_update_usage_history']([(item, record)], NOW)
+                self.assertEqual(self.read(), before)
+                self.assertEqual(item['raw'], 'source')
+
+    def test_fetch_time_iso_forms_match_the_meter_parser(self):
+        cases = [
+            ('2026-01-01T00:00:00.123456+00:00', 1767225600123),
+            ('2026-01-01T00:00:00.123Z', 1767225600123),
+            ('2026-01-01T00:00:00Z', 1767225600000),
+            ('2026-01-01T24:00:00Z', None),
+            ('2026-02-30T00:00:00Z', None),
+            ('2026-01-01t00:00:00z', None),
+            ('2026-01-01T00:00:00+0200', None),
+            ('2026-01-01T00:00:00', None),
+        ]
+        stamp = lambda *args: datetime.datetime(*args, tzinfo=datetime.timezone.utc).timestamp() * 1000
+        extra = [
+            ('2024-02-29T03:04:05.123456789+02:30', stamp(2024, 2, 29, 0, 34, 5, 123000)),
+            ('2026-01-01T00:00:00-03:30', stamp(2026, 1, 1, 3, 30)),
+            ('2026-02-29T00:00:00Z', None), ('2026-04-31T12:00:00Z', None),
+            ('2026-01-01T00:00Z', None), ('2026-01-01T00:00:00.1234567890Z', None),
+            ('2026-01-01T00:00:00+24:00', None), ('2026-01-01T00:00:00+01:60', None),
+            ('2026-01-01T00:00:00Z\n', None),
+        ]
+        for value, expected in cases + extra:
+            with self.subTest(value=value):
+                result = self.module['_history_fetched'](value, NOW)
+                self.assertEqual(result * 1000 if result is not None else None, expected)
+
+    def test_fetch_time_within_future_skew_waits_until_its_time(self):
+        self.update(reset=None)
+        before = self.read()
+        item = {'file':'unit.json', 'raw':''}
+        record = {'id':'unit', 'limitsFetchedAt':(NOW+300)*1000,
+                  'limits':[{'label':'Weekly', 'percent':41}]}
+        self.assertEqual(self.module['_history_fetched'](record['limitsFetchedAt'], NOW), NOW+300)
+        self.module['_update_usage_history']([(item, record)], NOW)
+        self.assertEqual(self.read(), before)
+        self.module['_update_usage_history']([(item, record)], NOW+300)
+        self.assertEqual(json.loads(item['raw'])['limits'][0]['history'], [[NOW, 40], [NOW+300, 41]])
+
+    def test_absent_fetch_time_keeps_updated_at_fallback(self):
+        stamp = datetime.datetime.fromtimestamp(NOW-60, datetime.timezone.utc).isoformat()
+        self.assertEqual(self.update(reset=None, updated=stamp), [[NOW-60, 40]])
+        self.assertEqual(self.update(percent=41, reset=None, now=NOW+1), [[NOW-60, 40], [NOW+1, 41]])
+
     def test_retention_and_key_caps(self):
         sample = lambda t: {'time':t, 'percent':40, 'resetsAt':None}
         data = {self.key: [sample(NOW-9*86400)] + [sample(NOW-5000+i) for i in range(510)]}

@@ -202,6 +202,12 @@ Mainframe is a community project: issues, fixes, hardware support and design ide
 
 Overview has Systems, Storage and Agents views. Collectors run independently for all machines while Overview is open. Select a machine card to open its dashboard.
 
+### Supported agents
+
+- Configured Claude and Codex accounts, plus every Omarchy usage record.
+- **Grok Build (formerly Cursor)** from the Omarchy `cursor` record and `cursor-agent` process.
+- Running now detects `claude`, `codex`, `gemini`, `qwen`, `qwen-code`, `grok`, `cursor-agent`, `opencode`, `aider`, and `crush` processes.
+
 ### Connect other machines
 
 Add each machine in settings or in `$XDG_CONFIG_HOME/mainframe/hosts.json`. Each needs SSH key login with `BatchMode` and no password prompt. It also needs `python3` on the host. See [Monitor your other machines](#monitor-your-other-machines) for a complete example, connection details and Linux, macOS and WSL notes.
@@ -251,6 +257,8 @@ print(json.dumps({
 For command accounts, `percent` is on a 0–100 scale: `55` means 55%. Omarchy collector and usage-file values use fractions from 0–1. The optional `category` is `llm`, `video`, `image`, `voice` or `other`. It is case-insensitive. Without it, Mainframe infers the section from the provider, ID or name.
 
 Records refresh every ten minutes while Mainframe runs. On opening Agents, Omarchy collector records older than one minute also refresh, except for providers covered by a Mainframe account or disabled in the Omarchy agents widget. Press `r` to force a refresh. Existing Omarchy usage files also appear. Unavailable providers are hidden unless enabled in Display settings.
+
+Mainframe keeps the Omarchy record and process keys unchanged.
 
 ### Per-account usage across machines
 
@@ -346,6 +354,10 @@ python3 mainframe/config_manager.py refresh
 | Token bars | Transcripts across reporting hosts |
 | Value at API prices | The same transcript scan, priced at API list rates |
 | Running now | Process scan on each reporting machine |
+
+When multiple reports match the same meter, Mainframe shows the meter once and names the other reports and their values on the card. Every report grouped on a card must match every other report in that group. A report with local activity keeps its own card and names its meters and the card that shows them. A card named as another visible card's shared-stats partner stays visible and takes priority as the meter's primary card when it covers the matching reports. A match requires the same family and category, the same warning level band, a matching future reset, and fresh readings taken within 15 minutes that agree. Two whole-number readings must match exactly. A whole-number and a fractional reading agree when the whole number is the fractional value rounded or rounded down. Two fractional readings may differ by at most 0.1 percentage point. Older or stale readings stay on their own cards with their age.
+
+Limit readings older than two hours, marked stale by the source, or with an unknown age show their last reading age and source, defaulting to this machine. Their text keeps the warning level, but their bars use a muted fill without critical styling. They do not produce forecasts. A window that has ended shows no percentage.
 
 ### Running now
 

@@ -1,4 +1,5 @@
 // Pure fleet aggregation for the live process snapshots.
+function providerLabel(key) { return key === 'cursor-agent' ? 'Grok Build' : key; }
 function relativeDir(path, homeDir) {
   if (typeof path !== 'string') return null;
   var home = typeof homeDir === 'string' ? homeDir.replace(/\/+$/, '') : '';
@@ -50,9 +51,9 @@ function summarize(entries, accounts, nowMs) {
     var account = id == null ? null : accounts.find(function(a) { return a && a.id === id && a.provider === session.provider; });
     if (!account && entry.local === true && dir) account = accounts.find(function(a) { return a && a.provider === session.provider && normalizeDir(a.dir) === dir; });
     if (account && typeof account.name === 'string' && account.name) return {label:account.name + (session.billing === 'api' ? ' (API key)' : ''), id:account.id, scope:null};
-    if (session.billing === 'api') return {label:session.provider + ' API key', scope:null};
-    if (entry.local === true) return {label:session.provider + ' (no account)', scope:entry.alias || hostName};
-    return {label:(session.dir || 'unknown ' + session.provider) + ' · ' + hostName, scope:entry.alias || hostName};
+    if (session.billing === 'api') return {label:session.label + ' API key', scope:null};
+    if (entry.local === true) return {label:session.label + ' (no account)', scope:entry.alias || hostName};
+    return {label:(session.dir || 'unknown ' + session.label) + ' · ' + hostName, scope:entry.alias || hostName};
   }
   function sortProviders(a, b) { return b.count - a.count || String(a.provider).localeCompare(String(b.provider)); }
   entries.forEach(function(entry) {
@@ -69,7 +70,7 @@ function summarize(entries, accounts, nowMs) {
       live.sessions.slice(0, 256).forEach(function(original) {
         if (!original || typeof original !== 'object' || Array.isArray(original)) { host.invalid++; return; }
         var provider = typeof original.provider === 'string' && known.indexOf(original.provider) >= 0 ? original.provider : 'unknown';
-        var session = {provider:provider, dir:stringField(original.dir, 200), project:stringField(original.project, 120),
+        var session = {provider:provider, label:providerLabel(provider), dir:stringField(original.dir, 200), project:stringField(original.project, 120),
           billing:original.billing === 'api' ? 'api' : null,
           interactive:typeof original.interactive === 'boolean' ? original.interactive : null,
           pid:numberField(original.pid), parent_pid:numberField(original.parent_pid), age_s:numberField(original.age_s), rss:numberField(original.rss)};
@@ -77,9 +78,9 @@ function summarize(entries, accounts, nowMs) {
         session.account = account.label;
         host.sessions.push(session);
         if (session.interactive === false) host.headless++;
-        increment(hostProviders, provider, function() { return {provider:provider, count:0}; });
+        increment(hostProviders, provider, function() { return {provider:provider, label:providerLabel(provider), count:0}; });
         var key = account.id != null ? JSON.stringify(['account', account.id, session.billing]) : JSON.stringify([provider, session.account, session.billing, account.scope]);
-        increment(hostGroups, key, function() { return {label:session.account, provider:provider, count:0, billing:session.billing}; });
+        increment(hostGroups, key, function() { return {label:session.account, provider:provider, providerLabel:session.label || provider, count:0, billing:session.billing}; });
         if (hostGroups[key].billing !== session.billing) hostGroups[key].billing = null;
       });
       host.truncated = live.truncated === true || live.sessions.length > 256;
@@ -88,7 +89,7 @@ function summarize(entries, accounts, nowMs) {
       host.over = host.cap !== null && (host.truncated ? host.count >= host.cap : host.count > host.cap);
       host.status = 'reporting';
       result.reporting++; result.total += host.count; result.truncated = result.truncated || host.truncated;
-      Object.keys(hostProviders).forEach(function(k) { if (!providers[k]) providers[k] = {provider:k, count:0}; providers[k].count += hostProviders[k].count; });
+      Object.keys(hostProviders).forEach(function(k) { if (!providers[k]) providers[k] = {provider:k, label:providerLabel(k), count:0}; providers[k].count += hostProviders[k].count; });
       Object.keys(hostGroups).forEach(function(k) { if (!groups[k]) groups[k] = hostGroups[k]; else { groups[k].count += hostGroups[k].count; if (groups[k].billing !== hostGroups[k].billing) groups[k].billing = null; } });
     } catch (err) {
       host.count = 0; host.over = false; host.headless = 0; host.providers = []; host.sessions = []; host.truncated = false; host.status = 'not reporting';
@@ -99,4 +100,4 @@ function summarize(entries, accounts, nowMs) {
   result.accounts = Object.keys(groups).map(function(k) { return groups[k]; }).sort(function(a, b) { return b.count - a.count || String(a.label).localeCompare(String(b.label)) || String(a.provider).localeCompare(String(b.provider)); });
   return result;
 }
-if (typeof module !== 'undefined') module.exports = {summarize:summarize, remember:remember, relativeDir:relativeDir, normalizeAccounts:normalizeAccounts, buildEntries:buildEntries};
+if (typeof module !== 'undefined') module.exports = {summarize:summarize, remember:remember, relativeDir:relativeDir, normalizeAccounts:normalizeAccounts, buildEntries:buildEntries, providerLabel:providerLabel};

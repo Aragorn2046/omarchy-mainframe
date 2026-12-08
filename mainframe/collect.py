@@ -5258,6 +5258,7 @@ AGENT_RULES = [
     {'provider': 'gemini', 'names': ('gemini',), 'package': 'node_modules/@google/gemini-cli/'},
     {'provider': 'qwen', 'names': ('qwen', 'qwen-code'), 'package': 'node_modules/@qwen-code/qwen-code/'},
     {'provider': 'grok', 'names': ('grok',), 'scripts': ('grok',)},
+    # cursor-agent remains the process key for the Grok Build CLI.
     {'provider': 'cursor-agent', 'names': ('cursor-agent',), 'scripts': ('cursor-agent',)},
     {'provider': 'opencode', 'names': ('opencode',), 'scripts': ('opencode',)},
     {'provider': 'aider', 'names': ('aider',), 'scripts': ('aider',)},
