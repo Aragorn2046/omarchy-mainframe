@@ -179,10 +179,11 @@ function sameLimit(a, b, atA, atB) {
       typeof a.resetMs !== 'number' || typeof b.resetMs !== 'number' || !isFinite(a.resetMs) || !isFinite(b.resetMs) ||
       typeof atA !== 'number' || typeof atB !== 'number' || !isFinite(atA) || !isFinite(atB)) return false;
   if ((percentA >= 95 ? 2 : percentA >= 80 ? 1 : 0) !== (percentB >= 95 ? 2 : percentB >= 80 ? 1 : 0)) return false;
-  if (Math.abs(a.resetMs - b.resetMs) > 1000) return false;
+  var precisionA = resetPrecision(a.resetsAt), precisionB = resetPrecision(b.resetsAt);
+  var resetUnit = [60000, 1000, 100, 10, 1][Math.min(precisionA, precisionB)];
+  if (Math.floor(a.resetMs / resetUnit) !== Math.floor(b.resetMs / resetUnit)) return false;
   if (a.open !== true || b.open !== true) return false;
   var wholeA = percentA % 1 === 0, wholeB = percentB % 1 === 0;
-  var precisionA = resetPrecision(a.resetsAt), precisionB = resetPrecision(b.resetsAt);
   var distinctive = precisionA > precisionB ? a.resetMs % 60000 !== 0 :
     precisionB > precisionA ? b.resetMs % 60000 !== 0 : a.resetMs % 60000 !== 0 && b.resetMs % 60000 !== 0;
   if (!distinctive && !(percentA === percentB && !wholeA && !wholeB)) return false;

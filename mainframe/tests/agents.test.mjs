@@ -520,6 +520,68 @@ function permutations(values) {
   return values.flatMap((value, i) => permutations(values.filter((_, j) => i !== j)).map(rest => [value, ...rest]));
 }
 
+function precisionCard(name, reset, percent = 0.3) {
+  return meterCard({id:name.toLowerCase(), name:'Grok ' + name, updatedAt:meterUpdated,
+    limitsFetchedAt:meterNow, hasLocalStats:false, limits:[{label:'Weekly', percent, resetsAt:reset}]});
+}
+
+test('millisecond reset differences keep fresh same-family cards separate in every order', () => {
+  const reset = '2026-12-10T02:29:33.909Z';
+  for (const [otherReset, agrees] of [
+    ['2026-12-10T02:29:34.909Z', false],
+    ['2026-12-10T02:29:33.910Z', false],
+    [reset, true],
+  ]) {
+    const first = precisionCard('Alpha', reset), second = precisionCard('Beta', otherReset);
+    const expected = JSON.stringify(A.fold([first, second]));
+    for (const order of permutations([first, second])) {
+      assert.equal(order[0].meterStale, false);
+      assert.equal(order[1].meterStale, false);
+      assert.equal(A.sameLimit(order[0].limits[0], order[1].limits[0], order[0].meterAt, order[1].meterAt), agrees);
+      const folded = A.fold(order);
+      assert.equal(JSON.stringify(folded), expected);
+      assert.equal(folded.length, agrees ? 1 : 2);
+      if (agrees) assert.deepEqual(folded[0].alsoReportedAs.map(report => report.name), ['Grok Beta']);
+      else for (const card of folded) {
+        assert.equal(card.limits.length, 1);
+        assert.equal(card.alsoReportedAs, undefined);
+        assert.equal(card.meterFoldedInto, undefined);
+      }
+    }
+  }
+});
+
+test('resets agree only within the coarser declared precision', () => {
+  const cases = [
+    ['2026-12-10T02:29Z', '2026-12-10T02:29:59.999Z', true],
+    ['2026-12-10T02:29Z', '2026-12-10T02:30:00.001Z', false],
+    ['2026-12-10T02:29:33Z', '2026-12-10T02:29:33.909Z', true],
+    ['2026-12-10T02:29:33Z', '2026-12-10T02:29:34Z', false],
+    ['2026-12-10T02:29:33.999Z', '2026-12-10T02:29:34Z', false],
+    ['2026-12-10T02:29:33.9Z', '2026-12-10T02:29:33.999Z', true],
+    ['2026-12-10T02:29:33.9Z', '2026-12-10T02:29:33.899Z', false],
+    ['2026-12-10T02:29:33.90Z', '2026-12-10T02:29:33.909Z', true],
+    ['2026-12-10T02:29:33.90Z', '2026-12-10T02:29:33.899Z', false],
+    ['2026-12-10T02:29:33.909001Z', '2026-12-10T02:29:33.909999Z', true],
+    ['2026-12-10T02:29:33.909Z', '2026-12-10T03:29:33.909+01:00', true],
+  ];
+  for (const [resetA, resetB, agrees] of cases) {
+    const first = precisionCard('Alpha', resetA), second = precisionCard('Beta', resetB, 0.309);
+    const expected = JSON.stringify(A.fold([first, second]));
+    for (const order of permutations([first, second])) {
+      assert.equal(A.sameLimit(order[0].limits[0], order[1].limits[0], order[0].meterAt, order[1].meterAt), agrees, `${resetA} / ${resetB}`);
+      const folded = A.fold(order);
+      assert.equal(JSON.stringify(folded), expected);
+      assert.equal(folded.length, agrees ? 1 : 2, `${resetA} / ${resetB}`);
+      if (!agrees) for (const card of folded) {
+        assert.equal(card.limits.length, 1);
+        assert.equal(card.alsoReportedAs, undefined);
+        assert.equal(card.meterFoldedInto, undefined);
+      }
+    }
+  }
+});
+
 test('Grok Build rename is limited to the old exact identity', () => {
   for (const [record, expected] of [
     [{id:'cursor', name:'Cursor'}, 'Grok Build'], [{id:'CURSOR', name:'  cursor  '}, 'Grok Build'],
@@ -960,15 +1022,15 @@ test('every report in a fold group agrees pairwise in sorted order', () => {
 
 test('pairwise agreement also checks reading time and reset for every absorbed report', () => {
   const {cursor, bot} = meterFixtures();
-  const preciseReset = Date.parse('2026-12-10T02:29:33.500Z');
+  const preciseReset = '2026-12-10T02:29:33.500Z';
   for (const variants of [
     [{at:meterNow - 10 * 60000}, {at:meterNow}, {at:meterNow - 19 * 60000}],
-    [{reset:preciseReset}, {reset:preciseReset + 1000}, {reset:preciseReset - 1000}],
+    [{reset:'2026-12-10T02:29:33Z'}, {reset:'2026-12-10T02:29:33.501Z'}, {reset:'2026-12-10T02:29:33.499Z'}],
   ]) {
     const card = (source, name, variant) => meterCard({...source, name,
       limitsFetchedAt:variant.at ?? meterNow,
       limits:source.limits.map(limit => ({...limit, percent:0.3,
-        resetsAt:new Date(variant.reset ?? preciseReset).toISOString()}))});
+        resetsAt:variant.reset ?? preciseReset}))});
     const primary = card(cursor, 'Grok Build', variants[0]);
     const first = card(bot, 'Grok Alpha', variants[1]);
     const second = card({...bot, id:'beta'}, 'Grok Beta', variants[2]);
