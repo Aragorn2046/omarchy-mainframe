@@ -40,6 +40,8 @@ ShellRoot {
   property bool storageForce: false
   property int storageCleaners: 0
   property bool quitting: false
+  // Release shortcut grabs as Qt quits: Quickshell destroys the shell after the Qt app, which crashes grabbed Shortcuts in their destructor.
+  property bool appExiting: false
   property bool stale: false
   property bool restarting: false
   property int samples: 0
@@ -471,6 +473,11 @@ ShellRoot {
     var host = Hosts.selectedHost(fleet)
     var session = host ? fleet.sessions[host.ssh] : null
     connectingSlow = !!(connectingTo && session && Date.now() - session.since >= 5000)
+  }
+
+  Connections {
+    target: Qt.application
+    function onAboutToQuit() { shell.appExiting = true }
   }
 
   Timer {
@@ -1655,56 +1662,56 @@ ShellRoot {
 
     // One binding per action. sequences covers the letter and its shift form.
     Shortcut {
-      sequences: ["Escape"]
+      sequences: shell.appExiting ? [] : ["Escape"]
       context: Qt.WindowShortcut
       autoRepeat: false
       onActivated: if (shell.helpOpen) shell.helpOpen = false; else if (shell.settingsOpen) shell.settingsOpen = false; else if (shell.storageOpen) shell.closeStorage(); else shell.shutdown()
     }
-    Shortcut { sequences: ["q", "Q"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (shell.storageOpen) shell.closeStorage(); else shell.shutdown() }
-    Shortcut { sequences: ["t", "T"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: shell.openThemePicker() }
+    Shortcut { sequences: shell.appExiting ? [] : ["q", "Q"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (shell.storageOpen) shell.closeStorage(); else shell.shutdown() }
+    Shortcut { sequences: shell.appExiting ? [] : ["t", "T"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: shell.openThemePicker() }
     Shortcut {
-      sequences: ["r", "R"]
+      sequences: shell.appExiting ? [] : ["r", "R"]
       autoRepeat: false
       context: Qt.WindowShortcut
       enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused()
       onActivated: { if (!shell.settingsOpen) { if (shell.agentsVisible) shell.refreshAgents(true); else shell.retryCollector() } }
     }
-    Shortcut { sequences: ["Ctrl+,"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.helpOpen; onActivated: shell.settingsOpen = !shell.settingsOpen }
-    Shortcut { sequences: [","]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: shell.settingsOpen = true }
-    Shortcut { sequences: ["s"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen && shell.page === "overview" && !shell.storageOpen) shell.setOverviewView("systems") }
-    Shortcut { sequences: ["d"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen && shell.page === "overview" && !shell.storageOpen) shell.setOverviewView("systems") }
-    Shortcut { sequences: ["a"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen && shell.page === "overview" && !shell.storageOpen) shell.setOverviewView("agents") }
-    Shortcut { sequences: ["Tab"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen && shell.page === "overview" && !shell.storageOpen) shell.cycleOverview(1) }
-    Shortcut { sequences: ["Shift+Tab", "Backtab"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen && shell.page === "overview" && !shell.storageOpen) shell.cycleOverview(-1) }
-    Shortcut { sequences: ["1"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen) shell.selectTab(0) }
-    Shortcut { sequences: ["2"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen) shell.selectTab(1) }
-    Shortcut { sequences: ["3"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen) shell.selectTab(2) }
-    Shortcut { sequences: ["4"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen) shell.selectTab(3) }
-    Shortcut { sequences: ["5"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen) shell.selectTab(4) }
-    Shortcut { sequences: ["6"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen) shell.selectTab(5) }
-    Shortcut { sequences: ["7"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen) shell.selectTab(6) }
-    Shortcut { sequences: ["8"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen) shell.selectTab(7) }
-    Shortcut { sequences: ["9"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen) shell.selectTab(8) }
+    Shortcut { sequences: shell.appExiting ? [] : ["Ctrl+,"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.helpOpen; onActivated: shell.settingsOpen = !shell.settingsOpen }
+    Shortcut { sequences: shell.appExiting ? [] : [","]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: shell.settingsOpen = true }
+    Shortcut { sequences: shell.appExiting ? [] : ["s"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen && shell.page === "overview" && !shell.storageOpen) shell.setOverviewView("systems") }
+    Shortcut { sequences: shell.appExiting ? [] : ["d"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen && shell.page === "overview" && !shell.storageOpen) shell.setOverviewView("systems") }
+    Shortcut { sequences: shell.appExiting ? [] : ["a"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen && shell.page === "overview" && !shell.storageOpen) shell.setOverviewView("agents") }
+    Shortcut { sequences: shell.appExiting ? [] : ["Tab"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen && shell.page === "overview" && !shell.storageOpen) shell.cycleOverview(1) }
+    Shortcut { sequences: shell.appExiting ? [] : ["Shift+Tab", "Backtab"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen && shell.page === "overview" && !shell.storageOpen) shell.cycleOverview(-1) }
+    Shortcut { sequences: shell.appExiting ? [] : ["1"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen) shell.selectTab(0) }
+    Shortcut { sequences: shell.appExiting ? [] : ["2"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen) shell.selectTab(1) }
+    Shortcut { sequences: shell.appExiting ? [] : ["3"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen) shell.selectTab(2) }
+    Shortcut { sequences: shell.appExiting ? [] : ["4"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen) shell.selectTab(3) }
+    Shortcut { sequences: shell.appExiting ? [] : ["5"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen) shell.selectTab(4) }
+    Shortcut { sequences: shell.appExiting ? [] : ["6"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen) shell.selectTab(5) }
+    Shortcut { sequences: shell.appExiting ? [] : ["7"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen) shell.selectTab(6) }
+    Shortcut { sequences: shell.appExiting ? [] : ["8"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen) shell.selectTab(7) }
+    Shortcut { sequences: shell.appExiting ? [] : ["9"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen) shell.selectTab(8) }
     Shortcut {
-      sequences: ["Ctrl+Tab"]
+      sequences: shell.appExiting ? [] : ["Ctrl+Tab"]
       autoRepeat: false
       context: Qt.WindowShortcut
       enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused()
       onActivated: if (!shell.storageOpen) shell.cycleTab(1)
     }
-    Shortcut { sequences: ["Left", "h"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (shell.storageOpen) shell.goBack(); else shell.cycleTab(-1) }
-    Shortcut { sequences: ["Right", "l"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.storageOpen) shell.cycleTab(1) }
-    Shortcut { sequences: ["Ctrl+Shift+Tab", "Ctrl+Backtab", "Ctrl+PgUp"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.storageOpen) shell.cycleTab(-1) }
-    Shortcut { sequences: ["Ctrl+PgDown"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.storageOpen) shell.cycleTab(1) }
-    Shortcut { sequences: ["Backspace", "Alt+Left"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: shell.goBack() }
-    Shortcut { sequences: ["Down", "j"]; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.textFieldFocused(); onActivated: shell.moveVertical(1) }
-    Shortcut { sequences: ["Up", "k"]; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.textFieldFocused(); onActivated: shell.moveVertical(-1) }
-    Shortcut { sequences: ["PgDown", "Space"]; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.textFieldFocused(); onActivated: shell.scrollActive("page-down") }
-    Shortcut { sequences: ["PgUp", "Shift+Space"]; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.textFieldFocused(); onActivated: shell.scrollActive("page-up") }
-    Shortcut { sequences: ["Home", "g"]; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.textFieldFocused(); onActivated: shell.scrollActive("top") }
-    Shortcut { sequences: ["End", "Shift+G"]; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.textFieldFocused(); onActivated: shell.scrollActive("bottom") }
-    Shortcut { sequences: ["Enter", "Return"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: shell.storageOpen && !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (shell.storageOpen) storageView.openCurrentRow() }
-    Shortcut { sequences: ["?", "F1"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.textFieldFocused(); onActivated: shell.helpOpen = !shell.helpOpen }
+    Shortcut { sequences: shell.appExiting ? [] : ["Left", "h"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (shell.storageOpen) shell.goBack(); else shell.cycleTab(-1) }
+    Shortcut { sequences: shell.appExiting ? [] : ["Right", "l"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.storageOpen) shell.cycleTab(1) }
+    Shortcut { sequences: shell.appExiting ? [] : ["Ctrl+Shift+Tab", "Ctrl+Backtab", "Ctrl+PgUp"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.storageOpen) shell.cycleTab(-1) }
+    Shortcut { sequences: shell.appExiting ? [] : ["Ctrl+PgDown"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.storageOpen) shell.cycleTab(1) }
+    Shortcut { sequences: shell.appExiting ? [] : ["Backspace", "Alt+Left"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: shell.goBack() }
+    Shortcut { sequences: shell.appExiting ? [] : ["Down", "j"]; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.textFieldFocused(); onActivated: shell.moveVertical(1) }
+    Shortcut { sequences: shell.appExiting ? [] : ["Up", "k"]; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.textFieldFocused(); onActivated: shell.moveVertical(-1) }
+    Shortcut { sequences: shell.appExiting ? [] : ["PgDown", "Space"]; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.textFieldFocused(); onActivated: shell.scrollActive("page-down") }
+    Shortcut { sequences: shell.appExiting ? [] : ["PgUp", "Shift+Space"]; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.textFieldFocused(); onActivated: shell.scrollActive("page-up") }
+    Shortcut { sequences: shell.appExiting ? [] : ["Home", "g"]; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.textFieldFocused(); onActivated: shell.scrollActive("top") }
+    Shortcut { sequences: shell.appExiting ? [] : ["End", "Shift+G"]; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.textFieldFocused(); onActivated: shell.scrollActive("bottom") }
+    Shortcut { sequences: shell.appExiting ? [] : ["Enter", "Return"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: shell.storageOpen && !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (shell.storageOpen) storageView.openCurrentRow() }
+    Shortcut { sequences: shell.appExiting ? [] : ["?", "F1"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.textFieldFocused(); onActivated: shell.helpOpen = !shell.helpOpen }
 
     Rectangle {
       id: windowContent
