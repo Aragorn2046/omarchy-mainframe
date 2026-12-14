@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import ".." as Mainframe
+import "../lib/hosts.js" as Hosts
 
 TestCase {
   id: test
@@ -28,6 +29,26 @@ TestCase {
     var overlay = overlayComponent.createObject(test)
     verify(overlay !== null)
     wait(0)
+    overlay.destroy()
+  }
+
+  function test_host_name_stays_unchanged_in_settings() {
+    var config = {hosts:{hosts:[{name:"Day", ssh:"day"}]}, accounts:{accounts:[]}, settings:{overviewView:"systems", showUnavailable:false}}
+    var overlay = overlayComponent.createObject(test, {config:config})
+    function findText(item, expected) {
+      if (item.text === expected) return item
+      var children = item.children || []
+      for (var i = 0; i < children.length; i++) {
+        var found = findText(children[i], expected)
+        if (found) return found
+      }
+      return null
+    }
+    wait(30)
+    var notice = findText(overlay, "Day  ·  day")
+    verify(notice !== null && notice.visible)
+    verify(!notice.truncated)
+    compare(overlay.config.hosts.hosts[0].name, "Day")
     overlay.destroy()
   }
 

@@ -141,6 +141,7 @@ test("every export is covered by name", () => {
     "formatTemp",
     "formatPower",
     "formatUsage",
+    "formatUptime",
     "gridShape",
     "coreLayout",
     "netDetailLines",

@@ -13,9 +13,12 @@ function normalizeDir(path) {
 function buildEntries(hosts, sessions, config, settings, local, remote, localSilent) {
   hosts = Array.isArray(hosts) ? hosts : [];
   sessions = sessions || {}; config = Array.isArray(config) ? config : []; settings = settings || {}; remote = remote || {};
-  var entries = [{host:'this machine', local:true, live:local && local.live, receivedMs:local && local.receivedMs, cap:settings.localAgentCap, status:localSilent ? 'unreachable' : ''}];
+  var entries = local && local.live && local.live.supported === false ? [] :
+    [{host:'this machine', local:true, live:local && local.live, receivedMs:local && local.receivedMs, cap:settings.localAgentCap, status:localSilent ? 'unreachable' : ''}];
   hosts.forEach(function(host) {
     var session = sessions[host.ssh], report = remote[host.ssh];
+    if ((host.pending === true && !(session && session.activated)) || host.os === 'windows' ||
+        (session && session.agentsSupported === false) || (report && report.live && report.live.supported === false)) return;
     var configured = config.find(function(item) { return item && item.ssh === host.ssh; }) || {};
     var current = report && session && report.generation === session.generation;
     entries.push({host:host.name, alias:host.ssh, live:current ? report.live : null, receivedMs:current ? report.receivedMs : null,
@@ -36,7 +39,9 @@ function remember(store, alias, live, nowMs, generation) {
   return next;
 }
 function summarize(entries, accounts, nowMs) {
-  entries = Array.isArray(entries) ? entries : [];
+  entries = (Array.isArray(entries) ? entries : []).filter(function(entry) {
+    return !entry || !((entry.live && entry.live.supported === false) || entry.os === 'windows' || entry.pending === true);
+  });
   accounts = Array.isArray(accounts) ? accounts : (accounts && Array.isArray(accounts.accounts) ? accounts.accounts : []);
   var result = {total:0, truncated:false, reporting:0, hostsTotal:entries.length, hosts:[], providers:[], accounts:[]};
   var providers = Object.create(null), groups = Object.create(null);

@@ -79,6 +79,41 @@ test('failed first scan is shown as a failure', () => {
   assert.equal(value.hosts[0].status, 'usage scan failed');
   assert.equal(value.excluded, 1); assert.equal(value.partial, true);
 });
+test('history lasts 31 days while live caches last eight and future stamps survive', () => {
+  const now = Date.parse('2026-12-12T12:00:00Z'), day = 86400000;
+  const usage = {scanned_at:'2026-12-03T12:00:00Z', days:{'2026-11-20':{'claude/m':{input:1000000}}}};
+  const hosts = [{name:'Same',ssh:'windows',os:'windows'}, {name:'Same',ssh:'pending',pending:true},
+    {name:'Live',ssh:'live'}, {name:'Future',ssh:'future'}];
+  const sessions = {windows:{},pending:{activated:false},live:{phase:'unreachable'},future:{phase:'unreachable'}};
+  const cache = {windows:{at:now-9*day,usage},pending:{at:now-9*day,usage},live:{at:now-9*day,usage},future:{at:now+day,usage}};
+  const entries = U.entriesFor({scanned_at:new Date(now).toISOString(),days:{}}, hosts, sessions, {}, cache, now);
+  assert.deepEqual(entries.map(e=>e.historyOnly || false), [false,true,true,false,false]);
+  assert.equal(entries[3].usage, null); assert.equal(entries[4].usage, usage);
+  const value = U.calculate(entries, prices, now);
+  assert.equal(value.totals.thirty, 3); assert.equal(value.totals.seven, 0);
+  assert.equal(U.entriesFor(null, hosts, sessions, {}, cache, now+22*day).some(e=>e.host==='Same' && e.historyOnly), true);
+  assert.equal(U.entriesFor(null, hosts, sessions, {}, cache, now+22*day+1).some(e=>e.host==='Same' && e.historyOnly), false);
+});
+
+test('a live empty or failed report uses cached day data', () => {
+  const now = Date.parse('2026-12-12T12:00:00Z');
+  const usage = {days:{'2026-12-12':{'claude/m':{input:1000000}}}};
+  const hosts = [{name:'Remote',ssh:'r'}], sessions = {r:{phase:'connected',generation:1}}, cache = {r:{at:now,usage}};
+  for (const live of [{}, {days:{}}, {error:'failed'}, {days:{},error:'failed'}]) {
+    const entry = U.entriesFor(null, hosts, sessions, {r:{generation:1,usage:live}}, cache, now)[1];
+    assert.equal(entry.usage, usage); assert.equal(entry.cached, true);
+    assert.equal(U.calculate([entry], prices, now).totals.today, 1);
+  }
+  const empty = {days:{}};
+  assert.equal(U.entriesFor(null, hosts, sessions, {r:{generation:1,usage:empty}}, {}, now)[1].usage, empty);
+});
+
+test('usage comparison ignores only the top-level scan timestamp and key order', () => {
+  const a = {scanned_at:'first',days:{today:{b:2,a:1}},accounts:{}};
+  assert.equal(U.sameContent(a, {accounts:{},days:{today:{a:1,b:2}},scanned_at:'next'}), true);
+  assert.equal(U.sameContent(a, {accounts:{},days:{today:{a:1,b:3}},scanned_at:'next'}), false);
+  assert.equal(U.sameContent({days:{scanned_at:'first'}}, {days:{scanned_at:'next'}}), false);
+});
 test('unpriced models are capped by token count and the remainder is summed', () => {
   const models = {};
   for (let i = 1; i <= 15; i++) models['claude/model-' + i] = {input:i};

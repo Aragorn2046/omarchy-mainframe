@@ -1693,6 +1693,130 @@ else
   fail=1
 fi
 
+echo "== pending hosts =="
+if python3 - "$ROOT" <<'PYTEST'
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+for answers in (False, True):
+    with tempfile.TemporaryDirectory(prefix='mainframe-pending-') as tmp:
+        root = Path(tmp)
+        config = root / 'config' / 'mainframe'
+        config.mkdir(parents=True)
+        (config / 'hosts.json').write_text(json.dumps({'hosts': [
+            {'name': 'Future host', 'ssh': 'future-host', 'os': 'windows', 'pending': True}]}))
+        env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=str(root / 'config'),
+                   XDG_STATE_HOME=str(root / 'state'), XDG_CACHE_HOME=str(root / 'cache'),
+                   QT_QPA_PLATFORM='offscreen', MAINFRAME_SMOKE='1', MAINFRAME_SMOKE_TAB='2',
+                   MAINFRAME_SMOKE_MS='3500')
+        env.pop('MAINFRAME_SMOKE_LIVE', None)
+        env.pop('MAINFRAME_SMOKE_TAB_NAME', None)
+        if answers:
+            env.pop('MAINFRAME_SMOKE_NO_REMOTE', None)
+            env['MAINFRAME_SMOKE_FAKE_REMOTE'] = 'windows'
+        else:
+            env['MAINFRAME_SMOKE_NO_REMOTE'] = '1'
+            env.pop('MAINFRAME_SMOKE_FAKE_REMOTE', None)
+        result = subprocess.run(['qs', '-p', str(Path(sys.argv[1]) / 'mainframe')], env=env,
+                                capture_output=True, text=True, timeout=25)
+        log = result.stdout + result.stderr
+        if result.returncode:
+            raise SystemExit('pending host: app failed\n' + log[-4000:])
+        if answers:
+            path = root / 'state' / 'mainframe' / 'activated-hosts.json'
+            if not re.search(r'TAB index=2 status=connected .*name="Future host"', log) or not path.exists() or 'future-host' not in json.loads(path.read_text())['hosts']:
+                raise SystemExit('pending host: did not activate\n' + log[-4000:])
+        else:
+            expected = 'PENDING_UI title="Future host is not set up yet" detail="Mainframe will show it as soon as it answers over SSH." stale=0 sensor=""'
+            if expected not in log or not re.search(r'TAB index=2 status=pending .*name="Future host"', log):
+                raise SystemExit('pending host: neutral state missing\n' + log[-4000:])
+            if any(word in log for word in ("Can't reach Future host", 'Problem on Future host', 'sensor error', 'slow link')):
+                raise SystemExit('pending host: error text shown\n' + log[-4000:])
+print('pending host: neutral while offline; activated when answering')
+PYTEST
+then
+  echo "pending hosts: pass"
+else
+  echo "pending hosts: FAIL"
+  fail=1
+fi
+
+echo "== activation save notice =="
+if python3 "$ROOT/mainframe/tests/activation-error-smoke.py"; then
+  echo "activation save notice: pass"
+else
+  echo "activation save notice: FAIL"
+  fail=1
+fi
+
+echo "== host state recovery and real Windows samples =="
+if python3 "$ROOT/mainframe/tests/host-state-recovery-smoke.py"; then
+  echo "host state recovery and real Windows samples: pass"
+else
+  echo "host state recovery and real Windows samples: FAIL"
+  fail=1
+fi
+
+echo "== state writer shutdown =="
+if python3 "$ROOT/mainframe/tests/state-shutdown-smoke.py"; then
+  echo "state writer shutdown: pass"
+else
+  echo "state writer shutdown: FAIL"
+  fail=1
+fi
+
+echo "== usage cache restart =="
+if python3 - "$ROOT" <<'PYTEST'
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+with tempfile.TemporaryDirectory(prefix='mainframe-usage-cache-') as tmp:
+    root = Path(tmp)
+    config = root / 'config' / 'mainframe'
+    config.mkdir(parents=True)
+    (config / 'hosts.json').write_text(json.dumps({'hosts': [{'name': 'Cache PC', 'ssh': 'cache-host'}]}))
+    env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=str(root / 'config'),
+               XDG_STATE_HOME=str(root / 'state'), XDG_CACHE_HOME=str(root / 'cache'),
+               QT_QPA_PLATFORM='offscreen', MAINFRAME_SMOKE='1', MAINFRAME_SMOKE_PAGE='agents',
+               MAINFRAME_SMOKE_FIXTURE_LOCAL='1', MAINFRAME_SMOKE_FAKE_REMOTE='1',
+               MAINFRAME_SMOKE_FAKE_USAGE='1', MAINFRAME_SMOKE_USAGE_CHECK='1', MAINFRAME_SMOKE_MS='3500')
+    for key in ('MAINFRAME_SMOKE_LIVE', 'MAINFRAME_SMOKE_TAB_NAME', 'MAINFRAME_SMOKE_TAB', 'MAINFRAME_SMOKE_NO_REMOTE'):
+        env.pop(key, None)
+    command = ['qs', '-p', str(Path(sys.argv[1]) / 'mainframe')]
+    first = subprocess.run(command, env=env, capture_output=True, text=True, timeout=25)
+    path = root / 'state' / 'mainframe' / 'usage-cache.json'
+    if first.returncode or not path.exists() or 'cache-host' not in json.loads(path.read_text())['hosts']:
+        raise SystemExit('usage cache: initial save failed\n' + (first.stdout + first.stderr)[-3500:])
+    env['MAINFRAME_SMOKE_NO_REMOTE'] = '1'
+    env.pop('MAINFRAME_SMOKE_FAKE_REMOTE', None)
+    second = subprocess.run(command, env=env, capture_output=True, text=True, timeout=25)
+    log = second.stdout + second.stderr
+    match = re.search(r'USAGE_CACHE rows=(\[.*\]) accounts=(\[.*\])', log)
+    if second.returncode or not match:
+        raise SystemExit('usage cache: restart view missing\n' + log[-3500:])
+    rows, accounts = json.loads(match.group(1)), json.loads(match.group(2))
+    row = next((item for item in rows if item['host'] == 'Cache PC'), {})
+    if not row.get('cached') or row.get('status') != 'offline' or row.get('totals', {}).get('seven', 0) <= 0 or 'Cache PC' not in accounts:
+        raise SystemExit('usage cache: cached value or account scope missing\n' + log[-3500:])
+print('usage cache: saved and restored for value and account views')
+PYTEST
+then
+  echo "usage cache restart: pass"
+else
+  echo "usage cache restart: FAIL"
+  fail=1
+fi
+
 echo "== local tab with hosts =="
 # hosts.json has an entry, but the local tab stays selected. Local cards must
 # still sample and lay out, and that entry must not become the selected tab.

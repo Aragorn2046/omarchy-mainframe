@@ -249,6 +249,36 @@ test("tab state machine connects, lingers one host, and retries", () => {
   assert.equal(fleet.sessions["host-a"].generation, hostAGen + 1);
 });
 
+test("connection option changes restart selected, overview and lingering streams", () => {
+  const options = [{os:"windows"}, {user:"alice"}, {port:2222}, {identity:"~/.ssh/id_test"}, {pending:true}];
+  for (const mode of ["selected", "overview", "lingering"]) for (const option of options) {
+    const fleet = H.createFleet("local");
+    const original = [{name:"A",ssh:"a"},{name:"B",ssh:"b"}];
+    H.applyConfig(fleet, {hosts:original}, 1);
+    if (mode === "overview") { fleet.activeSelected = false; H.setOverview(fleet, true, 10); }
+    else H.selectIndex(fleet, 1, 10);
+    const old = fleet.sessions.a.generation;
+    assert.equal(H.noteSample(fleet, "a", old, {os:"linux"}, 11), true);
+    if (mode === "lingering") H.selectIndex(fleet, 2, 20);
+    const deadline = fleet.sessions.a.lingerUntil;
+    const otherGeneration = fleet.sessions.b.generation;
+    H.applyConfig(fleet, {hosts:[{...original[0],...option},original[1]]}, 30);
+    const session = fleet.sessions.a;
+    assert.equal(session.generation, old + 1, `${mode} ${JSON.stringify(option)}`);
+    assert.equal(session.phase, mode === "lingering" ? "lingering" : "connecting");
+    assert.equal(H.noteSample(fleet, "a", old, {}, 31), false);
+    const job = H.desired(fleet).find(item => item.ssh === "a");
+    assert.ok(job); assert.equal(job.generation, old + 1);
+    assert.deepEqual(job.host, {...original[0],...option});
+    assert.equal(fleet.sessions.b.generation, otherGeneration);
+    if (mode === "lingering") {
+      assert.equal(session.lingerUntil, deadline);
+      H.tick(fleet, deadline);
+      assert.equal(H.desired(fleet).some(item => item.ssh === "a"), false);
+    }
+  }
+});
+
 test("reload keeps the selected ssh alias and stops removed hosts", () => {
   const fleet = H.createFleet("here");
   H.applyConfig(fleet, H.parseHosts(JSON.stringify({

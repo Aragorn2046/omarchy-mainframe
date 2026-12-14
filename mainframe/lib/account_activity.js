@@ -3,14 +3,27 @@ function localDay(date) {
   return date.toISOString().slice(0, 10);
 }
 function object(value) { return value && typeof value === 'object' && !Array.isArray(value); }
-function entriesFor(localName, localUsage, hosts, remote) {
+function hasDays(usage) { return object(usage) && object(usage.days) && Object.keys(usage.days).length > 0; }
+function entriesFor(localName, localUsage, hosts, remote, sessions, cache, now) {
   localName = typeof localName === 'string' && localName ? localName : 'this machine';
   hosts = Array.isArray(hosts) ? hosts : []; remote = remote || {};
+  var clock = now === undefined ? Date.now() : now;
   var entries = [{host:localName, usage:localUsage, local:true}];
   hosts.forEach(function(host) {
     if (!object(host) || (typeof host.name === 'string' && host.name.toLowerCase() === localName.toLowerCase())) return;
+    var session = sessions && sessions[host.ssh];
+    var history = host.os === 'windows' || (host.pending === true && !(session && session.activated));
     var report = remote[host.ssh];
-    entries.push({host:host.name, usage:report ? report.usage : null, local:false});
+    var current = !sessions || (session && (session.phase === 'connected' || session.phase === 'lingering') && report && report.generation === session.generation);
+    var usage = current && report ? report.usage : null;
+    var entry = cache && cache[host.ssh];
+    var cached = entry && typeof entry.at === 'number' && isFinite(entry.at) && entry.at > 0 && Math.max(0, clock - entry.at) <= (history ? 31 : 8) * 86400000 && entry.usage;
+    if (history) {
+      if (cached) entries.push({host:host.name, alias:host.ssh, usage:cached, local:false, cached:true, historyOnly:true});
+      return;
+    }
+    var selected = hasDays(cached) && !hasDays(usage) ? cached : (usage || cached || null);
+    entries.push({host:host.name, alias:host.ssh, usage:selected, local:false, cached:!!cached && selected === cached});
   });
   return entries;
 }
@@ -19,6 +32,7 @@ function build(entries, cards, now) {
   var clock = now === undefined ? new Date() : new Date(now), dates = [], day = new Date(clock);
   for (var i = 13; i >= 0; i--) { day = new Date(clock); day.setUTCDate(day.getUTCDate() - i); dates.push(localDay(day)); }
   var scope = {short:'', reported:[], missing:[], partial:false, partialHosts:[]}, remoteReported = false;
+  var partialAliases = Object.create(null);
   var keys = Object.create(null), providers = ['claude', 'codex'];
   var parents = cards.map(function(_, i) { return i; }), owners = Object.create(null), idOwners = Object.create(null);
   var keyGroups = Object.create(null), keyOwners = Object.create(null), ambiguous = Object.create(null), groupIds = Object.create(null);
@@ -71,10 +85,15 @@ function build(entries, cards, now) {
   entries.forEach(function(entry) {
     if (!object(entry)) return;
     var name = typeof entry.host === 'string' && entry.host ? entry.host : 'this machine', usage = entry.usage;
-    function markPartial() { scope.partial = true; if (scope.partialHosts.indexOf(name) < 0) scope.partialHosts.push(name); }
-    if (!object(usage) || !object(usage.accounts)) { if (object(usage) && (usage.partial || (object(usage.accounts_meta) && usage.accounts_meta.truncated))) markPartial(); scope.missing.push(name); return; }
-    scope.reported.push(name); if (!entry.local) remoteReported = true;
-    if (usage.partial || (object(usage.accounts_meta) && usage.accounts_meta.truncated)) markPartial();
+    function markPartial() {
+      if (entry.historyOnly) return;
+      scope.partial = true;
+      var key = typeof entry.alias === 'string' && entry.alias ? 'ssh:' + entry.alias : (entry.local ? 'local:' : 'name:') + name;
+      if (!partialAliases[key]) { partialAliases[key] = true; scope.partialHosts.push(name); }
+    }
+    if (!object(usage) || !object(usage.accounts)) { if (object(usage) && (usage.partial || (object(usage.accounts_meta) && usage.accounts_meta.truncated))) markPartial(); if (!entry.historyOnly) scope.missing.push(name); return; }
+    if (!entry.historyOnly) { scope.reported.push(name); if (!entry.local) remoteReported = true; }
+    if (entry.cached || usage.partial || (object(usage.accounts_meta) && usage.accounts_meta.truncated)) markPartial();
     var hours = Object.keys(usage.accounts).filter(function(hour) {
       if (!/^\d{4}-\d{2}-\d{2}T\d{2}$/.test(hour)) { markPartial(); return false; }
       var dt = new Date(hour + ':00:00Z');
@@ -113,9 +132,9 @@ function build(entries, cards, now) {
     });
   });
   if (!scope.reported.length) scope.short = 'NO ACCOUNT DATA';
-  else if (entries.length <= 1 || !remoteReported) scope.short = 'THIS MACHINE ONLY';
+  else if (entries.filter(function(entry) { return entry && !entry.historyOnly; }).length <= 1 || !remoteReported) scope.short = 'THIS MACHINE ONLY';
   else if (!scope.missing.length) scope.short = 'ALL MACHINES';
-  else scope.short = scope.reported.length + ' OF ' + entries.length + ' MACHINES';
+  else scope.short = scope.reported.length + ' OF ' + entries.filter(function(entry) { return entry && !entry.historyOnly; }).length + ' MACHINES';
   var first = dates.length;
   Object.keys(keys).forEach(function(key) { dates.forEach(function(date, index) { if (keys[key][date] && keys[key][date].tokens > 0) first = Math.min(first, index); }); });
   dates = dates.slice(first);

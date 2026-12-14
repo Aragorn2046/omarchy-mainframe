@@ -64,6 +64,29 @@ test('entries deduplicate local and remote names by newest valid scan', () => {
   assert.deepEqual(Jev.build(Jev.entriesFor('Alpha', null, hosts, {a:{jev:{bad:true}}}),now).incomplete,['Alpha','Beta']);
 });
 
+test('shell merges its own name while keeping other identical names by alias', () => {
+  const source = readFileSync(new URL('../shell.qml', import.meta.url), 'utf8');
+  assert.match(source, /var entries = Jev\.entriesFor\(fleet && fleet\.localName, localJev, fleet && fleet\.hosts, remoteJev,/);
+  const local = record({scanned_at:now / 1000 - 20,month_to_date_usd:1});
+  const hosts = [{name:'lOcAl',ssh:'self'}, {name:'Alpha',ssh:'one'}, {name:'aLPHa',ssh:'two'}];
+  const newer = record({scanned_at:now / 1000 - 10,month_to_date_usd:4});
+  const remote = {self:{generation:1,jev:newer,at:now}, one:{generation:1,jev:record({month_to_date_usd:2}),at:now},
+    two:{generation:1,jev:record({month_to_date_usd:3}),at:now}};
+  const options = {sessions:{self:{phase:'connected',generation:1},one:{phase:'connected',generation:1},two:{phase:'connected',generation:1}}};
+  const entries = Jev.entriesFor('Local', local, hosts, remote, options);
+  assert.deepEqual(Array.from(entries, e=>e.name), ['Local','Alpha','aLPHa']);
+  assert.equal(entries[0].jev, newer);
+  assert.deepEqual(Array.from(entries.slice(1), e=>e.alias), ['one','two']);
+  const report = Jev.build(entries, now);
+  assert.equal(report.reporting, 3); assert.equal(report.month_usd, 9);
+  remote.self.jev = record({scanned_at:now / 1000 - 30});
+  assert.equal(Jev.entriesFor('Local', local, hosts, remote, options)[0].jev, local);
+  options.localLive = {live:{supported:false}};
+  const remoteOnly = Jev.entriesFor('Local', local, hosts, remote, options);
+  assert.deepEqual(Array.from(remoteOnly, e=>e.alias), ['one','two']);
+  assert.equal(Jev.build(remoteOnly, now).reporting, 2);
+});
+
 test('aggregates current hosts and includes waiting machines in coverage', () => {
   const first = record({month_to_date_usd:0.1, today:{decisions:10,provider_calls:5,cached:2,denied:1,cost_usd:0.1}});
   const second = record({month_to_date_usd:0.2, today:{decisions:20,provider_calls:6,cached:3,denied:2,cost_usd:0.2}});
@@ -342,7 +365,7 @@ test('shell ingests only current remote generations and preserves omitted update
   const fn = source.match(/  function ingestRemote\(mark, line\) \{[\s\S]*?\n  \}/)[0];
   const context = {quitting:false, remoteJev:{}, remoteJevConnectedAt:{}, jevEverPresent:false, jevEverAbsent:false, Jev, remoteLiveAgents:{}, remoteUsage:{}, remoteBuckets:{}, fleet:{sessions:{remote:{since:12345}}},
     currentMark:() => ({token:'active',stopping:false}), copyMap:map=>({...map}), setRemoteLine:()=>{}, setRemoteError:()=>{}, sampleHasErrors:()=>false, refreshChrome:()=>{},
-    Hosts:{noteSample:(_fleet,_ssh,gen)=>gen === 2}, LiveAgents:{remember:()=>{}},
+    Hosts:{parseSampleLine:JSON.parse,noteSample:(_fleet,_ssh,gen)=>gen === 2}, LiveAgents:{remember:()=>{}},
     Metrics:{emptyState:()=>({}),step:()=>({skip:true})}, Date};
   const mark = {index:0,token:'active',ssh:'remote',gen:2};
   context.mark = mark; context.line = JSON.stringify({jev:record()});

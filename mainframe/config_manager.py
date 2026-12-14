@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Validated settings and sequential, isolated account collectors."""
 import json
+import argparse
 import math
 import fcntl
 import datetime
@@ -19,33 +20,119 @@ import time
 
 CONFIG = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'mainframe'
 CACHE = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'mainframe' / 'agents'
+STATE = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local' / 'state') / 'mainframe'
 ALIAS = re.compile(r'^[A-Za-z0-9._@-]{1,64}$')
 ID = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
+USER = re.compile(r'^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$')
+IDENTITY = re.compile(r'^(~/|/)[A-Za-z0-9._/@+-]{1,255}$')
+STATE_LIMIT = 4 * 1024 * 1024
+USAGE_MAX_AGE_MS = 8 * 24 * 60 * 60 * 1000
+USAGE_HISTORY_MAX_AGE_MS = 31 * 24 * 60 * 60 * 1000
+USAGE_WRITE_INTERVAL_MS = 5 * 60 * 1000
 COLLECT_TIMEOUT = 60
 COLLECT_MAX_BYTES = 2_000_000
 UPDATER_TIMEOUT = 120
 
 
 def name_ok(value):
-    return isinstance(value, str) and 1 <= len(value) <= 24 and all(ord(c) >= 32 and ord(c) != 127 for c in value)
+    return isinstance(value, str) and 1 <= len(value.encode('utf-16-le', 'surrogatepass')) // 2 <= 24 and all(ord(c) >= 32 and ord(c) != 127 for c in value)
+
+
+def valid_integer(value, minimum, maximum):
+    return type(value) in (int, float) and minimum <= value <= maximum and math.isfinite(value) and value == int(value)
+
+
+def validate_host(item, seen):
+    if not isinstance(item, dict) or not name_ok(item.get('name')): raise ValueError('Invalid machine name')
+    alias = item.get('ssh')
+    if not isinstance(alias, str) or not ALIAS.fullmatch(alias) or any(p.startswith('-') for p in alias.split('@')) or alias in seen: raise ValueError('Invalid or duplicate SSH alias')
+    if 'os' in item and item['os'] != 'windows': raise ValueError('Invalid OS')
+    if 'pending' in item and type(item['pending']) is not bool: raise ValueError('Invalid pending flag')
+    if 'user' in item and (not isinstance(item['user'], str) or not USER.fullmatch(item['user'])): raise ValueError('Invalid SSH user')
+    if 'port' in item and not valid_integer(item['port'], 1, 65535): raise ValueError('Invalid SSH port')
+    if 'identity' in item and (not isinstance(item['identity'], str) or not IDENTITY.fullmatch(item['identity']) or '..' in item['identity'].split('/')): raise ValueError('Invalid SSH identity')
+    if 'agentCap' in item and not valid_integer(item['agentCap'], 0, 999): raise ValueError('Invalid agent cap')
+    if 'agentAccounts' in item:
+        mapping = item['agentAccounts']
+        if not isinstance(mapping, dict) or len(mapping) > 32 or any(not isinstance(k, str) or not (k.startswith('~/') or k.startswith('/')) or len(k.encode('utf-16-le', 'surrogatepass')) // 2 > 200 or '\x00' in k or not isinstance(v, str) or not ID.fullmatch(v) for k, v in mapping.items()): raise ValueError('Invalid agent accounts')
+    seen.add(alias)
+
+
+def parsed_hosts(data):
+    if not isinstance(data, dict) or not isinstance(data.get('hosts'), list): raise ValueError('Expected hosts')
+    seen, hosts, raw_hosts, raw_seen = set(), [], [], set()
+    dropped = 0
+    for item in data['hosts']:
+        if isinstance(item, dict):
+            alias = item.get('ssh')
+            if isinstance(alias, str) and ALIAS.fullmatch(alias) and not any(p.startswith('-') for p in alias.split('@')) and alias not in raw_seen:
+                raw_seen.add(alias)
+                # Invalid entries preserve state, but cannot establish an OS change.
+                raw_hosts.append({'ssh': alias, 'name': item.get('name') if isinstance(item.get('name'), str) else '', 'os': None, 'excluded': True})
+        try:
+            validate_host(item, seen)
+            hosts.append(item)
+        except ValueError:
+            dropped += 1
+    # A valid duplicate wins over an earlier malformed entry with the same alias.
+    state_hosts = [{'ssh': host['ssh'], 'name': host['name'], 'os': host.get('os', 'linux'),
+                    'pending': host.get('pending') is True} for host in hosts]
+    valid_aliases = {host['ssh'] for host in state_hosts}
+    state_hosts.extend(host for host in raw_hosts if host['ssh'] not in valid_aliases)
+    return {**data, 'hosts': hosts}, state_hosts, dropped
+
+
+def aliases_in_invalid_json(text):
+    """Recover SSH string values only for read-only activation reporting."""
+    decoder, aliases, index = json.JSONDecoder(), set(), 0
+    while index < len(text):
+        if text[index] != '"':
+            index += 1
+            continue
+        try:
+            key, end = decoder.raw_decode(text, index)
+        except ValueError:
+            index += 1
+            continue
+        index = end
+        if key != 'ssh': continue
+        while end < len(text) and text[end].isspace(): end += 1
+        if end >= len(text) or text[end] != ':': continue
+        end += 1
+        while end < len(text) and text[end].isspace(): end += 1
+        try:
+            alias, index = decoder.raw_decode(text, end)
+        except ValueError:
+            continue
+        if isinstance(alias, str) and ALIAS.fullmatch(alias) and not any(part.startswith('-') for part in alias.split('@')):
+            aliases.add(alias)
+    return [{'ssh': alias, 'name': '', 'os': None} for alias in aliases]
+
+
+def read_hosts_config():
+    path = CONFIG / 'hosts.json'
+    text = ''
+    try:
+        def invalid_constant(_value): raise ValueError('Non-finite host value')
+        text = path.read_text()
+        data = json.loads(text, parse_constant=invalid_constant)
+        parsed, raw_hosts, dropped = parsed_hosts(data)
+        warning = f'Skipped {dropped} invalid host {"entry" if dropped == 1 else "entries"}' if dropped else None
+        return parsed, None, warning, raw_hosts
+    except FileNotFoundError as exc:
+        if not os.path.lexists(path): return {'hosts': []}, None, None, []
+        return {'hosts': []}, f'{path}: {exc}', None, []
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        return {'hosts': []}, f'{path}: {exc}', None, aliases_in_invalid_json(text)
 
 
 def validate(kind, data):
     if not isinstance(data, dict):
         raise ValueError('Expected an object')
     if kind == 'hosts':
-        values = data.get('hosts')
-        if not isinstance(values, list): raise ValueError('Expected hosts')
+        if not isinstance(data.get('hosts'), list): raise ValueError('Expected hosts')
         seen = set()
-        for item in values:
-            if not isinstance(item, dict) or not name_ok(item.get('name')): raise ValueError('Invalid machine name')
-            alias = item.get('ssh')
-            if not isinstance(alias, str) or not ALIAS.fullmatch(alias) or any(p.startswith('-') for p in alias.split('@')) or alias in seen: raise ValueError('Invalid or duplicate SSH alias')
-            seen.add(alias)
-            if 'agentCap' in item and (type(item['agentCap']) is not int or not 0 <= item['agentCap'] <= 999): raise ValueError('Invalid agent cap')
-            if 'agentAccounts' in item:
-                mapping = item['agentAccounts']
-                if not isinstance(mapping, dict) or len(mapping) > 32 or any(not isinstance(k, str) or not (k.startswith('~/') or k.startswith('/')) or len(k) > 200 or '\x00' in k or not isinstance(v, str) or not ID.fullmatch(v) for k, v in mapping.items()): raise ValueError('Invalid agent accounts')
+        for item in data['hosts']: validate_host(item, seen)
     elif kind == 'accounts':
         values = data.get('accounts')
         if not isinstance(values, list): raise ValueError('Expected accounts')
@@ -85,6 +172,9 @@ def validate(kind, data):
 def read_config(kind):
     defaults = {'hosts': {'hosts': []}, 'accounts': {'accounts': []}, 'settings': {'overviewView': 'systems', 'showUnavailable': False}, 'prices': {}}
     path = CONFIG / (kind + '.json')
+    if kind == 'hosts':
+        parsed, error, _warning, _raw_hosts = read_hosts_config()
+        return parsed, error
     try:
         if kind == 'prices':
             if path.is_symlink(): raise ValueError('Price file is a symbolic link')
@@ -107,6 +197,206 @@ def read(kind):
     return read_config(kind)[0]
 
 
+def valid_stamp(value):
+    return type(value) in (int, float) and 0 < value < 10 ** 16 and math.isfinite(value)
+
+
+def read_state_file(filename):
+    try:
+        fd = os.open(STATE / filename, os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_NOFOLLOW', 0))
+        with os.fdopen(fd, 'rb') as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode): return None, {}
+            raw = source.read(STATE_LIMIT + 1)
+        if len(raw) > STATE_LIMIT: return None, {}
+        def invalid_constant(_value): raise ValueError('Non-finite state value')
+        data = json.loads(raw, parse_constant=invalid_constant)
+        if not isinstance(data, dict) or type(data.get('v')) is not int or data['v'] not in (1, 2) or not isinstance(data.get('hosts'), dict): return None, {}
+        return data['v'], data['hosts']
+    except (OSError, ValueError, TypeError, RecursionError):
+        return None, {}
+
+
+def read_state(filename):
+    return read_state_file(filename)[1]
+
+
+def host_os(host):
+    return host.get('os', 'linux')
+
+
+def valid_activations(records, hosts):
+    configured = {host['ssh']: host_os(host) for host in hosts}
+    return {alias: record for alias, record in records.items()
+            if alias in configured and isinstance(record, dict)
+            and record.get('os') in ('linux', 'windows') and (configured[alias] is None or record.get('os') == configured[alias]) and valid_stamp(record.get('at'))}
+
+
+def normalized_cache(records, version, hosts, now, activated=None):
+    aliases = {host['ssh']: host for host in hosts}
+    activated = activated or {}
+    names = {}
+    for host in hosts:
+        names.setdefault(host['name'].lower(), []).append(host['ssh'])
+    kept = {}
+    for key, entry in records.items():
+        if not isinstance(key, str) or not isinstance(entry, dict) or not isinstance(entry.get('usage'), dict): continue
+        stamp = entry.get('at')
+        if not valid_stamp(stamp): continue
+        if version == 1:
+            matches = names.get(key.lower(), [])
+            if len(matches) != 1: continue
+            alias = matches[0]
+        else:
+            alias = key if key in aliases else None
+        if alias is None: continue
+        host = aliases[alias]
+        record = activated.get(alias)
+        is_activated = isinstance(record, dict) and record.get('os') == host_os(host) and valid_stamp(record.get('at'))
+        history = host_os(host) == 'windows' or host.get('excluded') is True or (host.get('pending') is True and not is_activated)
+        limit = USAGE_HISTORY_MAX_AGE_MS if history else USAGE_MAX_AGE_MS
+        stamp = min(stamp, now)
+        if now - stamp > limit: continue
+        kept[alias] = {**entry, 'at': stamp} if stamp != entry['at'] else entry
+    return kept
+
+
+def atomic_state(filename, hosts, version=1):
+    target = STATE / filename
+    if target.is_symlink(): raise ValueError('State file is a symbolic link')
+    payload = (json.dumps({'v': version, 'hosts': hosts}, ensure_ascii=True, allow_nan=False, separators=(',', ':')) + '\n').encode()
+    if len(payload) > STATE_LIMIT: raise ValueError('State file is too large')
+    fd, tmp = tempfile.mkstemp(prefix='.' + filename + '-', suffix='.tmp', dir=STATE)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, 'wb') as out:
+            out.write(payload)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, target)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+
+def ensure_state_dir():
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = STATE.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise ValueError('State directory must be a directory owned by the current user')
+    if stat.S_IMODE(info.st_mode) & 0o077:
+        STATE.chmod(0o700)
+
+
+def cleanup_state_temps(now):
+    for prefix in ('.activated-hosts.json-', '.usage-cache.json-'):
+        for path in STATE.glob(prefix + '*'):
+            try:
+                info = path.lstat()
+                if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and now - info.st_mtime > 3600:
+                    path.unlink()
+            except FileNotFoundError:
+                pass
+
+
+def usage_content(usage):
+    return {key: value for key, value in usage.items() if key != 'scanned_at'}
+
+
+def usage_has_days(usage):
+    return isinstance(usage, dict) and isinstance(usage.get('days'), dict) and bool(usage['days'])
+
+
+def update_state(action, value=None, usage=None, expected_os=None):
+    ensure_state_dir()
+    lock_fd = os.open(STATE / '.host-state.lock', os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    with os.fdopen(lock_fd, 'r+') as lock:
+        deadline = time.monotonic() + 2.0
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0: raise ValueError('Host state lock timed out')
+                time.sleep(min(0.05, remaining))
+        cleanup_state_temps(time.time())
+        if action == 'cleanup-temps': return True
+        if not os.path.lexists(CONFIG / 'hosts.json'):
+            raise ValueError('Cannot update host state while hosts.json is unavailable')
+        configured, error, _warning, raw_hosts = read_hosts_config()
+        if error: raise ValueError('Cannot update host state while hosts.json is invalid')
+        hosts = configured['hosts']
+        if action in ('activate-host', 'invalidate-host', 'prune-usage'):
+            activated = read_state('activated-hosts.json')
+            kept_activations = valid_activations(activated, raw_hosts)
+            if action == 'invalidate-host':
+                if any(host['ssh'] == value and host.get('excluded') for host in raw_hosts):
+                    raise ValueError('Host configuration is invalid')
+                kept_activations.pop(value, None)
+            if action == 'activate-host':
+                host = next((item for item in hosts if item['ssh'] == value), None)
+                if not host or (expected_os is not None and expected_os != host_os(host)): raise ValueError('Host configuration changed')
+                if value not in kept_activations:
+                    kept_activations[value] = {'os': host_os(host), 'at': int(time.time() * 1000)}
+            if kept_activations != activated:
+                atomic_state('activated-hosts.json', kept_activations)
+            if action in ('activate-host', 'invalidate-host'):
+                return True
+        aliases = {item['ssh'] for item in hosts}
+        version, cached = read_state_file('usage-cache.json')
+        now = int(time.time() * 1000)
+        activated = valid_activations(read_state('activated-hosts.json'), raw_hosts)
+        kept = normalized_cache(cached, version, raw_hosts, now, activated)
+        written = action != 'cache-usage'
+        if action == 'cache-usage':
+            if value not in aliases or not isinstance(usage, dict): raise ValueError('Invalid host usage')
+            previous = kept.get(value, {})
+            stamp = previous.get('at')
+            prior_usage = previous.get('usage')
+            changed = not isinstance(prior_usage, dict) or usage_content(prior_usage) != usage_content(usage)
+            if not (usage_has_days(prior_usage) and not usage_has_days(usage)) and (changed or not valid_stamp(stamp) or now - stamp >= USAGE_WRITE_INTERVAL_MS):
+                kept[value] = {'at': now, 'usage': usage}
+                written = True
+        while len(json.dumps({'v': 1, 'hosts': kept}, ensure_ascii=True, allow_nan=False, separators=(',', ':')).encode()) + 1 > STATE_LIMIT:
+            candidates = [name for name in kept if name != value]
+            if not candidates: raise ValueError('Usage report is too large')
+            oldest = min(candidates, key=lambda name: kept[name].get('at') if type(kept[name].get('at')) in (int, float) else 0)
+            del kept[oldest]
+        if kept != cached or (version == 1 and cached): atomic_state('usage-cache.json', kept, version=2)
+        return written
+
+
+def windows_host_ok(argv):
+    # Bound output from the remote side before parsing its status lines.
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        deadline = time.monotonic() + 17
+        output = bytearray()
+        with selectors.DefaultSelector() as selector:
+            selector.register(proc.stdout, selectors.EVENT_READ)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not selector.select(remaining): raise subprocess.TimeoutExpired(argv, 17)
+                chunk = os.read(proc.stdout.fileno(), min(65536, 65537 - len(output)))
+                if not chunk: break
+                output.extend(chunk)
+                if len(output) > 65536: return False
+        remaining = deadline - time.monotonic()
+        if remaining <= 0: raise subprocess.TimeoutExpired(argv, 17)
+        if proc.wait(timeout=remaining) != 0: return False
+        for line in output.splitlines():
+            try:
+                record = json.loads(line)
+                if isinstance(record, dict) and record.get('status') == 'ok': return True
+            except (ValueError, RecursionError): pass
+        return False
+    finally:
+        if proc.poll() is None:
+            try: os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError: pass
+            proc.wait()
+        proc.stdout.close()
+
+
 def write(kind, data, replace_invalid=False):
     if kind == 'prices': raise ValueError('Price overrides are read-only')
     validate(kind, data)
@@ -114,6 +404,9 @@ def write(kind, data, replace_invalid=False):
     if target.is_symlink():
         raise ValueError(f'{kind}.json is a symbolic link; not overwriting it')
     current, error = read_config(kind)
+    if kind == 'hosts' and not error:
+        _current, _error, warning, _raw_hosts = read_hosts_config()
+        if warning and replace_invalid is not True: raise ValueError(f'{warning}. Fix the file before saving, or explicitly replace it.')
     if error and replace_invalid is not True:
         raise ValueError(f'{error}. Fix or move the file before saving, or explicitly replace it.')
     if kind == 'settings' and not error:
@@ -335,9 +628,13 @@ def main():
         signal.signal(signal.SIGTERM, terminate)
         signal.signal(signal.SIGINT, terminate)
     if action == 'read':
-        result, errors = {}, {}
+        result, errors, warnings = {}, {}, {}
         for kind in ('hosts', 'accounts', 'settings', 'prices'):
-            result[kind], error = read_config(kind)
+            if kind == 'hosts':
+                result[kind], error, warning, raw_hosts = read_hosts_config()
+                if warning: warnings[kind] = warning
+            else:
+                result[kind], error = read_config(kind)
             if error: errors[kind] = error
         try:
             with (Path(__file__).parent / 'prices.json').open(encoding='utf-8') as source:
@@ -352,6 +649,17 @@ def main():
                 base.setdefault('models', {}).setdefault(model, {}).update(rates)
         result['prices'] = prices
         result['errors'] = errors
+        result['warnings'] = warnings
+        result['hostsAvailable'] = os.path.lexists(CONFIG / 'hosts.json')
+        result['activatedHosts'], result['usageCache'] = {}, {}
+        if os.path.lexists(STATE):
+            try:
+                update_state('prune-usage' if 'hosts' not in errors and result['hostsAvailable'] else 'cleanup-temps')
+            except (OSError, ValueError) as exc:
+                result['stateError'] = str(exc)
+            result['activatedHosts'] = valid_activations(read_state('activated-hosts.json'), raw_hosts)
+            version, cached = read_state_file('usage-cache.json')
+            result['usageCache'] = normalized_cache(cached, version, raw_hosts if 'hosts' not in errors else result['hosts']['hosts'], int(time.time() * 1000), result['activatedHosts'])
         print(json.dumps(result))
     elif action == 'write':
         data = json.load(sys.stdin)
@@ -361,12 +669,51 @@ def main():
     elif action == 'refresh':
         if not refresh('--force' in sys.argv): return 1
     elif action == 'test-account': print(json.dumps({'ok': collect(json.load(sys.stdin))}))
+    elif action == 'activate-host':
+        update_state(action, sys.argv[2], expected_os=sys.argv[3] if len(sys.argv) > 3 else None); print('{"ok":true}')
+    elif action == 'invalidate-host':
+        update_state(action, sys.argv[2]); print('{"ok":true}')
+    elif action == 'cache-usage':
+        payload = json.load(sys.stdin)
+        written = update_state(action, payload['alias'], payload['usage']); print(json.dumps({'ok': True, 'written': written}))
+    elif action == 'prune-usage':
+        update_state(action); print('{"ok":true}')
     elif action == 'test-host':
-        alias = sys.argv[2]; validate('hosts', {'hosts': [{'name': 'Test', 'ssh': alias}]})
+        class HostParser(argparse.ArgumentParser):
+            def error(self, message):
+                raise ValueError(message)
+        parser = HostParser(add_help=False)
+        parser.add_argument('alias'); parser.add_argument('--os'); parser.add_argument('--user')
+        parser.add_argument('--port', type=int); parser.add_argument('--identity')
+        try:
+            args = parser.parse_args(sys.argv[2:])
+        except (ValueError, SystemExit) as exc:
+            match = re.search(r'argument --(port|user|identity|os)', str(exc))
+            options = [arg.split('=', 1)[0][2:] for arg in sys.argv[2:] if arg.split('=', 1)[0] in ('--port', '--user', '--identity', '--os')]
+            print(json.dumps({'status': 'invalid', 'field': match.group(1) if match else (options[-1] if options else 'alias')})); return 0
+        alias = args.alias
+        host = next((dict(item) for item in read('hosts')['hosts'] if item['ssh'] == alias), {'name': 'Test', 'ssh': alias})
+        for key in ('os', 'user', 'port', 'identity'):
+            value = getattr(args, key)
+            if value is not None:
+                try: validate('hosts', {'hosts': [{'name': 'Test', 'ssh': 'test', key: value}]})
+                except ValueError:
+                    print(json.dumps({'status': 'invalid', 'field': key})); return 0
+                host[key] = value
+        try: validate('hosts', {'hosts': [host]})
+        except ValueError:
+            print(json.dumps({'status': 'invalid', 'field': 'alias'})); return 0
+        argv = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15']
+        if 'port' in host: argv.extend(['-p', str(int(host['port']))])
+        if 'user' in host: argv.extend(['-l', host['user']])
+        if 'identity' in host: argv.extend(['-i', host['identity'], '-o', 'IdentitiesOnly=yes'])
+        windows = host.get('os') == 'windows'
+        argv.extend(['--', alias] + (['mainframe', 'status'] if windows else ['true']))
         start = time.monotonic()
         try:
-            p = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '--', alias, 'true'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=17)
-            print(json.dumps({'status': ('slow' if time.monotonic() - start >= 5 else 'reachable') if p.returncode == 0 else 'unreachable'}))
+            if windows: ok = windows_host_ok(argv)
+            else: ok = subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=17).returncode == 0
+            print(json.dumps({'status': ('slow' if time.monotonic() - start >= 5 else 'reachable') if ok else 'unreachable'}))
         except (OSError, subprocess.TimeoutExpired): print('{"status":"unreachable"}')
 
 

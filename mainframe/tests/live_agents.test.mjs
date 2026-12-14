@@ -55,10 +55,10 @@ test('account directories and mapping keys normalize dot segments and trailing s
   assert.equal(result.accounts[0].count,3);
   assert.deepEqual(result.hosts.map(x=>x.sessions[0].account),['Work','Work','Work']);
 });
-test('failed probes do not report zero and unmapped directories stay per host', () => {
+test('unsupported probes are excluded and unmapped directories stay per host', () => {
   const result = summarize([entry('one',[session('claude','~/.claude')]), entry('two',[session('claude','~/.claude')]), entry('failed',[],{live:{supported:false,sessions:[]}})], [], now);
   assert.equal(result.reporting,2); assert.equal(result.total,2);
-  assert.equal(result.hosts[2].status,'not reporting');
+  assert.equal(result.hostsTotal,2); assert.equal(result.hosts.length,2);
   assert.deepEqual(result.accounts.map(x=>x.label),['~/.claude · one','~/.claude · two']);
   const sameName = summarize([entry('Laptop',[session('claude','~/.claude')],{alias:'one'}), entry('Laptop',[session('claude','~/.claude')],{alias:'two'})], [], now);
   assert.equal(sameName.accounts.length,2);

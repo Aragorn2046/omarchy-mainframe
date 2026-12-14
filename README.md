@@ -19,16 +19,16 @@ screen, and it wears your Omarchy theme: switch themes and Mainframe follows wit
 - **CPU** total, package temperature, frequency and history
   The CPU chart also plots package temperature and its recent peak, with amber text at 85 °C and red at 95 °C.
 - **Memory** used / available / cached and swap, with history
-- **GPU** busy % and frequency from the kernel driver (code paths for Intel `xe`, Intel `i915` and AMD `amdgpu`;
-  NVIDIA shows "not supported")
+- **GPU** busy % and frequency from the Linux kernel driver (code paths for Intel `xe`, Intel `i915` and AMD `amdgpu`;
+  Linux NVIDIA shows "not supported"). Native Windows can also report GPU memory and temperature.
 - **Disk** read / write rates, root filesystem usage, drive temperature
 - **Network** download / upload with history, per interface
 - **Battery** charge, state and power draw (hidden gracefully on desktops)
 - **Top apps** by live CPU and by memory, grouped by name (`chromium ×42`)
 - **Follows your Omarchy theme live**, dark and light, using your Omarchy font
-- **Other machines as tabs.** Point Mainframe at an SSH host and it gets the same cards. Nothing is installed on that
-  machine, and nothing keeps running there after you close the window. A small usage index remains in the remote user’s `~/.cache/mainframe`. When the connection closes, the remote sampler
-  detects the loss and stops its helper processes before exiting.
+- **Other machines as tabs.** Point Mainframe at an SSH host and it gets the same cards. Linux, macOS and WSL
+  hosts need no installed sampler. A small usage index remains in the remote user’s `~/.cache/mainframe`.
+  When the connection closes, their sampler stops its helper processes before exiting. Native Windows uses an installed probe.
 - **Light**: about 2% of one CPU core and ~180 MB RAM while open on a real Wayland session (measured on a 16-thread laptop); nothing runs when it is
   closed. No root, no daemons, no compiled code: plain QML, JavaScript and Python.
 
@@ -167,10 +167,18 @@ You can also edit `$XDG_CONFIG_HOME/mainframe/hosts.json` (that is `~/.config/ma
 ```
 
 Each `ssh` value is the Host alias from your SSH config, the same name you would pass to `ssh`.
-The name is the tab label. Mainframe re-reads this file when it changes. A missing or unreadable
-file leaves you with this machine only, and a small "add machines: see README" hint.
+The name is the tab label and can be shared by multiple machines. SSH aliases must be unique.
+Mainframe re-reads this file when it changes. It skips invalid entries with a warning and keeps
+the other machines. If the file becomes unreadable while Mainframe is running, the previous
+machine list remains until the file is fixed. A missing file at startup shows this machine only.
 
-Requirements: key login to that host (`BatchMode`, no password prompt) and `python3` on the host.
+Optional `user`, `port`, and `identity` fields set the SSH login name, port, and private-key path
+for that host. `identity` must be an absolute path or start with `~/`. SSH expands the home path.
+
+When rolling back, older releases ignore `os`, `user`, `port`, `identity`, and `pending`. Before
+checking out an earlier release, remove the affected host entries or those keys from `hosts.json`.
+
+For Linux, macOS and WSL, requirements are key login (`BatchMode`, no password prompt) and `python3` on the host.
 Mainframe does not install anything there and does not open a port. While a remote tab is selected
 it runs `ssh … exec python3 -u - --remote` and sends its own sampler on stdin. Switch away and that
 connection stays up for a minute, so coming back is instant, then it closes. Closing the window
@@ -188,6 +196,35 @@ What you see depends on the host:
   If the Windows sample fails, the card falls back to WSL figures. CPU temperature appears when HWiNFO64 runs on Windows with Gadget reporting enabled for a CPU temperature such as CPU (Tctl/Tdie) or CPU Package; otherwise it shows "n/a". The GPU usually shows "n/a".
 
 A sensor the host cannot provide says "n/a". It does not take the rest of the cards down with it.
+
+### Windows (native, no WSL)
+
+Follow the setup in [the native Windows guide](mainframe/windows/README.md), then add its SSH
+endpoint. Replace the placeholders with your own port and private-key file:
+
+```json
+{
+  "hosts": [
+    {"name": "Windows PC", "ssh": "windows-host", "os": "windows", "user": "mainframe", "port": 2222, "identity": "~/.config/mainframe/ssh/example-key"}
+  ]
+}
+```
+
+Native Windows uses the installed Windows probe. The WSL route described above remains available.
+
+### Machines you have not set up yet
+
+Add `"pending": true` to a host entry to show it neutrally until its first valid sample arrives.
+Mainframe keeps trying while its tab or the overview is open. After the first sample, it remembers
+the host and shows ordinary connection errors if it goes offline later.
+The sample needs a numeric timestamp and either valid CPU ticks or a memory total. After three
+failed connection attempts, the pending card shows the last SSH error in neutral text.
+The host's `os` is explicit configuration. If a pending host comes online as native Windows,
+set `"os": "windows"` in its entry. Mainframe does not auto-detect it because the Windows
+account only runs the probe. Leave `os` absent for Linux, macOS and WSL.
+Pending machines and native Windows machines do not count as missing agent-usage reports.
+If an alias previously reported usage before switching to Windows, its cached history remains
+visible for up to eight days without affecting coverage. Cached reports are stored by SSH alias.
 
 ## Related
 
@@ -212,7 +249,7 @@ Overview has Systems and Agents views. Systems shows CPU, memory, and every repo
 
 ### Connect other machines
 
-Add each machine in settings or in `$XDG_CONFIG_HOME/mainframe/hosts.json`. Each needs SSH key login with `BatchMode` and no password prompt. It also needs `python3` on the host. See [Monitor your other machines](#monitor-your-other-machines) for a complete example, connection details and Linux, macOS and WSL notes.
+Add each Linux, macOS or WSL machine in settings or in `$XDG_CONFIG_HOME/mainframe/hosts.json`. Each needs SSH key login with `BatchMode`, no password prompt, and `python3` on the host. Native Windows hosts provide system metrics but do not report agent usage. See [Monitor your other machines](#monitor-your-other-machines) for connection details.
 
 ### Add AI subscriptions
 
