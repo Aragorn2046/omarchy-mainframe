@@ -93,13 +93,48 @@ test('caps apply per provider only to keys without cards, after validation', () 
   assert.equal(result.unknown.claude.total,30); assert.equal(result.unknown.codex.total,40);
   assert.equal(total(result,cards,'claude'),105); assert.equal(total(result,cards,'codex'),125);
 });
-test('entry helper excludes the local host case insensitively', () => {
+test('entry helper skips the local name and counts other duplicate names by SSH alias', () => {
   const local={accounts:{'2026-11-28T12':{[c]:{input:4}}},scanned_at:new Date(now).toISOString()};
-  const hosts=[{name:'dEsKtOp',ssh:'self'},{name:'Dawn',ssh:'other'}], remote={self:{usage:local},other:{usage:local}};
+  const hosts=[{name:'dEsKtOp',ssh:'self'},{name:'Dawn',ssh:'one'},{name:'DAWN',ssh:'two'}], remote={self:{usage:local},one:{usage:local},two:{usage:local}};
   const entries=A.entriesFor('Desktop',local,hosts,remote);
-  assert.deepEqual(entries.map(e=>e.host),['Desktop','Dawn']); assert.equal('status' in entries[1],false);
-  assert.equal(total(A.build(entries,cards,now),cards,'claude'),8);
+  assert.deepEqual(entries.map(e=>e.host),['Desktop','Dawn','DAWN']);
+  assert.deepEqual(entries.slice(1).map(e=>e.alias),['one','two']); assert.equal('status' in entries[1],false);
+  assert.equal(total(A.build(entries,cards,now),cards,'claude'),12);
   assert.equal(total(A.build([entries[0],entries[0]],cards,now),cards,'claude'),8);
+});
+
+test('same-name partial hosts are tracked by alias', () => {
+  const hosts = [{name:'Same',ssh:'one'}, {name:'Same',ssh:'two'}];
+  const usage = {accounts:{}, partial:true};
+  const entries = A.entriesFor('Local', {accounts:{}}, hosts, {one:{usage},two:{usage}});
+  const scope = A.build(entries, [], now).scope;
+  assert.equal(scope.short, 'ALL MACHINES');
+  assert.deepEqual(scope.reported, ['Local','Same','Same']);
+  assert.deepEqual(scope.partialHosts, ['Same','Same']);
+});
+
+test('history and future cache timestamps keep the right account data', () => {
+  const usage = {days:{'2026-11-28':{}},accounts:{'2026-11-28T12':{[c]:{input:5}}}};
+  const cache = {w:{at:now-9*86400000,usage}, p:{at:now-9*86400000,usage}, a:{at:now-9*86400000,usage}, f:{at:now+86400000,usage}};
+  const hosts = [{name:'Windows',ssh:'w',os:'windows'}, {name:'Pending',ssh:'p',pending:true},
+    {name:'Active',ssh:'a'}, {name:'Future',ssh:'f'}];
+  const sessions = {w:{},p:{activated:false},a:{phase:'unreachable'},f:{phase:'unreachable'}};
+  const entries = A.entriesFor('Local', {accounts:{}}, hosts, {}, sessions, cache, now);
+  assert.deepEqual(entries.map(e=>e.historyOnly || false), [false,true,true,false,false]);
+  assert.equal(entries[3].usage, null); assert.equal(entries[4].usage, usage);
+  assert.equal(total(A.build(entries,cards,now),cards,'claude'), 15);
+  assert.equal(A.entriesFor('Local', null, hosts, {}, sessions, cache, now + 22*86400000)[1].historyOnly, true);
+  assert.equal(A.entriesFor('Local', null, hosts, {}, sessions, cache, now + 22*86400000 + 1).some(e=>e.alias==='w'), false);
+});
+
+test('a failed live usage scan does not hide cached account activity', () => {
+  const usage = {days:{'2026-11-28':{}},accounts:{'2026-11-28T12':{[c]:{input:5}}}};
+  const hosts = [{name:'Remote',ssh:'r'}], sessions = {r:{phase:'connected',generation:2}}, cache = {r:{at:now,usage}};
+  for (const live of [{}, {days:{}}, {error:'failed'}, {days:{},error:'failed'}]) {
+    const entries = A.entriesFor('Local', {accounts:{}}, hosts, {r:{generation:2,usage:live}}, sessions, cache, now);
+    assert.equal(entries[1].usage, usage); assert.equal(entries[1].cached, true);
+    assert.equal(total(A.build(entries,cards,now),cards,'claude'),5);
+  }
 });
 test('collector fixture conserves every hourly field and matches from either desktop', () => {
   const fixture=JSON.parse(readFileSync(new URL('./fixtures/usage-accounts-sample.json',import.meta.url),'utf8'));

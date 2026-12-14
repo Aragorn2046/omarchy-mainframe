@@ -15,7 +15,7 @@ test('account activity refresh uses a minute clock and clears hidden status', ()
   assert.match(shell, /interval: 60000; repeat: true; running: !shell\.quitting; onTriggered: shell\.fleetAccountClock = Date\.now\(\)/);
   assert.match(shell, /onAgentsVisibleChanged: \{ if \(agentsVisible\) agentStatus = ""; else \{ agentStatus = ""/);
   assert.match(shell, /onExited: function\(code, status\) \{ if \(shell\.agentsVisible && !shell\.quitting\)/);
-  assert.match(block, /AccountActivity\.entriesFor\(fleet && fleet\.localName, localUsage, fleet && fleet\.hosts, remoteUsage\)/);
+  assert.match(block, /AccountActivity\.entriesFor\(fleet && fleet\.localName, localUsage, fleet && fleet\.hosts, remoteUsage, fleet && fleet\.sessions, usageCache, now\)/);
 });
 test('background refresh cannot consume a foreground force', () => {
   const source = readFileSync(new URL('../shell.qml', import.meta.url), 'utf8');

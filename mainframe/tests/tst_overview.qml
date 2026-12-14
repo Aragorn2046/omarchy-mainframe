@@ -2,6 +2,7 @@ import QtQuick
 import QtTest
 import ".."
 import "../cyber" as Cyber
+import "../lib/metrics.js" as Metrics
 
 TestCase {
   id: test
@@ -47,6 +48,47 @@ TestCase {
     overview.rows = [{name:"Machine", status:"connected", badge:"WSL", index:3, view:null}]
   }
   function cleanup() { test.width = 900 }
+  function test_pending_host_has_neutral_message() {
+    overview.rows = [{name:"Future", status:"pending", pending:true, badge:"Windows", index:1, view:null, detail:"last try: host key verification failed"}]
+    var repeater = findChild(overview, "overview-repeater")
+    tryCompare(repeater, "count", 1)
+    var card = repeater.itemAt(0)
+    var pending = findChild(card, "overview-pending")
+    verify(pending.visible)
+    var detail = findChild(card, "overview-pending-detail")
+    compare(detail.text, "last try: host key verification failed")
+    compare(detail.color, overview.mutedInk)
+    compare(findChild(card, "overview-badge").text, "Windows")
+    compare(overview.checkLayout(), 0)
+  }
+  function test_activation_failure_in_status() {
+    overview.rows = [{name:"Future", status:"connected", statusText:"could not save activation", index:1, view:null}]
+    var card = findChild(overview, "overview-repeater").itemAt(0)
+    compare(findChild(card, "overview-title").text, "Future")
+    compare(findChild(card, "overview-status").text, "could not save activation")
+  }
+  function test_uptime_on_cards_at_minimum_window_width() {
+    test.width = 700; test.height = 560
+    var platforms = [{os:"linux", badge:"Linux"}, {os:"darwin", badge:"macOS"}, {os:"windows", badge:"Windows"}]
+    var ticks = {user:1, system:2, idle:100}
+    for (var i = 0; i < platforms.length; i++) {
+      var sample = {os:platforms[i].os, uptime_s:273600, cpu:{total:ticks, cores:[]},
+                    mem:{total:8192, used:4096, available:4096}, filesystems:[]}
+      var view = Metrics.step(Metrics.emptyState(), sample, 1000).view
+      compare(view.uptimeText, "up 3d 4h")
+      for (var local = 0; local < 2; local++) {
+        overview.rows = [{name:"A long machine name here", status:"connected", badge:platforms[i].badge,
+                          index:local ? 0 : 1, view:view}]
+        wait(30)
+        var card = findChild(overview, "overview-repeater").itemAt(0)
+        var uptime = findChild(card, "overview-uptime"), header = findChild(card, "overview-header")
+        compare(uptime.text, "up 3d 4h")
+        verify(!uptime.truncated && uptime.paintedWidth <= uptime.width + 1, platforms[i].os + " uptime clipped")
+        verify(header.childrenRect.x + header.childrenRect.width <= header.width + 1, platforms[i].os + " header clipped")
+        compare(overview.checkLayout(), 0, platforms[i].os + " layout")
+      }
+    }
+  }
   function test_refresh_preserves_cards() {
     var repeater = findChild(overview, "overview-repeater")
     compare(repeater.count, 1)

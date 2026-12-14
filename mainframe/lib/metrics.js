@@ -768,6 +768,14 @@ function formatTemp(celsius) {
   return Math.round(Number(celsius)) + "°C";
 }
 
+function formatUptime(seconds) {
+  if (typeof seconds !== "number" || !isFinite(seconds) || seconds < 0) return "";
+  var minutes = Math.floor(seconds / 60), days = Math.floor(minutes / 1440), hours = Math.floor(minutes / 60) % 24;
+  if (days) return "up " + days + "d " + hours + "h";
+  if (hours) return "up " + hours + "h " + (minutes % 60) + "m";
+  return "up " + minutes + "m";
+}
+
 function formatBytes(value) {
   if (value == null || !isFinite(Number(value))) return "—";
   var units = ["B", "KB", "MB", "GB", "TB"];
@@ -1851,7 +1859,8 @@ function step(state, raw, nowMs) {
       unsupported: false,
       na: true
     };
-  } else if (gpu && gpu.present) {
+  } else if (gpu && (gpu.present || (typeof gpu.vram_total === "number" && isFinite(gpu.vram_total) && gpu.vram_total > 0) ||
+                     (typeof gpu.temp_c === "number" && isFinite(gpu.temp_c)))) {
     var idleNum = finiteOrNull(gpu.idle_ms);
     var directBusy = finiteOrNull(gpu.busy_pct);
     var gpuDriver = gpu.driver ? String(gpu.driver) : "";
@@ -1917,6 +1926,11 @@ function step(state, raw, nowMs) {
       driver: gpuDriver,
       unsupported: gpu.unsupported ? true : false
     };
+    if (typeof gpu.vram_total === "number" && isFinite(gpu.vram_total) && gpu.vram_total > 0) {
+      var vramUsed = typeof gpu.vram_used === "number" && isFinite(gpu.vram_used) && gpu.vram_used >= 0 ? (gpu.vram_used / 1073741824).toFixed(1) : "—";
+      gpuView.vramText = "VRAM " + vramUsed + " / " + (gpu.vram_total / 1073741824).toFixed(1) + " GB";
+    }
+    if (typeof gpu.temp_c === "number" && isFinite(gpu.temp_c)) gpuView.tempText = formatTemp(gpu.temp_c);
   } else {
     gpuIdle = null;
     gpuAt = null;
@@ -2075,7 +2089,7 @@ function step(state, raw, nowMs) {
     cpuHist = prev.cpuHist || [];
   } else {
     var cores = coreViews(percents, freqs, live, prevCpu ? prevCpu.cores : null);
-    var cpuTempText = tempsNa ? "n/a" : (validPackageTemp ? formatTemp(packageTemp) : "—");
+    var cpuTempText = tempsNa || (sample.os === "windows" && packageTemp === null) ? "n/a" : (validPackageTemp ? formatTemp(packageTemp) : "—");
     if (!tempsNa && tempsFailed && prevCpu) cpuTempText = prevCpu.tempText || cpuTempText;
     var cpuFreqText = freqAvg == null || freqAvg === "" ? "—" : formatMhz(freqAvg);
     if (!live && prevCpu && (freqAvg == null || freqAvg === "")) cpuFreqText = prevCpu.freqText || cpuFreqText;
@@ -2127,7 +2141,7 @@ function step(state, raw, nowMs) {
     };
   }
 
-  if (sample.wsl === true) {
+  if (sample.wsl === true && sample.os !== "windows") {
     var win = sample.windows;
     memCard.wslText = "WSL " + formatUsage(mem.used, mem.total);
     memCard.windowsUnavailable = !(win && Number(win.total) > 0 && Number(win.used) >= 0 && Number(win.used) <= Number(win.total));
@@ -2178,6 +2192,8 @@ function step(state, raw, nowMs) {
   }
 
   var view = {
+    osBadge: sample.os === "windows" ? "Windows" : (sample.os === "darwin" ? "macOS" : ""),
+    uptimeText: formatUptime(sample.uptime_s),
     cpu: cpuCard,
     mem: memCard,
     filesystems: filesystemRows(sample.filesystems),
@@ -2284,6 +2300,7 @@ var api = {
   formatTemp: formatTemp,
   formatPower: formatPower,
   formatUsage: formatUsage,
+  formatUptime: formatUptime,
   gridShape: gridShape,
   coreLayout: coreLayout,
   netDetailLines: netDetailLines,

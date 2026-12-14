@@ -4,6 +4,9 @@
 var SSH_ALIAS = /^[A-Za-z0-9._@-]{1,64}$/;
 var LINGER_MS = 60000;
 var RETRY_MS = 30000;
+var PENDING_RETRY_MS = 120000;
+var USER = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$/;
+var IDENTITY = /^(~\/|\/)[A-Za-z0-9._\/@+-]{1,255}$/;
 
 function isArray(value) {
   return Object.prototype.toString.call(value) === "[object Array]";
@@ -28,7 +31,7 @@ function validName(name) {
 }
 
 function validAlias(alias) {
-  if (typeof alias !== "string" || !SSH_ALIAS.test(alias)) return false;
+  if (typeof alias !== "string" || !SSH_ALIAS.test(alias) || /[\r\n\u2028\u2029]/.test(alias)) return false;
   // ssh parses a leading "-" as an option ("-oProxyCommand", "-F", "-J").
   // The same applies to either side of user@host.
   var parts = alias.split("@");
@@ -40,23 +43,43 @@ function validAlias(alias) {
 }
 
 // Exact argv. The alias is one element after "--". null means "do not start".
-function sshArgv(alias) {
+function validOptions(host) {
+  if (Object.prototype.hasOwnProperty.call(host, "os") && host.os !== "windows") return false;
+  if (Object.prototype.hasOwnProperty.call(host, "pending") && typeof host.pending !== "boolean") return false;
+  if (Object.prototype.hasOwnProperty.call(host, "user") && (typeof host.user !== "string" || !USER.test(host.user) || /[\r\n\u2028\u2029]/.test(host.user))) return false;
+  if (Object.prototype.hasOwnProperty.call(host, "port") && (typeof host.port !== "number" || !isFinite(host.port) || Math.floor(host.port) !== host.port || host.port < 1 || host.port > 65535)) return false;
+  if (Object.prototype.hasOwnProperty.call(host, "identity") && (typeof host.identity !== "string" || !IDENTITY.test(host.identity) || /[\r\n\u2028\u2029]/.test(host.identity) || host.identity.split("/").indexOf("..") >= 0)) return false;
+  if (Object.prototype.hasOwnProperty.call(host, "agentCap") && (typeof host.agentCap !== "number" || Math.floor(host.agentCap) !== host.agentCap || host.agentCap < 0 || host.agentCap > 999)) return false;
+  if (Object.prototype.hasOwnProperty.call(host, "agentAccounts")) {
+    var map = host.agentAccounts;
+    if (!map || typeof map !== "object" || isArray(map) || Object.keys(map).length > 32) return false;
+    if (Object.keys(map).some(function(key) { return !/^(~\/|\/)/.test(key) || key.length > 200 || key.indexOf("\0") >= 0 || typeof map[key] !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(map[key]) || /[\r\n\u2028\u2029]/.test(map[key]); })) return false;
+  }
+  return true;
+}
+
+function sshArgv(alias, options) {
+  if (alias && typeof alias === "object") { options = alias; alias = options.ssh; }
+  options = options || {};
   if (!validAlias(alias)) return null;
-  return [
+  if (!validOptions(options)) return null;
+  var argv = [
     "ssh",
     "-o", "BatchMode=yes",
     "-o", "ConnectTimeout=15",
     "-o", "ServerAliveInterval=5",
-    "-o", "ServerAliveCountMax=2",
-    "--",
-    alias,
-    "exec", "python3", "-u", "-", "--remote"
+    "-o", "ServerAliveCountMax=2"
   ];
+  if (options.port !== undefined) argv.push("-p", String(options.port));
+  if (options.user !== undefined) argv.push("-l", options.user);
+  if (options.identity !== undefined) argv.push("-i", options.identity, "-o", "IdentitiesOnly=yes");
+  argv.push("--", alias);
+  return argv.concat(options.os === "windows" ? ["mainframe", "stream"] : ["exec", "python3", "-u", "-", "--remote"]);
 }
 
 // Puts that ssh in its own process group, then execs it. No shell.
-function sshCommand(alias) {
-  var argv = sshArgv(alias);
+function sshCommand(alias, options) {
+  var argv = sshArgv(alias, options);
   if (!argv) return null;
   var cmd = [
     "python3", "-c",
@@ -97,7 +120,8 @@ function parseHosts(text, missing) {
     return { ok: false, hosts: [], hint: true };
   }
   var hosts = [];
-  var seen = {};
+  var seen = Object.create(null);
+  var rawAliases = Object.create(null);
   var dropped = 0;
   var i;
   for (i = 0; i < data.hosts.length; i++) {
@@ -108,15 +132,20 @@ function parseHosts(text, missing) {
     }
     var name = typeof item.name === "string" ? item.name : "";
     var ssh = typeof item.ssh === "string" ? item.ssh : "";
-    if (!validName(name) || !validAlias(ssh) || seen[ssh]) {
+    if (validAlias(ssh)) rawAliases[ssh] = true;
+    if (!validName(name) || !validAlias(ssh) || !validOptions(item) || seen[ssh]) {
       dropped += 1;
       continue;
     }
     seen[ssh] = true;
-    hosts.push({ name: name, ssh: ssh });
+    var host = { name: name, ssh: ssh };
+    ["os", "pending", "user", "port", "identity", "agentCap", "agentAccounts"].forEach(function(key) {
+      if (Object.prototype.hasOwnProperty.call(item, key)) host[key] = item[key];
+    });
+    hosts.push(host);
   }
   var hint = hosts.length === 0 && dropped > 0;
-  return { ok: true, hosts: hosts, hint: hint };
+  return { ok: true, hosts: hosts, rawAliases: rawAliases, hint: hint, warning: dropped ? "Skipped " + dropped + " invalid host " + (dropped === 1 ? "entry" : "entries") : "" };
 }
 
 function sanitizeError(line) {
@@ -135,6 +164,7 @@ function sanitizeError(line) {
 
 function sampleWsl(sample) {
   if (!sample || typeof sample !== "object") return false;
+  if (sample.os === "windows") return false;
   if (sample.wsl === true) return true;
   var kernel = String(sample.kernel || "").toLowerCase();
   return kernel.indexOf("microsoft") >= 0 || kernel.indexOf("wsl") >= 0;
@@ -149,7 +179,8 @@ function createFleet(localName) {
     overview: false,
     activeSelected: true,
     localOs: "",
-    sessions: {},
+    activated: Object.create(null),
+    sessions: Object.create(null),
     hint: true
   };
 }
@@ -176,25 +207,44 @@ function ensureSession(fleet, host) {
       ssh: host.ssh,
       phase: "idle",
       error: "",
+      lastError: "",
+      failures: 0,
       since: 0,
       lingerUntil: 0,
       retryAt: 0,
       samples: 0,
       wsl: false,
       os: "",
+      activated: !!(fleet.activated && fleet.activated[host.ssh]),
       generation: 0
     };
     sessions[host.ssh] = found;
   }
   found.name = host.name;
+  found.pending = host.pending === true;
+  if (fleet.activated && fleet.activated[host.ssh]) found.activated = true;
   return found;
+}
+
+function isPending(host, session) { return !!(host && host.pending === true && !(session && session.activated)); }
+
+function setActivated(fleet, records) {
+  fleet.activated = Object.create(null);
+  if (records && typeof records === "object" && !isArray(records)) Object.keys(records).forEach(function(key) {
+    var record = records[key];
+    if (record && (record.os === "linux" || record.os === "windows") && typeof record.at === "number" && isFinite(record.at) && record.at > 0) fleet.activated[key] = record;
+  });
+  (fleet.hosts || []).forEach(function(host) {
+    var session = ensureSession(fleet, host), record = fleet.activated[host.ssh];
+    session.activated = !!(record && record.os === (host.os || "linux"));
+  });
 }
 
 function hostsSame(a, b) {
   if (!a || !b || a.length !== b.length) return false;
   var i;
   for (i = 0; i < a.length; i++) {
-    if (a[i].name !== b[i].name || a[i].ssh !== b[i].ssh) return false;
+    if (JSON.stringify(a[i]) !== JSON.stringify(b[i])) return false;
   }
   return true;
 }
@@ -214,18 +264,46 @@ function applyConfig(fleet, parsed, now) {
     selectedSsh = fleet.hosts[fleet.selected - 1].ssh;
   }
   if (hostsSame(fleet.hosts, next)) return fleet;
-  var keep = {};
+  var keep = Object.create(null);
+  var oldHosts = Object.create(null);
+  (fleet.hosts || []).forEach(function(host) { oldHosts[host.ssh] = host; });
   var i;
-  for (i = 0; i < next.length; i++) keep[next[i].ssh] = true;
+  for (i = 0; i < next.length; i++) {
+    keep[next[i].ssh] = true;
+    var before = oldHosts[next[i].ssh];
+    var existing = fleet.sessions && fleet.sessions[next[i].ssh];
+    if (before && existing && ["os", "user", "port", "identity", "pending"].some(function(key) { return before[key] !== next[i][key]; })) {
+      var wasRunning = ["connecting", "connected", "lingering"].indexOf(existing.phase) >= 0;
+      var lingerUntil = existing.phase === "lingering" ? existing.lingerUntil : 0;
+      stopSession(existing);
+      existing.samples = 0; existing.wsl = false; existing.os = "";
+      delete existing.agentsSupported;
+      if (wasRunning) {
+        beginConnect(existing, now || 0);
+        if (lingerUntil && !fleet.overview && !(fleet.activeSelected !== false && selectedSsh === next[i].ssh)) {
+          existing.phase = "lingering"; existing.lingerUntil = lingerUntil;
+        }
+      }
+    }
+    var record = fleet.activated[next[i].ssh];
+    if (record && record.os !== (next[i].os || "linux")) delete fleet.activated[next[i].ssh];
+    if (existing && before && (before.os || "linux") !== (next[i].os || "linux")) existing.activated = false;
+  }
   var ssh;
   var sessions = fleet.sessions || {};
   for (ssh in sessions) {
     if (!Object.prototype.hasOwnProperty.call(sessions, ssh)) continue;
-    if (!keep[ssh]) stopSession(sessions[ssh]);
+    if (!keep[ssh]) {
+      stopSession(sessions[ssh]);
+      sessions[ssh].activated = false; sessions[ssh].samples = 0;
+      sessions[ssh].wsl = false; sessions[ssh].os = ""; sessions[ssh].error = "";
+      sessions[ssh].lastError = ""; sessions[ssh].failures = 0;
+    }
   }
+  Object.keys(fleet.activated || {}).forEach(function(alias) { if (!keep[alias]) delete fleet.activated[alias]; });
   fleet.hosts = [];
   for (i = 0; i < next.length; i++) {
-    fleet.hosts.push({ name: next[i].name, ssh: next[i].ssh });
+    fleet.hosts.push(Object.assign({}, next[i]));
     ensureSession(fleet, next[i]);
   }
   // Selection follows the ssh alias. An index would point at a different
@@ -238,7 +316,7 @@ function applyConfig(fleet, parsed, now) {
   }
   fleet.selected = found;
   if (fleet.overview) setOverview(fleet, true, now || 0);
-  if (found > 0) {
+  if (found > 0 && fleet.activeSelected !== false) {
     var session = fleet.sessions[selectedSsh];
     if (session && session.phase === "idle") beginConnect(session, now || 0);
   }
@@ -267,8 +345,8 @@ function selectIndex(fleet, index, now) {
     prevSsh = fleet.hosts[prev - 1].ssh;
     var prevSession = fleet.sessions[prevSsh];
     if (prevSession && (prevSession.phase === "connecting" || prevSession.phase === "connected" || prevSession.phase === "lingering")) {
-      prevSession.phase = "lingering";
-      prevSession.lingerUntil = now + LINGER_MS;
+      if (isPending(fleet.hosts[prev - 1], prevSession) && !fleet.overview) stopSession(prevSession);
+      else { prevSession.phase = "lingering"; prevSession.lingerUntil = now + LINGER_MS; }
     }
   }
   // The host we just left lingers. The one we are opening stays up.
@@ -290,7 +368,7 @@ function selectIndex(fleet, index, now) {
       session.phase = session.samples > 0 ? "connected" : "connecting";
       session.lingerUntil = 0;
       session.retryAt = 0;
-    } else if (session.phase !== "connecting") {
+    } else if (session.phase !== "connecting" && !(isPending(host, session) && session.retryAt && now < session.retryAt)) {
       beginConnect(session, now);
     }
   }
@@ -347,15 +425,35 @@ function noteStderr(fleet, ssh, line) {
   return fleet;
 }
 
+function parseSampleLine(line) {
+  try {
+    var sample = JSON.parse(line);
+    return sample && typeof sample === "object" && !isArray(sample) ? sample : null;
+  } catch (err) { return null; }
+}
+
 function noteSample(fleet, ssh, generation, sample, now) {
   var session = fleet.sessions && fleet.sessions[ssh];
   if (!session) return false;
   if (Number(generation) !== Number(session.generation)) return false;
   if (session.phase !== "connecting" && session.phase !== "connected" && session.phase !== "lingering") return false;
+  if (session.pending && !session.activated) {
+    if (!sample || typeof sample !== "object" || isArray(sample) || typeof sample.t_ms !== "number" || !isFinite(sample.t_ms)) return false;
+    var cpu = sample && sample.cpu, mem = sample && sample.mem, ticks = cpu && cpu.total;
+    var validCpu = cpu && cpu.na !== true && ticks && ticks.na !== true &&
+        [ticks.user, ticks.system, ticks.idle].every(function(value) { return typeof value === "number" && isFinite(value) && value >= 0 && Math.floor(value) === value; });
+    var validMem = mem && mem.na !== true && typeof mem.total === "number" && isFinite(mem.total) && mem.total > 0;
+    if (!validCpu && !validMem) return false;
+    session.activated = true;
+    var host = (fleet.hosts || []).find(function(item) { return item.ssh === ssh; });
+    fleet.activated[ssh] = {os: host && host.os || "linux", at: now};
+  }
   session.samples += 1;
   session.wsl = sampleWsl(sample);
-  session.os = sample.os === "darwin" ? "macOS" : "";
+  session.os = sample.os === "darwin" ? "macOS" : (sample.os === "windows" ? "Windows" : "");
   session.error = "";
+  session.failures = 0;
+  session.lastError = "";
   if (session.phase === "lingering") {
     // Still the background collector. The dot stays "connected".
     return true;
@@ -368,27 +466,34 @@ function noteSample(fleet, ssh, generation, sample, now) {
 function noteExit(fleet, ssh, generation, code, line, now) {
   var session = fleet.sessions && fleet.sessions[ssh];
   if (!session) return fleet;
+  if (!(fleet.hosts || []).some(function(host) { return host.ssh === ssh; })) return fleet;
   if (Number(generation) !== Number(session.generation)) return fleet;
   var clean = sanitizeError(line);
   if (!clean) clean = session.error || "";
+  if (session.pending && !session.activated) {
+    session.failures = (session.failures || 0) + 1;
+    if (clean) session.lastError = clean;
+  }
   var selected = false;
   var host = selectedHost(fleet);
   if (fleet.overview || (fleet.activeSelected !== false && host && host.ssh === ssh)) selected = true;
   if (!selected) {
     stopSession(session);
     session.error = clean;
+    if (session.pending && !session.activated) { session.phase = "unreachable"; session.retryAt = now + PENDING_RETRY_MS; session.since = now; }
     return fleet;
   }
   session.phase = classifyFailure(session.samples, code, clean);
   session.error = clean;
   session.lingerUntil = 0;
-  session.retryAt = now + RETRY_MS;
+  session.retryAt = now + (session.pending && !session.activated ? PENDING_RETRY_MS : RETRY_MS);
   session.since = now;
   return fleet;
 }
 
 function statusOf(session, now) {
   if (!session) return "";
+  if (session.pending && !session.activated) return "pending";
   if (session.phase === "lingering") {
     return session.samples > 0 ? "connected" : "connecting";
   }
@@ -414,8 +519,8 @@ function tabModel(fleet) {
       name: hosts[i].name,
       remote: true,
       status: statusOf(session, Date.now()),
-      wsl: !!(session && session.wsl),
-      os: session ? session.os : "",
+      wsl: hosts[i].os !== "windows" && !!(session && session.wsl),
+      os: hosts[i].os === "windows" ? "Windows" : (session ? session.os : ""),
       ssh: hosts[i].ssh
     });
   }
@@ -433,7 +538,8 @@ function desired(fleet) {
       out.push({
         ssh: hosts[i].ssh,
         name: hosts[i].name,
-        generation: session.generation
+        generation: session.generation,
+        host: hosts[i]
       });
     }
   }
@@ -470,17 +576,25 @@ function setOverview(fleet, active, now) {
     fleet.overviewLinger = true;
     for (i = 0; i < hosts.length; i++) {
       var s = fleet.sessions[hosts[i].ssh];
-      if (s && (s.phase === "connecting" || s.phase === "connected")) { s.phase = "lingering"; s.lingerUntil = now + LINGER_MS; }
+      if (s && (s.phase === "connecting" || s.phase === "connected")) {
+        if (isPending(hosts[i], s)) stopSession(s);
+        else { s.phase = "lingering"; s.lingerUntil = now + LINGER_MS; }
+      }
     }
   }
   return fleet;
 }
 
-function overviewRows(fleet, localView, buckets) {
+function pendingDetail(session) {
+  return session && session.failures >= 3 && session.lastError ? "last try: " + session.lastError : "Mainframe will show it as soon as it answers over SSH.";
+}
+
+function overviewRows(fleet, localView, buckets, activationErrors) {
   var tabs = tabModel(fleet);
   return tabs.map(function(tab, i) {
     var bucket = tab.ssh && buckets ? buckets[tab.ssh] : null;
-    return { name: tab.name, status: tab.status, badge: tab.wsl ? "WSL" : (tab.os || ""),
+    var session = tab.ssh && fleet.sessions ? fleet.sessions[tab.ssh] : null;
+    return { name: tab.name, status: tab.status, statusText: activationErrors && activationErrors[tab.ssh] === true ? "could not save activation" : "", detail: pendingDetail(session), badge: tab.wsl ? "WSL" : (tab.os || ""), pending: tab.status === "pending",
       index: i, view: i === 0 ? localView : (bucket ? bucket.view : null) };
   });
 }
@@ -490,6 +604,7 @@ function reachMessage(fleet) {
   if (!host) return { title: "", detail: "" };
   var session = fleet.sessions[host.ssh];
   if (!session) return { title: "", detail: "" };
+  if (isPending(host, session)) return { title: session.name + " is not set up yet", detail: pendingDetail(session) };
   if (session.phase === "unreachable") {
     return { title: "Can't reach " + session.name, detail: session.error || "" };
   }
@@ -503,6 +618,7 @@ function connectingName(fleet) {
   var host = selectedHost(fleet);
   if (!host) return "";
   var session = fleet.sessions[host.ssh];
+  if (isPending(host, session)) return "";
   if (!session || session.phase !== "connecting") return "";
   return session.name || "";
 }
@@ -521,9 +637,13 @@ var api = {
   overviewRows: overviewRows,
   LINGER_MS: LINGER_MS,
   RETRY_MS: RETRY_MS,
+  PENDING_RETRY_MS: PENDING_RETRY_MS,
   hostsPath: hostsPath,
   validName: validName,
   validAlias: validAlias,
+  validOptions: validOptions,
+  isPending: isPending,
+  setActivated: setActivated,
   sshArgv: sshArgv,
   sshCommand: sshCommand,
   groupCleanupCommand: groupCleanupCommand,
@@ -537,6 +657,7 @@ var api = {
   cycle: cycle,
   tick: tick,
   noteSample: noteSample,
+  parseSampleLine: parseSampleLine,
   noteExit: noteExit,
   noteStderr: noteStderr,
   classifyFailure: classifyFailure,

@@ -88,6 +88,23 @@ ShellRoot {
   property int readingSettingsRevision: 0
   property bool hostsInitialized: false
   property string hostsSnapshot: ""
+  property bool hostStateReady: false
+  property string readingHostsSnapshot: ""
+  property int stateRevision: 0
+  property int readingStateRevision: 0
+  property var deferredHosts: null
+  property var usageCache: ({})
+  property var pendingActivations: ({})
+  property var pendingInvalidations: ({})
+  property var activationErrors: ({})
+  property int invalidationSerial: 0
+  property bool stateShutdownExpired: false
+  property var dirtyUsage: ({})
+  property var stateAttempts: ({})
+  property var stateTask: null
+  property var stateResult: null
+  property int hostDetailRevision: 0
+  property bool pruneUsageNeeded: false
   property var remoteSlots: []
   property var agentRows: []
   property string agentStatus: ""
@@ -98,7 +115,7 @@ ShellRoot {
   readonly property bool agentsVisible: page === "overview" && overviewView === "agents"
   readonly property bool storageLocal: page === "overview" || selectedIndex === 0
   onAgentsVisibleChanged: { if (agentsVisible) agentStatus = ""; else { agentStatus = ""; if (agentRefresh.running && !agentRefreshBackground) agentRefresh.signal(15) } }
-  readonly property var overviewRows: { var dependency = tabs; return Hosts.overviewRows(fleet, localView, remoteBuckets) }
+  readonly property var overviewRows: { var dependency = tabs, details = hostDetailRevision; return Hosts.overviewRows(fleet, localView, remoteBuckets, activationErrors) }
   function loadAgents() { if (agentsVisible && !agentReader.running) agentReader.running = true }
   function displayTabIndex() { return page === "overview" ? 0 : selectedIndex + 1 }
   function setOverviewView(value) {
@@ -160,6 +177,7 @@ ShellRoot {
   }
 
   property var tabs: []
+  property int fleetSummaryRevision: 0
   property bool hostsHint: true
   property string reachTitle: ""
   property string reachDetail: ""
@@ -190,17 +208,9 @@ ShellRoot {
     return LiveAgents.summarize(entries, accountList, Date.now())
   }
   readonly property var fleetUsageValue: {
-    var dependency = tabs
-    var entries = [{host:"this machine", usage:localUsage}]
-    var all = fleet && fleet.hosts ? fleet.hosts : []
-    for (var i = 0; i < all.length; i++) {
-      var session = fleet.sessions[all[i].ssh]
-      var offline = session && (session.phase === "unreachable" || session.phase === "error")
-      var report = remoteUsage[all[i].ssh]
-      var currentUsage = report ? report.usage : null
-      entries.push({host:all[i].name, usage:currentUsage, status:offline ? "offline" : ""})
-    }
-    return UsageValue.calculate(entries, settingsData.prices || {}, Date.now())
+    var dependency = tabs, now = Math.max(fleetAccountClock, Date.now())
+    var entries = UsageValue.entriesFor(localUsage, fleet && fleet.hosts, fleet && fleet.sessions, remoteUsage, usageCache, now)
+    return UsageValue.calculate(entries, settingsData.prices || {}, now)
   }
   property double fleetAccountClock: Date.now()
   Timer { interval: 60000; repeat: true; running: !shell.quitting; onTriggered: shell.fleetAccountClock = Date.now() }
@@ -208,14 +218,15 @@ ShellRoot {
     var dependency = tabs
     var entries = Jev.entriesFor(fleet && fleet.localName, localJev, fleet && fleet.hosts, remoteJev,
       {sessions:fleet && fleet.sessions, last:remoteJevLast, localOnline:collectorUp && !localSilent, localLast:localJevLast,
-       localConnectedAt:collectorStartedMs, localReceivedAt:localJevReceivedAt || undefined, remoteConnectedAt:remoteJevConnectedAt})
+       localConnectedAt:collectorStartedMs, localReceivedAt:localJevReceivedAt || undefined, remoteConnectedAt:remoteJevConnectedAt, remoteLive:remoteLiveAgents, localLive:localLiveAgents})
     return Jev.build(entries, liveAgentsClock, jevEverPresent, jevEverAbsent)
   }
   onFleetJevChanged: if (fleetJev.clearPresence && jevEverPresent) jevEverPresent = false
   readonly property var fleetAccountActivity: {
-    var dependency = fleetAccountClock
-    var entries = AccountActivity.entriesFor(fleet && fleet.localName, localUsage, fleet && fleet.hosts, remoteUsage)
-    return AccountActivity.build(entries, shell.agentRows, fleetAccountClock)
+    var dependency = fleetAccountClock, hostStatus = fleetSummaryRevision
+    var now = Math.max(fleetAccountClock, Date.now())
+    var entries = AccountActivity.entriesFor(fleet && fleet.localName, localUsage, fleet && fleet.hosts, remoteUsage, fleet && fleet.sessions, usageCache, now)
+    return AccountActivity.build(entries, shell.agentRows, now)
   }
   property var remoteBuckets: ({})
   property string localSensorError: ""
@@ -488,9 +499,10 @@ ShellRoot {
   }
 
   function refreshChrome() {
+    hostDetailRevision++
     var machineTabs = Hosts.tabModel(fleet)
     var nextTabs = [{ name: "Overview", status: "" }].concat(machineTabs)
-    if (JSON.stringify(tabs) !== JSON.stringify(nextTabs)) tabs = nextTabs
+    if (JSON.stringify(tabs) !== JSON.stringify(nextTabs)) { tabs = nextTabs; fleetSummaryRevision++ }
     var reach = page === "machine" ? Hosts.reachMessage(fleet) : null
     reachTitle = reach && reach.title ? Agents.safeHelp(reach.title) : ""
     reachDetail = reach && reach.detail ? Agents.safeHelp(reach.detail) : ""
@@ -499,7 +511,12 @@ ShellRoot {
     hostsHint = fleet.hint === true
     selectedIndex = fleet.selected
     refreshShownAge(Date.now())
-    if (smokeMode) logTabs()
+    if (smokeMode) {
+      logTabs()
+      var selected = Hosts.selectedHost(fleet)
+      if (page === "machine" && selected && Hosts.isPending(selected, fleet.sessions[selected.ssh]))
+        console.log("PENDING_UI title=" + JSON.stringify(reachTitle) + " detail=" + JSON.stringify(reachDetail) + " stale=" + (stale ? 1 : 0) + " sensor=" + JSON.stringify(sensorError))
+    }
   }
 
   function logTabs() {
@@ -542,18 +559,130 @@ ShellRoot {
     remoteBuckets = buckets
   }
 
+  function loadHostState(data) {
+    if (data && data.hostsAvailable !== false && !(data.errors && data.errors.hosts)) {
+      var records = copyMap(data.activatedHosts), cache = copyMap(data.usageCache)
+      Object.keys(pendingInvalidations).forEach(function(alias) { delete records[alias] })
+      Object.keys(pendingActivations).forEach(function(alias) { records[alias] = pendingActivations[alias] })
+      Object.keys(dirtyUsage).forEach(function(alias) { if (usageCache[alias]) cache[alias] = usageCache[alias] })
+      Hosts.setActivated(fleet, records)
+      usageCache = cache
+    }
+    hostStateReady = true
+    if (deferredHosts) { var saved = deferredHosts; deferredHosts = null; applyHostsText(saved.text, saved.missing) }
+    refreshChrome()
+  }
+
+  function rememberUsage(ssh, usage, now) {
+    var hosts = fleet && fleet.hosts ? fleet.hosts : []
+    var host = hosts.find(function(item) { return item.ssh === ssh })
+    if (!host || host.os === "windows" || !usage || typeof usage !== "object" || Array.isArray(usage)) return
+    var previous = usageCache[ssh]
+    if (previous && UsageValue.hasDays(previous.usage) && !UsageValue.hasDays(usage)) return
+    if (previous && Math.max(0, now - previous.at) < 300000 && UsageValue.sameContent(previous.usage, usage)) return
+    var cache = copyMap(usageCache); cache[ssh] = {at:now, usage:usage}; usageCache = cache
+    var dirty = copyMap(dirtyUsage); dirty[ssh] = usage; dirtyUsage = dirty
+    pumpState()
+  }
+
+  function pumpState() {
+    if (!hostStateReady || stateWriter.running || stateTask || (quitting && stateShutdownExpired)) return
+    var now = Date.now(), invalidations = Object.keys(pendingInvalidations), aliases = Object.keys(pendingActivations), names = Object.keys(dirtyUsage), i, key
+    var task = null
+    for (i = 0; i < invalidations.length; i++) {
+      key = "i:" + invalidations[i]
+      if (!stateAttempts[key] || now - stateAttempts[key] >= 60000) { task = {action:"invalidate-host", alias:invalidations[i], serial:pendingInvalidations[invalidations[i]], key:key}; break }
+    }
+    if (!quitting && !task && pruneUsageNeeded && (!stateAttempts.prune || now - stateAttempts.prune >= 60000)) { task = {action:"prune-usage", key:"prune"}; pruneUsageNeeded = false }
+    if (!task) for (i = 0; i < aliases.length; i++) {
+      if (pendingInvalidations[aliases[i]]) continue
+      if (!fleet || !(fleet.hosts || []).some(function(host) { return host.ssh === aliases[i] })) continue
+      key = "a:" + aliases[i]
+      if (!stateAttempts[key] || now - stateAttempts[key] >= 60000) { task = {action:"activate-host", alias:aliases[i], record:pendingActivations[aliases[i]], key:key}; break }
+    }
+    if (!quitting && !task) for (i = 0; i < names.length; i++) {
+      if (!fleet || !(fleet.hosts || []).some(function(host) { return host.ssh === names[i] })) continue
+      key = "u:" + names[i]
+      if (!stateAttempts[key] || now - stateAttempts[key] >= 60000) { task = {action:"cache-usage", name:names[i], usage:dirtyUsage[names[i]], key:key}; break }
+    }
+    if (!task) return
+    var attempts = copyMap(stateAttempts); attempts[task.key] = now; stateAttempts = attempts
+    stateTask = task; stateResult = null
+    stateWriter.command = ["python3", Quickshell.shellDir + "/config_manager.py", task.action].concat(task.alias ? [task.alias] : []).concat(task.record ? [task.record.os] : [])
+    stateWriter.stdinEnabled = task.action === "cache-usage"
+    stateWriter.running = true
+  }
+
+  function stateFinished(code) {
+    var task = stateTask, result = stateResult
+    stateTask = null
+    if (task && code === 0 && result && result.ok) {
+      stateRevision++
+      var attempts = copyMap(stateAttempts); delete attempts[task.key]; stateAttempts = attempts
+      if (task.action === "invalidate-host" && pendingInvalidations[task.alias] === task.serial) { var invalidations = copyMap(pendingInvalidations); delete invalidations[task.alias]; pendingInvalidations = invalidations }
+      if (task.action === "activate-host" && JSON.stringify(pendingActivations[task.alias]) === JSON.stringify(task.record)) {
+        var activations = copyMap(pendingActivations); delete activations[task.alias]; pendingActivations = activations
+        var errors = copyMap(activationErrors); delete errors[task.alias]; activationErrors = errors
+      }
+      if (task.action === "cache-usage" && JSON.stringify(dirtyUsage[task.name]) === JSON.stringify(task.usage)) {
+        var dirty = copyMap(dirtyUsage); delete dirty[task.name]; dirtyUsage = dirty
+      }
+    } else if (task) {
+      if (task.action === "prune-usage") pruneUsageNeeded = true
+      if (task.action === "activate-host" && JSON.stringify(pendingActivations[task.alias]) === JSON.stringify(task.record)) {
+        var errors = copyMap(activationErrors); errors[task.alias] = true; activationErrors = errors
+      }
+      console.warn("mainframe: host state could not be saved")
+    }
+    if (quitting) { pumpState(); finishShutdown() }
+    else Qt.callLater(pumpState)
+  }
+
   function applyHostsText(text, missing) {
+    if (!hostStateReady) { deferredHosts = {text:text, missing:missing}; return }
     var snapshot = (missing === true ? "missing:" : "present:") + String(text || "")
     if (hostsInitialized && snapshot === hostsSnapshot) return
     hostsSnapshot = snapshot
     var parsed = Hosts.parseHosts(String(text || ""), missing === true)
+    if (!parsed.ok) { fleet.hint = true; refreshChrome(); return }
+    if (parsed.warning) settingsOverlay.message = parsed.warning
+    var invalidations = copyMap(pendingInvalidations), activations = copyMap(pendingActivations)
+    var errors = copyMap(activationErrors), attempts = copyMap(stateAttempts), retainedActivations = copyMap(fleet.activated)
+    ;(fleet.hosts || []).forEach(function(before) {
+      var after = (parsed.hosts || []).find(function(item) { return item.ssh === before.ssh })
+      if ((!after && !(parsed.rawAliases && parsed.rawAliases[before.ssh])) || (after && (before.os || "linux") !== (after.os || "linux"))) {
+        invalidations[before.ssh] = ++invalidationSerial
+        delete activations[before.ssh]; delete errors[before.ssh]
+        delete attempts["i:" + before.ssh]; delete attempts["a:" + before.ssh]
+      }
+    })
+    Object.keys(retainedActivations).concat(Object.keys(activations)).forEach(function(alias) {
+      if (parsed.rawAliases && parsed.rawAliases[alias]) return
+      if (!invalidations[alias]) invalidations[alias] = ++invalidationSerial
+      delete activations[alias]; delete errors[alias]
+      delete attempts["i:" + alias]; delete attempts["a:" + alias]
+    })
+    Object.keys(invalidations).forEach(function(alias) {
+      if (parsed.rawAliases && parsed.rawAliases[alias] && !(parsed.hosts || []).some(function(host) { return host.ssh === alias })) delete invalidations[alias]
+    })
+    Object.keys(invalidations).forEach(function(alias) { delete attempts["i:" + alias] })
+    Object.keys(activations).forEach(function(alias) { delete attempts["a:" + alias] })
+    delete attempts.prune
+    pendingInvalidations = invalidations; pendingActivations = activations; activationErrors = errors; stateAttempts = attempts
+    stateRevision++
     Hosts.applyConfig(fleet, parsed, Date.now())
+    Object.keys(retainedActivations).forEach(function(alias) {
+      if (parsed.rawAliases && parsed.rawAliases[alias] && !(parsed.hosts || []).some(function(host) { return host.ssh === alias })) fleet.activated[alias] = retainedActivations[alias]
+      else if (!(parsed.rawAliases && parsed.rawAliases[alias])) delete fleet.activated[alias]
+    })
     if (!hostsInitialized) {
       hostsInitialized = true
       if (smokeMode && String(Quickshell.env("MAINFRAME_SMOKE_START_LOCAL") || "") === "1") page = "machine"
       if (page === "overview") Hosts.setOverview(fleet, true, Date.now())
     }
-    pruneRemoteState()
+    pruneRemoteState(parsed.rawAliases)
+    pruneUsageNeeded = true
+    pumpState()
     showSelected()
     syncRemotes()
     maybeSmokeTab()
@@ -610,6 +739,7 @@ ShellRoot {
       if (fleet.selected === target && target > 0) {
         var session = fleet.sessions[fleet.hosts[target - 1].ssh]
         if (session && session.phase === "lingering") { session.phase = session.samples ? "connected" : "connecting"; session.lingerUntil = 0 }
+        else if (session && session.phase === "idle") Hosts.restartSelected(fleet, now)
       }
       Hosts.selectIndex(fleet, target, now)
     }
@@ -626,7 +756,7 @@ ShellRoot {
   }
 
   function copyMap(source) {
-    var out = {}
+    var out = Object.create(null)
     var src = source || {}
     var key
     for (key in src) {
@@ -648,30 +778,34 @@ ShellRoot {
     remoteLineAt = lines
   }
 
-  function pruneRemoteState() {
-    var keep = {}
+  function pruneRemoteState(rawAliases) {
+    var keep = Object.create(null)
     var hosts = fleet && fleet.hosts ? fleet.hosts : []
     var i
     for (i = 0; i < hosts.length; i++) keep[hosts[i].ssh] = true
-    var buckets = {}
+    var buckets = Object.create(null)
     var oldBuckets = remoteBuckets || {}
     var ssh
     for (ssh in oldBuckets) {
       if (Object.prototype.hasOwnProperty.call(oldBuckets, ssh) && keep[ssh]) buckets[ssh] = oldBuckets[ssh]
     }
     remoteBuckets = buckets
-    var errs = {}
+    var errs = Object.create(null)
     var oldErrs = remoteSensorErrors || {}
     for (ssh in oldErrs) {
       if (Object.prototype.hasOwnProperty.call(oldErrs, ssh) && keep[ssh]) errs[ssh] = oldErrs[ssh]
     }
     remoteSensorErrors = errs
-    var lines = {}
+    var lines = Object.create(null)
     var oldLines = remoteLineAt || {}
     for (ssh in oldLines) {
       if (Object.prototype.hasOwnProperty.call(oldLines, ssh) && keep[ssh]) lines[ssh] = oldLines[ssh]
     }
     remoteLineAt = lines
+    var cache = Object.create(null), dirty = Object.create(null)
+    Object.keys(usageCache || {}).forEach(function(alias) { if (keep[alias] || (rawAliases && rawAliases[alias])) cache[alias] = usageCache[alias] })
+    Object.keys(dirtyUsage || {}).forEach(function(alias) { if (keep[alias] || (rawAliases && rawAliases[alias])) dirty[alias] = dirtyUsage[alias] })
+    usageCache = cache; dirtyUsage = dirty
   }
 
   // Local silence and the selected remote's last line are separate.
@@ -690,6 +824,7 @@ ShellRoot {
       return
     }
     var session = fleet.sessions ? fleet.sessions[host.ssh] : null
+    if (Hosts.isPending(host, session)) { stale = false; sensorError = ""; return }
     var phase = session && session.phase ? session.phase : ""
     var live = phase === "connecting" || phase === "connected" || phase === "lingering"
     var at = 0
@@ -872,8 +1007,9 @@ ShellRoot {
       refreshChrome()
       return
     }
-    var cmd = smokeMode && String(Quickshell.env("MAINFRAME_SMOKE_FAKE_REMOTE") || "") === "1"
-      ? ["python3", "-u", Quickshell.shellDir + "/tests/fake-remote.py"] : Hosts.sshCommand(job.ssh)
+    var fake = smokeMode ? String(Quickshell.env("MAINFRAME_SMOKE_FAKE_REMOTE") || "") : ""
+    var cmd = fake === "1" || fake === "windows"
+      ? ["python3", "-u", Quickshell.shellDir + (fake === "windows" ? "/tests/fake-remote-windows.py" : "/tests/fake-remote.py")] : Hosts.sshCommand(job.ssh, job.host)
     if (!cmd) {
       Hosts.noteExit(fleet, job.ssh, job.generation, 1, "bad alias", Date.now())
       refreshChrome()
@@ -888,6 +1024,7 @@ ShellRoot {
       token: slotToken,
       gen: job.generation,
       ssh: job.ssh,
+      windows: job.host && job.host.os === "windows",
       index: index,
       stopping: false,
       err: "",
@@ -946,6 +1083,7 @@ ShellRoot {
       startGroupCleanup(mark)
       return
     }
+    if (mark.windows) { proc.stdinEnabled = false; return }
     var src = ""
     try {
       src = collectorSource.text()
@@ -967,6 +1105,7 @@ ShellRoot {
 
   function onRemoteErr(mark, line) {
     if (!mark || mark.stopping || !line) return
+    var session = fleet.sessions && fleet.sessions[mark.ssh]
     noteHostLine(mark.ssh, line)
     var clean = Hosts.sanitizeError(line)
     if (!clean) return
@@ -981,23 +1120,20 @@ ShellRoot {
     var ssh = mark.ssh
     var gen = mark.gen
     if (!ssh) return
-    var raw = null
-    try {
-      raw = JSON.parse(line)
-    } catch (err) {
-      return
-    }
-    if (!raw || typeof raw !== "object") return
+    var raw = Hosts.parseSampleLine(line)
+    if (!raw) return
     var now = Date.now()
     // Hosts.noteSample updates session.since on every line, so capture the connection start first.
     var session = fleet.sessions && fleet.sessions[ssh]
+    var wasPending = session && session.pending && !session.activated
     var connectedAt = session && session.since > 0 ? session.since : now
     if (!Hosts.noteSample(fleet, ssh, gen, raw, now)) return
+    if (wasPending && session.activated) { var activations = copyMap(pendingActivations); activations[ssh] = fleet.activated[ssh]; pendingActivations = activations; stateRevision++; pumpState() }
     var jevStart = remoteJevConnectedAt[ssh]
     if (!jevStart || jevStart.generation !== gen) { var starts = copyMap(remoteJevConnectedAt); starts[ssh] = {generation:gen, at:connectedAt}; remoteJevConnectedAt = starts }
-    if (Object.prototype.hasOwnProperty.call(raw, "agents_live")) { remoteLiveAgents = LiveAgents.remember(remoteLiveAgents, ssh, raw.agents_live, now, gen) }
+    if (Object.prototype.hasOwnProperty.call(raw, "agents_live")) { if (session && raw.agents_live && typeof raw.agents_live.supported === "boolean") session.agentsSupported = raw.agents_live.supported; remoteLiveAgents = LiveAgents.remember(remoteLiveAgents, ssh, raw.agents_live, now, gen) }
     if (Object.prototype.hasOwnProperty.call(raw, "jev")) { var jevMap = copyMap(remoteJev); jevMap[ssh] = {generation:gen, jev:raw.jev, at:now}; remoteJev = jevMap; if (Jev.validRecord(raw.jev)) { if (raw.jev.present) jevEverPresent = true; else jevEverAbsent = true } }
-    if (raw.usage) { var usageMap = copyMap(remoteUsage); usageMap[ssh] = {generation:gen, usage:raw.usage}; remoteUsage = usageMap }
+    if (raw.usage) { var usageMap = copyMap(remoteUsage); usageMap[ssh] = {generation:gen, usage:raw.usage}; remoteUsage = usageMap; rememberUsage(ssh, raw.usage, now) }
     setRemoteLine(ssh, now)
     var buckets = remoteBuckets || {}
     var bucket = buckets[ssh]
@@ -1017,6 +1153,8 @@ ShellRoot {
       return
     }
     rememberRemote(ssh, result.state, result.view)
+    if (smokeMode && String(Quickshell.env("MAINFRAME_SMOKE_WINDOWS_REAL") || "") === "1")
+      console.log("WINDOWS_REAL " + JSON.stringify({activated:session.activated, cpu:result.view.cpu.percentText, mem:result.view.mem.usedText, gpu:result.view.gpu.vramText, drives:result.view.filesystems.length, net:result.view.net.iface, procs:result.view.processes.byCpu.length, uptime:result.view.uptimeText}))
     var shown = Hosts.selectedHost(fleet)
     if (page === "machine" && shown && shown.ssh === ssh) publish(result.state, result.view)
     refreshChrome()
@@ -1041,7 +1179,7 @@ ShellRoot {
     if (raw.host) {
       var prevName = fleet.localName
       var prevWsl = fleet.localWsl === true
-      fleet.localOs = raw.os === "darwin" ? "macOS" : ""
+      fleet.localOs = raw.os === "darwin" ? "macOS" : (raw.os === "windows" ? "Windows" : "")
       Hosts.setLocal(fleet, String(raw.host), Hosts.sampleWsl(raw))
       if (fleet.localName !== prevName || (fleet.localWsl === true) !== prevWsl) refreshChrome()
     }
@@ -1115,6 +1253,7 @@ ShellRoot {
   function shutdown() {
     if (quitting) return
     quitting = true
+    stateShutdownKill.start()
     var fallbackReady = false
     try { shutdownFallback.start(); fallbackReady = true }
     catch (err) { console.warn("mainframe shutdown timer:", err) }
@@ -1129,6 +1268,7 @@ ShellRoot {
     try { killTimer.stop() } catch (err) { console.warn("mainframe kill timer stop:", err) }
     try { smokeTimer.stop() } catch (err) { console.warn("mainframe smoke timer stop:", err) }
     try { stopRemotes() } catch (err) { console.warn("mainframe remote cleanup:", err) }
+    try { pumpState() } catch (err) { console.warn("mainframe host state cleanup:", err) }
     try {
       if (collector.running) {
         try { collector.write("quit\n") } finally { collector.running = false }
@@ -1140,7 +1280,7 @@ ShellRoot {
   }
 
   function finishShutdown() {
-    if (quitting && remoteSlots.every(function(slot) { return !slot.mark }) && storageCleaners === 0) Qt.quit()
+    if (quitting && !stateWriter.running && !stateTask && remoteSlots.every(function(slot) { return !slot.mark }) && storageCleaners === 0) Qt.quit()
   }
 
   function floorPx(value) {
@@ -1270,9 +1410,15 @@ ShellRoot {
   }
   Timer {
     id: shutdownFallback
-    interval: 2000
+    interval: 5000
     repeat: false
     onTriggered: Qt.quit()
+  }
+  Timer {
+    id: stateShutdownKill
+    interval: 3000
+    repeat: false
+    onTriggered: { shell.stateShutdownExpired = true; if (stateWriter.running) { if (shell.smokeMode) console.log("STATE_WRITER_KILL"); stateWriter.signal(9) } else shell.finishShutdown() }
   }
   Timer {
     id: storageCancelTimer
@@ -1436,14 +1582,24 @@ ShellRoot {
   Process {
     id: configReader
     command: ["python3", Quickshell.shellDir + "/config_manager.py", "read"]
-    onStarted: shell.readingSettingsRevision = shell.settingsRevision
+    onStarted: { shell.readingSettingsRevision = shell.settingsRevision; shell.readingHostsSnapshot = shell.hostsSnapshot; shell.readingStateRevision = shell.stateRevision }
     stdout: StdioCollector { onStreamFinished: { try {
-      var data = JSON.parse(text); if (shell.readingSettingsRevision !== shell.settingsRevision || shell.pendingSettings || configWriter.running) data.settings = shell.settingsData.settings; var changed = shell.settingsData.settings.showUnavailable !== data.settings.showUnavailable; var accountsChanged = JSON.stringify(shell.settingsData.accounts) !== JSON.stringify(data.accounts); shell.settingsData = data; if (changed && shell.agentsVisible) shell.loadAgents(); if (shell.settingsLoaded && accountsChanged && shell.agentsVisible) shell.refreshAgents(false)
+      var data = JSON.parse(text); if (!shell.hostStateReady || (shell.readingHostsSnapshot === shell.hostsSnapshot && shell.readingStateRevision === shell.stateRevision)) shell.loadHostState(data); else configReloadTimer.restart(); if (data.stateError || (data.errors && data.errors.hosts)) stateReadRetry.restart(); if (shell.readingSettingsRevision !== shell.settingsRevision || shell.pendingSettings || configWriter.running) data.settings = shell.settingsData.settings; var changed = shell.settingsData.settings.showUnavailable !== data.settings.showUnavailable; var accountsChanged = JSON.stringify(shell.settingsData.accounts) !== JSON.stringify(data.accounts); shell.settingsData = data; if (changed && shell.agentsVisible) shell.loadAgents(); if (shell.settingsLoaded && accountsChanged && shell.agentsVisible) shell.refreshAgents(false)
       if (data.errors && Object.keys(data.errors).length) settingsOverlay.message = Object.keys(data.errors).map(function(kind) { return data.errors[kind] }).join("\n")
+      else if (data.warnings && data.warnings.hosts) settingsOverlay.message = data.warnings.hosts
       if (!shell.settingsLoaded) { shell.settingsLoaded = true; if (!shell.smokeMode || !String(Quickshell.env("MAINFRAME_SMOKE_PAGE") || "")) shell.overviewView = Navigation.view(data.settings.overviewView); if (shell.agentsVisible) { shell.loadAgents(); if (shell.smokeMode && String(Quickshell.env("MAINFRAME_SMOKE_PAGE") || "") === "agents") shell.refreshAgents(false) } }
       if (shell.initialSettingsEdits) { var edits = shell.initialSettingsEdits; shell.initialSettingsEdits = null; Qt.callLater(function() { shell.saveConfig("settings", edits) }) }
     } catch (e) { settingsOverlay.message = "Cannot read settings" } } }
+    onExited: function(code, status) { if (!shell.hostStateReady) { shell.loadHostState(null); stateReadRetry.restart() } else if (code !== 0) stateReadRetry.restart() }
   }
+  Process {
+    id: stateWriter
+    onStarted: { if (stdinEnabled && shell.stateTask) { write(JSON.stringify({alias:shell.stateTask.name, usage:shell.stateTask.usage})); stdinEnabled = false } }
+    stdout: StdioCollector { onStreamFinished: { try { shell.stateResult = JSON.parse(text) } catch (e) { shell.stateResult = null } } }
+    onExited: function(code, status) { shell.stateFinished(code) }
+  }
+  Timer { interval: 5000; repeat: true; running: !shell.quitting; onTriggered: shell.pumpState() }
+  Timer { id: stateReadRetry; interval: 10000; repeat: false; onTriggered: { if (!shell.quitting) configReloadTimer.restart() } }
   Process {
     id: configWriter
     onStarted: { if (stdinEnabled) { write(shell.configInput); stdinEnabled = false } }
@@ -1573,7 +1729,11 @@ ShellRoot {
         var pageName = shell.storageOpen ? "storage-detail" : shell.overviewView
         console.log("LAYOUT view=" + (shell.storageOpen ? pageName : shell.settingsOpen ? "settings" : pageName) + " w=" + Math.round(window.width) + " h=" + Math.round(window.height) + " rows=" + pageRows + " overflow=" + pageOverflow + " samples=" + samples)
         console.log("PAGE name=" + pageName + " rows=" + pageRows + " overflow=" + pageOverflow + " drives=" + shell.overviewRows.reduce(function(n, row) { return n + (row.view && row.view.filesystems ? row.view.filesystems.length : 0) }, 0) + " unreachable=" + shell.overviewRows.filter(function(row) { return row.status === "unreachable" }).length + " broken=" + shell.agentRows.filter(function(row) { return row.broken }).length + " connected=" + shell.overviewRows.filter(function(row) { return row.status === "connected" }).length)
+        if (shell.settingsOpen && String(Quickshell.env("MAINFRAME_SMOKE_HOST_STATE_CHECK") || "") === "1")
+          console.log('HOST_STATE_UI rows=' + JSON.stringify(settingsOverlay.config.hosts.hosts.map(function(host) { return host.name })) + ' status=' + JSON.stringify(shell.overviewRows.map(function(row) { return row.statusText })))
         if (shell.agentsVisible) {
+          if (String(Quickshell.env("MAINFRAME_SMOKE_USAGE_CHECK") || "") === "1")
+            console.log('USAGE_CACHE rows=' + JSON.stringify(shell.fleetUsageValue.hosts) + ' accounts=' + JSON.stringify(shell.fleetAccountActivity.scope.reported))
           function limitText(item) {
             if (item.objectName === 'agents-limit-percent') return item.text
             var children = item.children || []
@@ -1858,6 +2018,7 @@ ShellRoot {
                 opacity: dotPulse.item ? dotPulse.item.opacity : 1
                 Loader { id: dotPulse; objectName: "cyber-dot-loader"; active: cyberAppearance.windowActive && cyberAppearance.pulsingStatusDots && parent.visible; sourceComponent: Cyber.Pulse { sampleTick: cyberAppearance.sampleTick } }
                 color: {
+                  if (modelData.status === "pending") return shell.themeLabel
                   if (modelData.status === "connected") return shell.themeAccent
                   if (modelData.status.indexOf("connecting") === 0) return Metrics.qtColor(shell.themeColors && shell.themeColors.yellow ? shell.themeColors.yellow : "#e0c36a")
                   return shell.sensorColor
@@ -1873,8 +2034,8 @@ ShellRoot {
                 font.pixelSize: shell.pxLabel
               }
               Text {
-                visible: modelData.wsl === true
-                text: "WSL"
+                visible: modelData.wsl === true || !!modelData.os
+                text: modelData.wsl === true ? "WSL" : (modelData.os || "")
                 textFormat: Text.PlainText
                 color: shell.themeLabel
                 font.family: "monospace"
@@ -1888,6 +2049,12 @@ ShellRoot {
               onClicked: shell.selectTab(index)
             }
           }
+        }
+
+        Text {
+          visible: shell.page === "machine" && shell.view && !!shell.view.uptimeText && shell.reachTitle === ""
+          text: shell.view && shell.view.uptimeText ? shell.view.uptimeText : ""
+          textFormat: Text.PlainText; color: shell.themeLabel; font.family: "monospace"; font.pixelSize: shell.pxLabel
         }
 
         Text {
@@ -1965,7 +2132,7 @@ ShellRoot {
       }
 
       Text {
-        visible: shell.collectorStopped
+        visible: shell.collectorStopped && shell.reachTitle === ""
         text: "collector stopped — press r to retry"
         textFormat: Text.PlainText
         color: shell.sensorColor
@@ -2494,6 +2661,14 @@ ShellRoot {
               color: shell.themeLabel
               font.family: "monospace"
               font.pixelSize: shell.pxLabel
+            }
+
+            Text {
+              objectName: "gpu-extra"
+              visible: shell.gpuView != null && (!!shell.gpuView.vramText || !!shell.gpuView.tempText)
+              text: shell.gpuView ? [shell.gpuView.vramText || "", shell.gpuView.tempText || ""].filter(function(part) { return !!part }).join("  ·  ") : ""
+              textFormat: Text.PlainText; color: shell.themeLabel; font.family: "monospace"; font.pixelSize: shell.pxLabel
+              Layout.fillWidth: true; elide: Text.ElideRight
             }
 
             Sparkline {

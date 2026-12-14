@@ -6,6 +6,7 @@ import "../lib/agents.js" as Agents
 import "../lib/account_activity.js" as AccountActivity
 import "../lib/live_agents.js" as LiveAgents
 import "../lib/jev.js" as Jev
+import "../lib/usage_value.js" as UsageValue
 
 TestCase {
   id: testCase
@@ -586,6 +587,19 @@ TestCase {
     verify(valueCard.visible)
     verify(top >= 0)
     verify(bottom <= view.flick.height + 1)
+  }
+  function test_windows_history_displays_cached_value() {
+    var now = new Date(), day = UsageValue.localDay(now)
+    var days = {}; days[day] = {'codex/model':{input:1000000}}
+    var usage = {scanned_at:now.toISOString(), days:days}
+    var entries = UsageValue.entriesFor({scanned_at:now.toISOString(),days:{}},
+      [{name:'Old PC',ssh:'pc',os:'windows'}], {pc:{activated:true}}, {}, {pc:{at:now.getTime(),usage:usage}}, now.getTime())
+    view.valueData = UsageValue.calculate(entries, {codex:{models:{model:{input:1,cached_input:1,output:1}}}}, now)
+    var repeater = findChild(view, 'agents-value-repeater')
+    tryCompare(repeater, 'count', 4)
+    compare(repeater.itemAt(3).text, 'Old PC  history · $1.00  /  $1.00  /  $1.00')
+    compare(view.valueData.excluded, 0)
+    compare(view.valueData.partial, false)
   }
   function test_video_and_voice_share_space() {
     testCase.width = 1750

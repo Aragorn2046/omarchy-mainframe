@@ -15,6 +15,50 @@ function money(value) {
   parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   return '$' + parts.join('.');
 }
+function hasDays(usage) {
+  return !!(usage && typeof usage === 'object' && usage.days && typeof usage.days === 'object' && !Array.isArray(usage.days) && Object.keys(usage.days).length);
+}
+function sameValue(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  var aKeys = Object.keys(a), bKeys = Object.keys(b);
+  return aKeys.length === bKeys.length && aKeys.every(function(key) {
+    return Object.prototype.hasOwnProperty.call(b, key) && sameValue(a[key], b[key]);
+  });
+}
+function sameContent(a, b) {
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) || Array.isArray(b)) return false;
+  var aKeys = Object.keys(a).filter(function(key) { return key !== 'scanned_at'; });
+  var bKeys = Object.keys(b).filter(function(key) { return key !== 'scanned_at'; });
+  return aKeys.length === bKeys.length && aKeys.every(function(key) {
+    return Object.prototype.hasOwnProperty.call(b, key) && sameValue(a[key], b[key]);
+  });
+}
+function preferredUsage(live, cached) {
+  return hasDays(cached) && !hasDays(live) ? cached : (live || cached || null);
+}
+function entriesFor(localUsage, hosts, sessions, remote, cache, now) {
+  var entries = [{host:'this machine', usage:localUsage}];
+  var clock = now === undefined ? Date.now() : now;
+  (Array.isArray(hosts) ? hosts : []).forEach(function(host) {
+    if (!host || typeof host !== 'object') return;
+    var session = sessions && sessions[host.ssh], report = remote && remote[host.ssh];
+    var history = host.os === 'windows' || (host.pending === true && !(session && session.activated));
+    var connected = session && (session.phase === 'connected' || session.phase === 'lingering');
+    var live = connected && report && report.generation === session.generation && report.usage;
+    var entry = cache && cache[host.ssh];
+    var cached = entry && typeof entry.at === 'number' && isFinite(entry.at) && entry.at > 0 && Math.max(0, clock - entry.at) <= (history ? 31 : 8) * 86400000 && entry.usage;
+    if (history) {
+      if (cached) entries.push({host:host.name, usage:cached, cached:true, historyOnly:true, status:'history'});
+      return;
+    }
+    var offline = session && (session.phase === 'unreachable' || session.phase === 'error');
+    var selected = preferredUsage(live, cached);
+    entries.push({host:host.name, usage:selected, cached:!!cached && selected === cached,
+      status:offline ? 'offline' : ''});
+  });
+  return entries;
+}
 function calculate(hosts, prices, now) {
   var date = now === undefined ? new Date() : new Date(now);
   var today = localDay(date), sevenDate = new Date(date), thirtyDate = new Date(date);
@@ -23,19 +67,22 @@ function calculate(hosts, prices, now) {
   var result = {totals:zero(), providers:{claude:zero(), codex:zero()}, hosts:[], partial:false, stale:false, unpriced:[], unpricedTokens:{}, excluded:0};
   var unknown = {};
   (hosts || []).forEach(function(entry) {
+    if (entry.pending === true) return;
     var row = {host: entry.host || 'this machine', status: entry.status || '', totals:zero()};
+    if (entry.cached) row.cached = true;
     result.hosts.push(row);
     if (entry.usage && entry.usage.error && (!entry.usage.days || !Object.keys(entry.usage.days).length)) {
-      row.status = 'usage scan failed'; result.excluded++; result.partial = true; result.stale = true; return;
+      row.status = row.status === 'offline' ? 'offline' : 'usage scan failed'; if (!entry.historyOnly) { result.excluded++; result.partial = true; result.stale = true; } return;
     }
     if (!entry.usage || !entry.usage.days) {
-      row.status = row.status === 'offline' ? 'offline' : 'waiting'; result.excluded++; result.partial = true; return;
+      row.status = row.status === 'offline' ? 'offline' : 'waiting'; if (!entry.historyOnly) { result.excluded++; result.partial = true; } return;
     }
     var offline = row.status === 'offline';
-    row.status = 'ready';
+    row.status = entry.historyOnly ? 'history' : (offline ? 'offline' : (entry.cached ? 'cached' : 'ready'));
+    if (entry.cached && !entry.historyOnly) { result.partial = true; result.stale = true; }
     var scanned = Date.parse(entry.usage.scanned_at);
-    if (offline || entry.usage.stale === true || !isFinite(scanned) || date.getTime() - scanned > 45 * 60000) result.stale = true;
-    if (entry.usage.partial) result.partial = true;
+    if (!entry.historyOnly && (offline || entry.usage.stale === true || !isFinite(scanned) || date.getTime() - scanned > 45 * 60000)) result.stale = true;
+    if (!entry.historyOnly && entry.usage.partial) result.partial = true;
     Object.keys(entry.usage.days).forEach(function(hour) {
       var bucket = /^\d{4}-\d{2}-\d{2}T\d{2}:(00|15|30|45)$/.test(hour) ? new Date(hour + ':00Z') : null;
       var day = bucket && isFinite(bucket.getTime()) ? localDay(bucket) : hour;
@@ -52,7 +99,7 @@ function calculate(hosts, prices, now) {
           var count = Math.max(0, Number(tokens.input) || 0) + Math.max(0, Number(tokens.output) || 0);
           if (provider === 'claude') count += Math.max(0, Number(tokens.cache_read) || 0) + Math.max(0, Number(tokens.cache_write_5m) || 0) + Math.max(0, Number(tokens.cache_write_1h) || 0);
           result.unpricedTokens[key] = (result.unpricedTokens[key] || 0) + count;
-          result.partial = true; return;
+          if (!entry.historyOnly) result.partial = true; return;
         }
         var cost = provider === 'claude' ? n('input')*rate.input + n('output')*rate.output + n('cache_read')*rate.cache_read + n('cache_write_5m')*rate.cache_write_5m + n('cache_write_1h')*rate.cache_write_1h : Math.max(0,n('input')-n('cached_input'))*rate.input + n('cached_input')*rate.cached_input + n('output')*rate.output;
         cost /= 1000000;
@@ -62,6 +109,7 @@ function calculate(hosts, prices, now) {
         });
       });
     });
+    if (entry.historyOnly) row.status = 'history · ' + money(row.totals.today) + '  /  ' + money(row.totals.seven) + '  /  ' + money(row.totals.thirty);
   });
   result.unpriced = Object.keys(unknown).sort(function(a, b) { return result.unpricedTokens[b] - result.unpricedTokens[a] || a.localeCompare(b); });
   if (result.unpriced.length > 12) {
@@ -74,4 +122,4 @@ function calculate(hosts, prices, now) {
   }
   return result;
 }
-if (typeof module !== 'undefined') module.exports = {calculate:calculate, priceFor:priceFor, money:money, localDay:localDay};
+if (typeof module !== 'undefined') module.exports = {calculate:calculate, entriesFor:entriesFor, priceFor:priceFor, money:money, localDay:localDay, hasDays:hasDays, sameContent:sameContent, preferredUsage:preferredUsage};

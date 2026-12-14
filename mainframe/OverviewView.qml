@@ -74,6 +74,9 @@ Item {
           readonly property real minimumHeight: StorageModel.cardNeed(disks.length, root.wide)
           function layoutFailures() {
             var failures = []
+            if (header.x + header.width > header.parent.width + 1 || uptime.truncated || uptime.paintedWidth > uptime.width + 1 ||
+                uptime.x + uptime.width > header.width + 1 || header.childrenRect.x + header.childrenRect.width > header.width + 1) failures.push("header bounds")
+            if (modelData.pending) return failures
             if (width > root.width + 1 || height < minimumHeight - 1 || body.y + body.height > body.parent.height + 1) failures.push("card bounds")
             if (cpuColumn.x + cpuColumn.width > body.width + 1 || cpuColumn.y + cpuColumn.height > body.height + 1) failures.push("cpu column bounds")
             if (cpuRow.x + cpuRow.width > cpuColumn.width + 1 || cpuRow.y + cpuRow.height > cpuColumn.height + 1) failures.push("cpu row bounds")
@@ -101,15 +104,18 @@ Item {
           ColumnLayout {
             anchors.fill: parent; anchors.margins: 12; spacing: 7
             RowLayout {
+              id: header
+              objectName: "overview-header"
               Layout.fillWidth: true
               Rectangle {
                 width: 8; height: 8; radius: 4; color: card.modelData.status === 'connected' ? root.accent : root.mutedInk
                 opacity: pulse.item ? pulse.item.opacity : 1
                 Loader { id: pulse; objectName: "cyber-dot-loader"; active: root.visible && root.cyberStyle && root.cyberStyle.windowActive && root.cyberStyle.pulsingStatusDots; sourceComponent: Cyber.Pulse { sampleTick: root.cyberStyle.sampleTick } }
               }
-              Text { objectName: 'overview-title'; text: Agents.safeHelp(card.modelData.name); color: root.ink; textFormat: Text.PlainText; font.family: root.cyberStyle && root.cyberStyle.displayFont ? root.cyberStyle.fontFamily : 'monospace'; font.pixelSize: 15; font.bold: true; elide: Text.ElideRight; Layout.fillWidth: true }
+              Text { objectName: 'overview-title'; text: Agents.safeHelp(card.modelData.name); color: root.ink; textFormat: Text.PlainText; font.family: root.cyberStyle && root.cyberStyle.displayFont ? root.cyberStyle.fontFamily : 'monospace'; font.pixelSize: 15; font.bold: true; elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0 }
               Text { objectName: 'overview-badge'; textFormat: Text.PlainText; text: card.modelData.badge || ''; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 12 }
-              Text { textFormat: Text.PlainText; text: card.modelData.status || 'idle'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 12 }
+              Text { id: uptime; objectName: 'overview-uptime'; textFormat: Text.PlainText; text: card.v && card.v.uptimeText ? card.v.uptimeText : ''; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 12 }
+              Text { objectName: 'overview-status'; textFormat: Text.PlainText; text: Agents.safeHelp(card.modelData.statusText || (card.modelData.pending ? '' : (card.modelData.status || 'idle'))); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 12; elide: Text.ElideRight; Layout.maximumWidth: Math.max(100, header.width * 0.3) }
               Text {
                 id: storageLink
                 objectName: "overview-storage-open"
@@ -120,6 +126,7 @@ Item {
             }
             GridLayout {
               id: body
+              visible: !card.modelData.pending
               Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumWidth: 0
               columns: root.wide ? 3 : 2; columnSpacing: 20; rowSpacing: 7
               ColumnLayout {
@@ -207,6 +214,15 @@ Item {
                 }
                 Item { Layout.fillHeight: true; Layout.minimumHeight: 0; Layout.preferredHeight: 0 }
               }
+            }
+            ColumnLayout {
+              objectName: "overview-pending"
+              visible: card.modelData.pending === true
+              Layout.fillWidth: true; Layout.fillHeight: true; spacing: 5
+              Item { Layout.fillHeight: true }
+              Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; textFormat: Text.PlainText; text: Agents.safeHelp(card.modelData.name) + ' is not set up yet'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 14; wrapMode: Text.WordWrap }
+              Text { objectName: 'overview-pending-detail'; Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; textFormat: Text.PlainText; text: Agents.safeHelp(card.modelData.detail || 'Mainframe will show it as soon as it answers over SSH.'); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight }
+              Item { Layout.fillHeight: true }
             }
           }
           MouseArea { anchors.fill: parent; z: -1; onClicked: root.openMachine(card.modelData.index) }

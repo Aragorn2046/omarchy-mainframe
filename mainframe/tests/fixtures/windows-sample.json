@@ -1,0 +1,334 @@
+{
+  "t_ms": 1797200000000,
+  "mono_ms": 8400,
+  "host": "windows-host",
+  "os": "windows",
+  "kernel": "10.0.26100.1000",
+  "os_name": "Windows 11 Pro 24H2",
+  "collector": "win-1",
+  "uptime_s": 293760,
+  "battery": null,
+  "cpu": {
+    "total": {
+      "user": 130,
+      "nice": 0,
+      "system": 70,
+      "idle": 640,
+      "iowait": 0,
+      "irq": 0,
+      "softirq": 0,
+      "steal": 0,
+      "guest": 0,
+      "guestNice": 0
+    },
+    "cores": [
+      {
+        "user": 115,
+        "nice": 0,
+        "system": 55,
+        "idle": 670,
+        "iowait": 0,
+        "irq": 0,
+        "softirq": 0,
+        "steal": 0,
+        "guest": 0,
+        "guestNice": 0
+      },
+      {
+        "user": 117,
+        "nice": 0,
+        "system": 56,
+        "idle": 667,
+        "iowait": 0,
+        "irq": 0,
+        "softirq": 0,
+        "steal": 0,
+        "guest": 0,
+        "guestNice": 0
+      },
+      {
+        "user": 119,
+        "nice": 0,
+        "system": 57,
+        "idle": 664,
+        "iowait": 0,
+        "irq": 0,
+        "softirq": 0,
+        "steal": 0,
+        "guest": 0,
+        "guestNice": 0
+      },
+      {
+        "user": 121,
+        "nice": 0,
+        "system": 58,
+        "idle": 661,
+        "iowait": 0,
+        "irq": 0,
+        "softirq": 0,
+        "steal": 0,
+        "guest": 0,
+        "guestNice": 0
+      },
+      {
+        "user": 123,
+        "nice": 0,
+        "system": 59,
+        "idle": 658,
+        "iowait": 0,
+        "irq": 0,
+        "softirq": 0,
+        "steal": 0,
+        "guest": 0,
+        "guestNice": 0
+      },
+      {
+        "user": 125,
+        "nice": 0,
+        "system": 60,
+        "idle": 655,
+        "iowait": 0,
+        "irq": 0,
+        "softirq": 0,
+        "steal": 0,
+        "guest": 0,
+        "guestNice": 0
+      },
+      {
+        "user": 127,
+        "nice": 0,
+        "system": 61,
+        "idle": 652,
+        "iowait": 0,
+        "irq": 0,
+        "softirq": 0,
+        "steal": 0,
+        "guest": 0,
+        "guestNice": 0
+      },
+      {
+        "user": 129,
+        "nice": 0,
+        "system": 62,
+        "idle": 649,
+        "iowait": 0,
+        "irq": 0,
+        "softirq": 0,
+        "steal": 0,
+        "guest": 0,
+        "guestNice": 0
+      },
+      {
+        "user": 131,
+        "nice": 0,
+        "system": 63,
+        "idle": 646,
+        "iowait": 0,
+        "irq": 0,
+        "softirq": 0,
+        "steal": 0,
+        "guest": 0,
+        "guestNice": 0
+      },
+      {
+        "user": 133,
+        "nice": 0,
+        "system": 64,
+        "idle": 643,
+        "iowait": 0,
+        "irq": 0,
+        "softirq": 0,
+        "steal": 0,
+        "guest": 0,
+        "guestNice": 0
+      },
+      {
+        "user": 135,
+        "nice": 0,
+        "system": 65,
+        "idle": 640,
+        "iowait": 0,
+        "irq": 0,
+        "softirq": 0,
+        "steal": 0,
+        "guest": 0,
+        "guestNice": 0
+      },
+      {
+        "user": 137,
+        "nice": 0,
+        "system": 66,
+        "idle": 637,
+        "iowait": 0,
+        "irq": 0,
+        "softirq": 0,
+        "steal": 0,
+        "guest": 0,
+        "guestNice": 0
+      },
+      {
+        "user": 139,
+        "nice": 0,
+        "system": 67,
+        "idle": 634,
+        "iowait": 0,
+        "irq": 0,
+        "softirq": 0,
+        "steal": 0,
+        "guest": 0,
+        "guestNice": 0
+      },
+      {
+        "user": 141,
+        "nice": 0,
+        "system": 68,
+        "idle": 631,
+        "iowait": 0,
+        "irq": 0,
+        "softirq": 0,
+        "steal": 0,
+        "guest": 0,
+        "guestNice": 0
+      },
+      {
+        "user": 143,
+        "nice": 0,
+        "system": 69,
+        "idle": 628,
+        "iowait": 0,
+        "irq": 0,
+        "softirq": 0,
+        "steal": 0,
+        "guest": 0,
+        "guestNice": 0
+      },
+      {
+        "user": 145,
+        "nice": 0,
+        "system": 70,
+        "idle": 625,
+        "iowait": 0,
+        "irq": 0,
+        "softirq": 0,
+        "steal": 0,
+        "guest": 0,
+        "guestNice": 0
+      }
+    ],
+    "mhz": 4627.5,
+    "core_mhz": [
+      4627.5,
+      4627.5,
+      4627.5,
+      4627.5,
+      4627.5,
+      4627.5,
+      4627.5,
+      4627.5,
+      4627.5,
+      4627.5,
+      4627.5,
+      4627.5,
+      4627.5,
+      4627.5,
+      4627.5,
+      4627.5
+    ],
+    "busy_pct": 23.8
+  },
+  "mem": {
+    "total": 137438953472,
+    "available": 84618297344,
+    "free": 21810380800,
+    "cached": 42278584320,
+    "buffers": 0,
+    "used": 50673172480,
+    "swapTotal": 17179869184,
+    "swapUsed": 2147483648,
+    "swapFree": 15032385536
+  },
+  "disk": {
+    "device": "_Total",
+    "sectors_read": 425578902,
+    "sectors_written": 233687029,
+    "root_used": 650000000000,
+    "root_total": 2000000000000
+  },
+  "filesystems": [
+    {
+      "device": "C:",
+      "mount": "C:\\",
+      "total": 2000000000000,
+      "used": 650000000000,
+      "label": "System"
+    }
+  ],
+  "net": {
+    "ifaces": [
+      {
+        "name": "Ethernet",
+        "rx": 9413231780,
+        "tx": 2833189030
+      },
+      {
+        "name": "vEthernet (Virtual Switch)",
+        "rx": 683742,
+        "tx": 305478
+      }
+    ],
+    "virtual": [
+      "vEthernet (Virtual Switch)"
+    ],
+    "default_iface": "Ethernet"
+  },
+  "gpu": {
+    "present": true,
+    "name": "NVIDIA GeForce RTX 5090",
+    "driver": "590.00",
+    "busy_pct": 42.0,
+    "mhz": 2415.0,
+    "vram_used": 6442450944,
+    "vram_total": 34359738368,
+    "temp_c": 61.0,
+    "power_w": 252.5,
+    "runtime_status": "active"
+  },
+  "temps": {
+    "source": "hwinfo",
+    "package_c": 64.5,
+    "disk_c": 39.0,
+    "liquid_c": 32.0
+  },
+  "procs": {
+    "presented": {
+      "byCpu": [
+        {
+          "name": "vmmemWSL",
+          "text": "12.3%"
+        },
+        {
+          "name": "Code \u00d78",
+          "text": "3.2%"
+        }
+      ],
+      "byMem": [
+        {
+          "name": "Code \u00d78",
+          "text": "4.3%"
+        },
+        {
+          "name": "vmmemWSL",
+          "text": "3.8%"
+        }
+      ]
+    },
+    "sweep_ms": 12.18,
+    "count": 267
+  },
+  "agents_live": {
+    "at": 1797200000000,
+    "sessions": [],
+    "truncated": false,
+    "supported": false
+  }
+}

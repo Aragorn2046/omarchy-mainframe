@@ -108,11 +108,12 @@ class V16Tests(unittest.TestCase):
                 return subprocess.run([sys.executable, str(ROOT / 'config_manager.py'), action], env=env, input=json.dumps(payload) if payload is not None else None, capture_output=True, text=True)
             result = json.loads(run('read').stdout)
             self.assertEqual(result['hosts'], {'hosts': []})
-            self.assertEqual(result['errors'], {'hosts': f'{path}: Invalid machine name'})
+            self.assertEqual(result['errors'], {})
+            self.assertEqual(result['warnings'], {'hosts': 'Skipped 1 invalid host entry'})
             payload = {'kind':'hosts', 'data':{'hosts':[]}}
             refused = run('write', payload)
             self.assertEqual(refused.returncode, 1)
-            self.assertEqual(json.loads(refused.stdout)['error'], f'{path}: Invalid machine name. Fix or move the file before saving, or explicitly replace it.')
+            self.assertEqual(json.loads(refused.stdout)['error'], 'Skipped 1 invalid host entry. Fix the file before saving, or explicitly replace it.')
             self.assertEqual(path.read_text(), '{"hosts":[{}]}')
             payload['replaceInvalid'] = True
             self.assertEqual(run('write', payload).returncode, 0)

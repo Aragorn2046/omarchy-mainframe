@@ -49,13 +49,17 @@ function validRecord(record) {
 function entriesFor(localName, localJev, hosts, remoteJev, options) {
   var name = typeof localName === 'string' && localName ? localName : 'this machine';
   options = object(options) ? options : {};
-  var entries = [{name:name, jev:localJev, last:options.localLast, receivedAt:options.localReceivedAt, connected:options.localOnline !== false,
+  var localUnsupported = options.localLive && options.localLive.live && options.localLive.live.supported === false;
+  var entries = localUnsupported ? [] : [{name:name, jev:localJev, last:options.localLast, receivedAt:options.localReceivedAt, connected:options.localOnline !== false,
     connectedAt:options.localConnectedAt}],
     remote = object(remoteJev) ? remoteJev : {}, sessions = options.sessions, last = options.last || {};
   (Array.isArray(hosts) ? hosts : []).forEach(function(host) {
     if (!object(host)) return;
     var report = own(remote, host.ssh) && object(remote[host.ssh]) ? remote[host.ssh] : null;
     var session = sessions && sessions[host.ssh];
+    var live = options.remoteLive && options.remoteLive[host.ssh];
+    if ((host.pending === true && !(session && session.activated)) || host.os === 'windows' ||
+        (session && session.agentsSupported === false) || (live && live.live && live.live.supported === false)) return;
     var connected = !sessions || !!(session && (session.phase === 'connected' ||
       (session.phase === 'lingering' && session.samples > 0)));
     var current = report && (!sessions || (session && report.generation === session.generation));
@@ -65,7 +69,8 @@ function entriesFor(localName, localJev, hosts, remoteJev, options) {
       jev:connected && current && own(report, 'jev') ? report.jev : undefined,
       last:previous && own(previous, 'jev') ? previous.jev : undefined, receivedAt:report && report.at,
       connected:connected, connectedAt:started && session && started.generation === session.generation ? started.at : undefined};
-    if (candidate.name.toLowerCase() !== name.toLowerCase()) { entries.push(candidate); return; }
+    if (candidate.name.toLowerCase() !== name.toLowerCase()) { candidate.alias = host.ssh; entries.push(candidate); return; }
+    if (localUnsupported) return;
     var existing = entries[0], a = validRecord(existing.jev), b = validRecord(candidate.jev);
     var aPresent = a && existing.jev.present, bPresent = b && candidate.jev.present;
     if ((!existing.connected && candidate.connected) || (existing.connected === candidate.connected &&
