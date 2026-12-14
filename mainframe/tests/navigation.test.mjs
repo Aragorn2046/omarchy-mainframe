@@ -63,7 +63,7 @@ function shortcutBlocks(source) {
 }
 
 function sequences(block) {
-  const list = block.match(/sequences:\s*\[([^\]]*)\]/);
+  const list = block.match(/sequences:\s*(?:shell\.appExiting\s*\?\s*\[\]\s*:\s*)?\[([^\]]*)\]/);
   assert.ok(list, 'Shortcut must declare sequences');
   return [...list[1].matchAll(/"([^"]+)"/g)].map(match => match[1]);
 }
