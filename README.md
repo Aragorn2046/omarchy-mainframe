@@ -293,7 +293,7 @@ print(json.dumps({
 }))
 ```
 
-For command accounts, `percent` is on a 0–100 scale: `55` means 55%. Omarchy collector and usage-file values use fractions from 0–1. The optional `category` is `llm`, `video`, `image`, `voice` or `other`. It is case-insensitive. Without it, Mainframe infers the section from the provider, ID or name.
+For command accounts, `percent` uses a 0–100 scale. Omarchy collectors and usage files use fractions from 0–1. The optional `provider` identifies the Agents section. If the command omits it, Mainframe checks the collector ID. Set `billing` to `api` for a pay-per-token account or `subscription` for a plan. The optional `category` can be `llm`, `video`, `image`, `voice` or `other`.
 
 Records refresh every ten minutes while Mainframe runs. On opening Agents, Omarchy collector records older than one minute also refresh, except for providers covered by a Mainframe account or disabled in the Omarchy agents widget. Press `r` to force a refresh. Existing Omarchy usage files also appear. Unavailable providers are hidden unless enabled in Display settings.
 
@@ -389,10 +389,13 @@ python3 mainframe/config_manager.py refresh
 | Number | Source |
 |---|---|
 | Limit percentages | Provider endpoint through the account collector; unchanged by transcript scanning |
+| Paid allowances | The Claude monthly spend cap and Codex credit balance reported by the same provider probes |
 | Forecasts | Local history of limit percentages |
 | Token bars | Transcripts across reporting hosts |
 | Value at API prices | The same transcript scan, priced at API list rates |
 | Running now | Process scan on each reporting machine |
+
+Agents groups accounts under Anthropic, OpenAI, xAI, Google and Other. Paid allowance rows sit below the plan meters on their account cards. A failed check keeps the last reading and marks it as last known.
 
 When multiple reports match the same meter, Mainframe shows the meter once and names the other reports and their values on the card. Every report grouped on a card must match every other report in that group. A report with local activity keeps its own card and names its meters and the card that shows them. A card named as another visible card's shared-stats partner stays visible and takes priority as the meter's primary card when it covers the matching reports. A match requires the same family and category, the same warning level band, a matching future reset, and fresh readings taken within 15 minutes that agree. Two whole-number readings must match exactly. A whole-number and a fractional reading agree when the whole number is the fractional value rounded or rounded down. Two fractional readings may differ by at most 0.1 percentage point. Older or stale readings stay on their own cards with their age.
 

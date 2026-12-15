@@ -16,6 +16,27 @@ sys.path.insert(0, str(SCRIPT.parent))
 import config_manager
 
 class UsageFilesTest(unittest.TestCase):
+    def test_paid_cache_cannot_displace_a_newer_plan_after_login_switch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / 'cache/mainframe/agents'
+            usage = root / 'state/omarchy/agents/usage'
+            cache.mkdir(parents=True)
+            usage.mkdir(parents=True)
+            old = {'id': 'codex', 'provider': 'codex', 'dir': str(root / '.codex'), 'accountName': 'First',
+                   'updatedAt': '2026-12-15T12:00:05Z', 'limitsStale': True, 'limits': [{'percent': 0.1}],
+                   'paidAllowance': {'state': 'active', 'balance': '42'}}
+            fresh = {**old, 'accountName': 'Second', 'updatedAt': '2026-12-15T12:00:00Z', 'limitsStale': False,
+                     'limits': [{'percent': 0.9}], 'limitsFetchedAt': '2026-12-15T12:00:00Z'}
+            fresh.pop('paidAllowance')
+            (cache / 'codex.json').write_text(json.dumps(old))
+            (usage / 'codex.json').write_text(json.dumps(fresh))
+            env = dict(os.environ, XDG_STATE_HOME=str(root / 'state'), XDG_CACHE_HOME=str(root / 'cache'))
+            result = json.loads(subprocess.check_output([sys.executable, str(SCRIPT)], env=env))
+            row = json.loads(result[0]['raw'])
+            self.assertEqual(row['limits'][0]['percent'], 90)
+            self.assertNotIn('paidAllowance', row)
+
     def test_explicit_invalid_fetch_time_does_not_create_history(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

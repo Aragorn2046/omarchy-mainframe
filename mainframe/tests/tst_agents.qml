@@ -60,32 +60,63 @@ TestCase {
     }
     return null
   }
+  function agentCards() {
+    var cards = [], sections = findChild(view, 'agents-sections-repeater')
+    for (var i = 0; i < sections.count; i++) {
+      var repeater = sections.itemAt(i).cardRepeater
+      for (var j = 0; j < repeater.count; j++) cards.push(repeater.itemAt(j))
+    }
+    return cards
+  }
+  function agentCard(name) {
+    return agentCards().find(function(card) { return card.modelData.name === name })
+  }
   function test_jev_absent_and_account_cards_unchanged() {
     view.rows = [{name:'Alpha account',category:'llm',provider:'claude'}, {name:'Beta account',category:'llm',provider:'codex'}]
-    var section = findChild(view, 'agents-sections-repeater').itemAt(0)
-    compare(section.cardRepeater.count, 2)
+    var sections = findChild(view, 'agents-sections-repeater')
+    compare(sections.count, 2)
     compare(jevCard(), null)
     view.jevData = {present:false}
-    compare(section.cardRepeater.count, 2)
+    compare(sections.count, 2)
     compare(jevCard(), null)
-    compare(section.cardRepeater.itemAt(0).rowIndex, 0)
-    compare(section.cardRepeater.itemAt(1).rowIndex, 1)
+    compare(sections.itemAt(0).cardRepeater.itemAt(0).rowIndex, 0)
+    compare(sections.itemAt(1).cardRepeater.itemAt(0).rowIndex, 1)
     view.jevData = jevSample()
-    compare(section.cardRepeater.count, 3)
+    compare(sections.count, 3)
     verify(jevCard() !== null)
-    compare(section.cardRepeater.itemAt(0).rowIndex, 0)
-    compare(section.cardRepeater.itemAt(1).rowIndex, 1)
+    compare(sections.itemAt(0).cardRepeater.itemAt(0).rowIndex, 0)
+    compare(sections.itemAt(1).cardRepeater.itemAt(0).rowIndex, 1)
     compare(jevCard().rowIndex, -1)
     view.jevData = null
-    compare(section.cardRepeater.count, 2)
+    compare(sections.count, 2)
     tryVerify(function() { return view.checkLayout() === 0 })
+  }
+  function test_paid_allowance_uses_existing_cards_and_only_capped_bars() {
+    var now = Date.now()
+    function row(name, provider, allowance) {
+      allowance.fetched_at = now
+      return Agents.parse(JSON.stringify({name:name, provider:provider, updatedAt:new Date(now).toISOString(), paidAllowance:allowance}), name, now)
+    }
+    view.rows = [row('Account A', 'claude', {state:'cap_reached',spent_minor:1125,cap_minor:1000,exponent:2,currency:'USD'}),
+                 row('Account B', 'claude', {state:'off'}), row('Account C', 'codex', {state:'active',balance:'630.03125',stale:true})]
+    var sections = findChild(view, 'agents-sections-repeater')
+    var cards = sections.itemAt(0).cardRepeater
+    compare(cards.count, 2)
+    var capped = cards.itemAt(0), off = cards.itemAt(1), credits = sections.itemAt(1).cardRepeater.itemAt(0)
+    compare(findChild(capped, 'agents-paid-allowance').text, 'Extra usage · $11.25 / $10.00 · Cap reached')
+    verify(findChild(capped, 'agents-paid-meter').visible)
+    compare(findChild(capped, 'agents-paid-meter').fraction, 1)
+    compare(findChild(off, 'agents-paid-allowance').text, 'Extra usage · Off')
+    verify(!findChild(off, 'agents-paid-meter').visible)
+    compare(findChild(credits, 'agents-paid-allowance').text, 'Credits · 630.03 · Last known')
+    verify(!findChild(credits, 'agents-paid-meter').visible)
   }
   function test_jev_card_content_and_layout() {
     view.rows = []
     verify(findChild(view, 'agents-empty').visible)
     view.jevData = jevSample()
     var section = findChild(view, 'agents-sections-repeater').itemAt(0)
-    compare(section.modelData.heading, 'Language models')
+    compare(section.modelData.heading, 'Other')
     compare(section.cardRepeater.count, 1)
     var card = jevCard()
     verify(card !== null)
@@ -566,9 +597,9 @@ TestCase {
   }
   function test_value_card_follows_agent_sections() {
     var rows = []
-    var categories = ['llm', 'video', 'image', 'voice', 'other']
-    for (var i = 0; i < categories.length; i++)
-      for (var j = 0; j < 3; j++) rows.push({name:categories[i] + j, category:categories[i]})
+    var providers = ['claude', 'codex', 'grok', 'gemini', 'other']
+    for (var i = 0; i < providers.length; i++)
+      for (var j = 0; j < 3; j++) rows.push({name:providers[i] + j, provider:providers[i]})
     view.valueData = {totals:{today:12,seven:65,thirty:240}, providers:{claude:{today:8,seven:42,thirty:150},codex:{today:4,seven:23,thirty:90}}, hosts:[{host:'dawn',totals:{today:12,seven:65,thirty:240}}], unpriced:[], unpricedTokens:{}, partial:false, excluded:0}
     compare(view.checkLayout(), 0)
     view.rows = rows
@@ -601,12 +632,12 @@ TestCase {
     compare(view.valueData.excluded, 0)
     compare(view.valueData.partial, false)
   }
-  function test_video_and_voice_share_space() {
+  function test_provider_sections_share_space() {
     testCase.width = 1750
     var rows = []
-    for (var i = 0; i < 6; i++) rows.push({name:'LLM ' + i, category:'llm', age:''})
-    rows.push({name:'Higgsfield', category:'video', age:''})
-    rows.push({name:'ElevenLabs', category:'voice', age:''})
+    for (var i = 0; i < 6; i++) rows.push({name:'Claude ' + i, provider:'claude', age:''})
+    rows.push({name:'Codex', provider:'codex', age:''})
+    rows.push({name:'Gemini', provider:'gemini', age:''})
     view.rows = rows
     tryVerify(function() { return view.packed.columns === 5 && view.packed.blocks.length === 4 && view.checkLayout() === 0 })
     var video = view.packed.blocks[2].cards[0]
@@ -616,7 +647,7 @@ TestCase {
   }
   function test_band_heading_and_card_alignment() {
     testCase.width = 1600
-    view.rows = [{name:'First', category:'video'}, {name:'Second', category:'voice'}]
+    view.rows = [{name:'First', provider:'claude'}, {name:'Second', provider:'gemini'}]
     tryVerify(function() { return view.packed.columns === 4 && view.packed.blocks.length === 3 && view.checkLayout() === 0 })
     var sections = findChild(view, 'agents-sections-repeater')
     var first = sections.itemAt(0), second = sections.itemAt(1)
@@ -691,7 +722,7 @@ TestCase {
     compare(findChild(repeater.itemAt(0), 'agents-activity-repeater').count, 0)
     view.accountActivity = AccountActivity.build([], [], now)
     compare(findChild(repeater.itemAt(0), 'agents-activity-label').text, 'MESSAGES · 1 DAYS · THIS MACHINE')
-    verify(!findChild(repeater.itemAt(2), 'agents-activity-label').visible)
+    verify(!findChild(agentCard('C'), 'agents-activity-label').visible)
   }
   function test_account_status_and_scope_messages() {
     var now = Date.parse('2026-11-28T12:00:00Z')
@@ -718,9 +749,9 @@ TestCase {
     ],rows,now)
     var repeater = findChild(view, 'agents-cards-repeater')
     compare(findChild(repeater.itemAt(0), 'agents-activity-label').text, 'TOKENS · 6 DAYS (UTC) · ALL MACHINES')
-    compare(findChild(repeater.itemAt(1), 'agents-activity-label').text, 'TOKENS · 2 DAYS (UTC) · ALL MACHINES')
+    compare(findChild(agentCard('C'), 'agents-activity-label').text, 'TOKENS · 2 DAYS (UTC) · ALL MACHINES')
     compare(findChild(repeater.itemAt(0), 'agents-activity-repeater').count, 6)
-    compare(findChild(repeater.itemAt(1), 'agents-activity-repeater').count, 2)
+    compare(findChild(agentCard('C'), 'agents-activity-repeater').count, 2)
 
   }
   function test_fleet_alias() {
@@ -840,9 +871,9 @@ TestCase {
     view.rows = rows
     view.accountActivity = AccountActivity.build([{host:'Day',local:true,usage:{accounts:{'2026-11-28T12':accounts},partial:true}}],rows,now)
     compare(view.accountActivity.providerDates.codex.length, 0)
-    var repeater = findChild(view, 'agents-cards-repeater'), seen = 0
-    for (var i = 0; i < repeater.count; i++) {
-      var card = repeater.itemAt(i), mark = findChild(card, 'agents-account-incomplete')
+    var cards = agentCards(), seen = 0
+    for (var i = 0; i < cards.length; i++) {
+      var card = cards[i], mark = findChild(card, 'agents-account-incomplete')
       verify(mark.visible); compare(mark.text, 'incomplete: Day')
       if (card.modelData.provider === 'codex') { seen++; verify(!card.showActivity); compare(findChild(card, 'agents-activity-repeater').count, 0) }
       else verify(card.showActivity)
@@ -857,10 +888,10 @@ TestCase {
     var accounts = {}; accounts[a] = {input:10}; accounts[x] = {input:20}
     view.rows = rows
     view.accountActivity = AccountActivity.build([{host:'Here',local:true,usage:{accounts:{'2026-11-28T12':accounts}}},{host:'Away',usage:{accounts:{}}}],rows,now)
-    var repeater = findChild(view, 'agents-cards-repeater')
-    compare(repeater.count, rows.length)
-    for (var i = 0; i < repeater.count; i++) {
-      var card = repeater.itemAt(i)
+    var cards = agentCards()
+    compare(cards.length, rows.length)
+    for (var i = 0; i < cards.length; i++) {
+      var card = cards[i]
       verify(card.modelData.name.toLowerCase().indexOf('all accounts') < 0)
       compare(card.objectName, 'agents-card')
       var absent = ['agents-fleet-summary','agents-fleet-footer','agents-codex-scope','agents-account-partial']
@@ -903,7 +934,7 @@ TestCase {
               activity:[{date:'today', count:activityCount}, {date:'yesterday', count:10}]}
     }
     view.rows = [row(25, 1, 2)]
-    var card = findChild(view, 'agents-cards-repeater').itemAt(0)
+    var card = agentCard('Agent')
     var limits = findChild(card, 'agents-limits-repeater')
     var models = findChild(card, 'agents-models-repeater')
     var activity = findChild(card, 'agents-activity-repeater')
@@ -1018,7 +1049,7 @@ TestCase {
     var old = record('grok', 'Grok', 26, now-3.3*86400000, {limitsStale:true})
     var longName = record('extra', 'Grok reporter with a long descriptive name that wraps inside the card', 30.9, now-59000)
     view.rows = [build, bot, old, longName]
-    var card = findChild(view, 'agents-cards-repeater').itemAt(0)
+    var card = agentCard('Grok Build')
     compare(card.modelData.name, 'Grok Build')
     compare(card.rowIndex, 0)
     compare(card.limits.length, 2)
@@ -1032,7 +1063,7 @@ TestCase {
     verify(note.text.indexOf('Cursor') < 0)
     var originalCards = findChild(view, 'agents-cards-repeater')
     compare(originalCards.count, 2)
-    var oldCard = originalCards.itemAt(1)
+    var oldCard = agentCard('Grok')
     compare(oldCard.modelData.name, 'Grok')
     compare(findChild(oldCard, 'agents-meter-age').text, 'Last reading 3 d ago on this machine')
     compare(findChild(oldCard, 'agents-limit-percent').text, '≈26% · old')
@@ -1052,7 +1083,7 @@ TestCase {
     view.rows = [wideBuild, bot, local]
     var cards = findChild(view, 'agents-cards-repeater')
     compare(cards.count, 2)
-    var retained = cards.itemAt(1)
+    var retained = agentCard('Grok')
     compare(retained.rowIndex, 2)
     compare(retained.limits.length, 0)
     compare(findChild(retained, 'agents-meter-folded').text, 'Daily, Monthly: same meter as Grok Build (shown there)')
@@ -1067,11 +1098,11 @@ TestCase {
     view.rows = [owner, shared]
     var cards = findChild(view, 'agents-cards-repeater')
     compare(cards.count, 2)
-    var card = cards.itemAt(1)
+    var card = agentCard('Grok Bot')
     compare(card.modelData.name, 'Grok Bot')
     compare(findChild(card, 'agents-shared-stats').text, 'Local stats shared with Grok Build')
     view.rows = Agents.visible([owner, shared], false)
-    compare(findChild(cards.itemAt(1), 'agents-shared-stats').text, 'Local stats shared with Grok Build')
+    compare(findChild(agentCard('Grok Bot'), 'agents-shared-stats').text, 'Local stats shared with Grok Build')
     tryVerify(function() { return view.checkLayout() === 0 })
   }
 
@@ -1147,13 +1178,8 @@ TestCase {
     var reporter = record({id:'grokbot', name:'Grok Bot', limitsFetchedAt:now, limits:[{label:'Weekly',percent:30,resetsAt:reset}]})
     var consumer = record({id:'grokconsumer', name:'Grok Consumer', todayPrompts:1, sharedStatsWith:'Cursor'})
     view.rows = Agents.visible([owner, reporter, consumer], false)
-    var cards = findChild(view, 'agents-cards-repeater')
-    compare(cards.count, 2)
-    var shared = null, partner = null
-    for (var i = 0; i < cards.count; i++) {
-      if (cards.itemAt(i).modelData.name === 'Grok Consumer') shared = cards.itemAt(i)
-      if (cards.itemAt(i).modelData.name === 'Grok Build') partner = cards.itemAt(i)
-    }
+    compare(agentCards().length, 2)
+    var shared = agentCard('Grok Consumer'), partner = agentCard('Grok Build')
     verify(partner !== null)
     compare(partner.limits.length, 1)
     compare(findChild(partner, 'agents-meter-reports').text, 'Same meter also reported by Grok Bot (30%)')

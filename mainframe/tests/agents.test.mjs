@@ -191,11 +191,13 @@ test('sections group providers and sort the exact cards', () => {
     {name:'ElevenLabs', id:'bob-elevenlabs'}, {name:'Unknown', id:'mystery'},
     {name:'Codex', provider:'codex'}, {name:'Higgsfield', id:'bob-higgsfield'},
     {name:'Image custom', category:'ImAgE'}, {name:'alice@', provider:'claude'},
+    {name:'A API', provider:'command', collectorProvider:'gemini', billing:'api'},
+    {name:'B subscription', provider:'gemini', id:'gemini-api-plan', billing:'subscription'},
   ];
   const sections = A.sections(records.map(record => A.parse(JSON.stringify(record), 'fixture', now)));
-  assert.deepEqual(sections.map(section => section.heading), ['Language models', 'Video', 'Image', 'Voice', 'Other']);
+  assert.deepEqual(sections.map(section => section.heading), ['Anthropic', 'OpenAI', 'xAI', 'Google', 'Other']);
   assert.deepEqual(sections.map(section => section.cards.map(card => card.name)), [
-    ['alice@', 'bob@', 'Codex', 'Grok'], ['Higgsfield'], ['Image custom'], ['ElevenLabs'], ['Unknown']
+    ['alice@', 'bob@'], ['Codex'], ['Grok'], ['B subscription', 'A API'], ['ElevenLabs', 'Higgsfield', 'Image custom', 'Unknown']
   ]);
   assert.equal(A.category({provider:'unknown', id:'user-higgsfield', name:'Claude'}), 'video');
   assert.equal(A.category({provider:'Claude', category:'VOICE'}), 'voice');
