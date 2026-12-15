@@ -30,6 +30,7 @@ USAGE_MAX_AGE_MS = 8 * 24 * 60 * 60 * 1000
 USAGE_HISTORY_MAX_AGE_MS = 31 * 24 * 60 * 60 * 1000
 USAGE_WRITE_INTERVAL_MS = 5 * 60 * 1000
 COLLECT_TIMEOUT = 60
+CODEX_COLLECT_TIMEOUT = 120
 COLLECT_MAX_BYTES = 2_000_000
 UPDATER_TIMEOUT = 120
 
@@ -429,12 +430,29 @@ def write(kind, data, replace_invalid=False):
         if os.path.exists(tmp): os.unlink(tmp)
 
 
-def collect(account):
+def collect(account, automatic=False, force=False):
     # Refresh and the settings test may be requested at the same time.
     CACHE.mkdir(parents=True, exist_ok=True)
     with open(CACHE / '.collector.lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return _collect(account)
+        success = _collect(account, automatic, force)
+        if not success and account.get('provider') in ('claude', 'codex') and ID.fullmatch(account.get('id', '')):
+            path = CACHE / (account['id'] + '.json')
+            try:
+                previous = json.loads(path.read_text(encoding='utf-8'))
+                if previous.get('configHash') == config_hash(account):
+                    rows = [previous, *previous.get('automaticAccounts', [])]
+                    dirty = False
+                    for row in rows:
+                        if isinstance(row.get('paidAllowance'), dict):
+                            row['paidAllowance']['stale'] = True
+                            row['limitsStale'] = True
+                            dirty = True
+                    if dirty:
+                        write_account(path, previous)
+            except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+                pass
+        return success
 
 
 def config_hash(account):
@@ -448,21 +466,76 @@ def resolve_omarchy_executable(exe):
     return str(candidate) if candidate and candidate.is_file() else shutil.which(exe)
 
 
-def _collect(account):
+def automatic_accounts(data, provider):
+    records = []
+    entries = data.pop('accounts', None)
+    if not isinstance(entries, list):
+        return records
+    for entry in entries[:32]:
+        if not isinstance(entry, dict) or not isinstance(entry.get('id'), str) or not ID.fullmatch(entry['id']):
+            continue
+        if entry.get('active'):
+            if isinstance(entry.get('label'), str) and entry['label']:
+                data['name'] = entry['label']
+            continue
+        ident = entry['id']
+        if not ident.startswith(provider + '-'):
+            ident = provider + '-' + ident
+        record = {'id': ident, 'name': entry.get('label') or ident, 'provider': provider,
+                  'tierLabel': entry.get('plan'), 'limits': entry.get('limits', []),
+                  'limitsStale': entry.get('stale') is True, 'limitsFetchedAt': entry.get('fetchedAt'),
+                  'updatedAt': data.get('updatedAt'), 'hasLocalStats': False,
+                  'usageStatusText': entry.get('usageStatusText'), 'authHelpText': entry.get('authHelpText')}
+        if entry.get('paidAllowance'):
+            record['paidAllowance'] = entry['paidAllowance']
+        if entry.get('paidOwner'):
+            record['paidOwner'] = entry['paidOwner']
+        if entry.get('mainframeDir'):
+            record['dir'] = entry['mainframeDir']
+        if entry.get('email'):
+            record['accountName'] = entry['email']
+        records.append(record)
+    return records
+
+
+def write_account(target, data):
+    fd, tmp = tempfile.mkstemp(prefix='.' + target.stem + '-', dir=target.parent)
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            json.dump(data, stream)
+        os.replace(tmp, target)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def _collect(account, automatic=False, force=False):
     validate('accounts', {'accounts': [account]})
     env = os.environ.copy()
     provider = account['provider']
+    timeout = COLLECT_TIMEOUT
     if provider == 'command':
         argv = account['command']
     else:
         exe = 'omarchy-agent-usage-' + provider
-        argv = [resolve_omarchy_executable(exe) or exe]
-        env['CLAUDE_CONFIG_DIR' if provider == 'claude' else 'CODEX_HOME'] = os.path.abspath(os.path.expanduser(account['dir']))
+        helper = resolve_omarchy_executable(exe)
+        argv = [helper or exe]
+        if helper:
+            mode = 'automatic' if automatic else 'configured'
+            argv = [sys.executable, str(Path(__file__).with_name('paid_allowance.py')), provider,
+                    helper, str(CACHE / account['id'] / 'paid-allowances'), mode, 'force' if force else 'normal']
+            if provider == 'codex':
+                timeout = CODEX_COLLECT_TIMEOUT
+        home = Path(account['dir']).expanduser().resolve()
+        if provider == 'claude' and home == (Path.home() / '.claude').resolve():
+            env.pop('CLAUDE_CONFIG_DIR', None)
+        else:
+            env['CLAUDE_CONFIG_DIR' if provider == 'claude' else 'CODEX_HOME'] = str(home)
         env['XDG_CACHE_HOME'] = str(CACHE / account['id'])
     try:
         proc = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
         try:
-            deadline = time.monotonic() + COLLECT_TIMEOUT
+            deadline = time.monotonic() + timeout
             output = bytearray(COLLECT_MAX_BYTES + 1)
             used = 0
             with selectors.DefaultSelector() as selector:
@@ -488,15 +561,31 @@ def _collect(account):
         if proc.returncode != 0: raise ValueError('Invalid collector output')
         data = json.loads(output)
         if not isinstance(data, dict): raise ValueError('Expected a JSON record')
+        target = CACHE / (account['id'] + '.json')
+        if automatic and not target.exists() and not ('paidAllowance' in data or data.get('accounts')):
+            return True
+        if provider in ('claude', 'codex') and data.get('paidCollector') is not True:
+            try:
+                previous = json.loads(target.read_text(encoding='utf-8'))
+            except (OSError, ValueError, RecursionError):
+                previous = {}
+            if isinstance(previous, dict) and previous.get('configHash') == config_hash(account):
+                previous_rows = [previous, *previous.get('automaticAccounts', [])]
+                if any(isinstance(row, dict) and row.get('paidAllowance') for row in previous_rows):
+                    # The older helper did not check allowances. Keep the paired
+                    # last reading and mark the failed refresh in collect().
+                    return False
+        reported = data.pop('collectorProvider', data.get('provider'))
+        if provider == 'command' and isinstance(reported, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,32}', reported):
+            data['collectorProvider'] = reported
         data.update({'name': account['name'], 'id': account['id'], 'provider': provider, 'configHash': config_hash(account)})
         if provider != 'command': data['dir'] = os.path.realpath(os.path.expanduser(account['dir']))
+        if automatic:
+            data['automaticAccounts'] = automatic_accounts(data, provider)
+            if active_dir := data.pop('mainframeDir', None):
+                data['dir'] = active_dir
         CACHE.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix='.' + account['id'] + '-', dir=CACHE)
-        try:
-            with os.fdopen(fd, 'w') as f: json.dump(data, f)
-            os.replace(tmp, CACHE / (account['id'] + '.json'))
-        finally:
-            if os.path.exists(tmp): os.unlink(tmp)
+        write_account(target, data)
         return True
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
         return False
@@ -601,7 +690,28 @@ def refresh(force=False):
     success = True
     any_account_succeeded = False
     accounts = read('accounts')['accounts']
-    for account in accounts:
+    configured = {account['provider'] for account in accounts} | {account['id'] for account in accounts}
+    disabled = disabled_omarchy_agents()
+    automatic = [{'id': provider, 'name': provider.capitalize(), 'provider': provider, 'dir': '~/.' + provider}
+                 for provider in ('claude', 'codex') if provider not in configured | disabled
+                 and (resolve_omarchy_executable('omarchy-agent-usage-' + provider) or
+                      (CACHE / (provider + '.json')).is_file())]
+    # Discard only previously generated automatic bundles when they no longer
+    # apply. The updater continues supplying ordinary Omarchy reports.
+    if CACHE.is_dir():
+        with (CACHE / '.collector.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for provider in ('claude', 'codex'):
+                if provider not in configured | disabled:
+                    continue
+                path = CACHE / (provider + '.json')
+                try:
+                    record = json.loads(path.read_text(encoding='utf-8'))
+                    if record.get('provider') == provider and 'automaticAccounts' in record:
+                        path.unlink()
+                except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+                    pass
+    for account in accounts + automatic:
         path = CACHE / (account['id'] + '.json')
         try:
             stamp = path.stat().st_mtime
@@ -612,9 +722,17 @@ def refresh(force=False):
                 stamp = datetime.datetime.fromisoformat(updated.replace('Z', '+00:00')).timestamp()
             fresh = ('configHash' not in cached or cached['configHash'] == config_hash(account)) and 0 <= time.time() - stamp < 60
         except (OSError, ValueError, TypeError, AttributeError, RecursionError): fresh = False
-        account_success = collect(account) if force or not fresh else True
-        success = success and account_success
-        any_account_succeeded = any_account_succeeded or account_success
+        is_automatic = account in automatic
+        if force or not fresh:
+            if is_automatic or (force and account['provider'] != 'command'):
+                account_success = collect(account, automatic=is_automatic, force=force)
+            else:
+                account_success = collect(account)
+        else:
+            account_success = True
+        if not is_automatic:
+            success = success and account_success
+            any_account_succeeded = any_account_succeeded or account_success
     updater_success = refresh_omarchy(accounts, force)
     # Updater failure is fatal only when no Mainframe account succeeded; account failures remain failures.
     return success and (updater_success or any_account_succeeded)

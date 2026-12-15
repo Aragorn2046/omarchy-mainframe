@@ -98,6 +98,47 @@ function readingAge(t, now) {
   if (mins < 1440) return Math.floor(mins / 60) + ' h';
   return Math.floor(mins / 1440) + ' d';
 }
+function paidAllowance(d, now) {
+  var a = d.paidAllowance;
+  if (!a || typeof a !== 'object' || Array.isArray(a)) return null;
+  var provider = d.provider || String(d.id || '').split('-')[0];
+  var state = a.state, text = '', fraction = null;
+  var stamp = fetchTime(a.fetched_at, now);
+  var stale = a.stale === true || stamp === null || now - stamp > 7200000;
+  var critical = state === 'cap_reached' || state === 'blocked';
+  function amount(minor) {
+    if (typeof minor !== 'number' || !isFinite(minor) || minor < 0) return '';
+    var code = a.currency;
+    var symbol = ({USD:'$', EUR:'€', GBP:'£'})[code] || code + ' ';
+    return symbol + (minor / Math.pow(10, a.exponent)).toFixed(a.exponent);
+  }
+  function credits(value) {
+    return typeof value === 'string' && /^\d{1,12}(?:\.\d{1,16})?$/.test(value) ? Number(value) : null;
+  }
+  if (provider === 'claude') {
+    var states = {off:'Off', active:'Active', cap_reached:'Cap reached', blocked:'Blocked until reset'};
+    if (!Object.prototype.hasOwnProperty.call(states, state)) return null;
+    var spent = '', cap = '';
+    if (state !== 'off' && typeof a.currency === 'string' && /^[A-Z]{3}$/.test(a.currency) &&
+        [0,1,2,3,4].indexOf(a.exponent) >= 0) {
+      spent = amount(a.spent_minor); cap = amount(a.cap_minor);
+      if (spent && cap && a.cap_minor > 0) fraction = Math.min(1, a.spent_minor / a.cap_minor);
+    }
+    text = 'Extra usage · ' + (spent ? spent + (cap ? ' / ' + cap : '') + ' · ' : '') + states[state];
+  } else if (provider === 'codex') {
+    if (state === 'unlimited') text = 'Credits · Unlimited';
+    else if (state === 'none') text = 'Credits · None';
+    else if (state === 'active') {
+      var balance = credits(a.balance), creditCap = credits(a.credit_cap);
+      if (balance === null) return null;
+      text = 'Credits · ' + balance.toFixed(2) + (creditCap ? ' / ' + creditCap.toFixed(2) : '');
+      if (creditCap) fraction = Math.min(1, balance / creditCap);
+    } else return null;
+  } else return null;
+  var resetAt = Date.parse(a.resets_at);
+  return {text:text + (stale ? ' · Last known' : ''), fraction:fraction, critical:critical && !stale,
+    muted:stale || state === 'off' || state === 'none', reset:isFinite(resetAt) ? 'Reset ' + new Date(resetAt).toLocaleString() : ''};
+}
 function parse(text, filename, now) {
   var d; try { d = JSON.parse(text); if (!d || typeof d !== 'object' || Array.isArray(d)) throw 0; }
   catch (e) { return { name: safeHelp(filename) || 'Agent', unavailable: true, broken: true, age: '', stale: false, limits: [], models: [], activity: [] }; }
@@ -124,7 +165,8 @@ function parse(text, filename, now) {
   models.sort(function(a,b) { return a.name.localeCompare(b.name); });
   var unavailable = d.ready === false || /unavailable|sign[ -]?in|not configured/i.test(String(d.usageStatusText || '')) || (!(Array.isArray(d.limits) && d.limits.length) && !d.modelUsage && !d.todayTokensByModel && !d.todayTotalTokens && !d.todayPrompts && !d.todaySessions && !(Array.isArray(d.recentDays) && d.recentDays.length));
   var hasToday = number(d.todayPrompts) || number(d.todaySessions) || number(d.todayTotalTokens) || (Array.isArray(d.recentDays) && d.recentDays.some(function(day) { return day && number(day.messageCount); }));
-  return {accountKeys:Array.isArray(d.accountKeys) ? d.accountKeys.filter(function(key) { return typeof key === 'string' && /^(claude|codex):(id|email|dir):[0-9a-f]{16}$/.test(key); }).slice(0, 8) : [], accountKeysStatus:['ok', 'no-identity', 'identity-too-large', 'identity-unreadable'].indexOf(d.accountKeysStatus) >= 0 ? d.accountKeysStatus : '', category:category(d), showLocalStats:d.hasLocalStats !== false || !!hasToday, id:safeHelp(d.id), provider:safeHelp(d.provider), dir:safeHelp(d.dir), updatedAt:d.updatedAt || '', unavailable:unavailable, name:displayName(d) || safeHelp(d.id) || safeHelp(filename) || 'Agent', rawName:safeHelp(d.name), tier:safeHelp(d.tierLabel), broken:false, age:updated.text, stale:updated.stale, meterAt:meterAt, meterStale:meterStale, meterAge:meterAge, meterSource:safeHelp(d.meterSource).slice(0, 40), limits:limits, models:models, activity:activity(d.recentDays, now), prompts:number(d.todayPrompts), sessions:number(d.todaySessions), tokens:number(d.todayTotalTokens), status:safeHelp(d.usageStatusText), help:(d.usageStatusText || unavailable || !limits.length) ? safeHelp(d.authHelpText) : '', sharedStatsWith:safeHelp(d.sharedStatsWith), sharedProjectsFolder:d.sharedProjectsFolder === true};
+  var paid = paidAllowance(d, now);
+  return {paidAllowance:paid, providerGroup:providerGroup(d), apiBilling:apiBilling(d), accountKeys:Array.isArray(d.accountKeys) ? d.accountKeys.filter(function(key) { return typeof key === 'string' && /^(claude|codex):(id|email|dir):[0-9a-f]{16}$/.test(key); }).slice(0, 8) : [], accountKeysStatus:['ok', 'no-identity', 'identity-too-large', 'identity-unreadable'].indexOf(d.accountKeysStatus) >= 0 ? d.accountKeysStatus : '', category:category(d), showLocalStats:d.hasLocalStats !== false || !!hasToday, id:safeHelp(d.id), provider:safeHelp(d.provider), dir:safeHelp(d.dir), updatedAt:d.updatedAt || '', unavailable:unavailable && !paid, name:displayName(d) || safeHelp(d.id) || safeHelp(filename) || 'Agent', rawName:safeHelp(d.name), tier:safeHelp(d.tierLabel), broken:false, age:updated.text, stale:updated.stale, meterAt:meterAt, meterStale:meterStale, meterAge:meterAge, meterSource:safeHelp(d.meterSource).slice(0, 40), limits:limits, models:models, activity:activity(d.recentDays, now), prompts:number(d.todayPrompts), sessions:number(d.todaySessions), tokens:number(d.todayTotalTokens), status:safeHelp(d.usageStatusText), help:(d.usageStatusText || unavailable || !limits.length) ? safeHelp(d.authHelpText) : '', sharedStatsWith:safeHelp(d.sharedStatsWith), sharedProjectsFolder:d.sharedProjectsFolder === true};
 }
 function percent(n) { if (n == null || !isFinite(n)) return '—'; return (n > 0 && n < 1 ? Math.max(0.1, Math.round(n * 10) / 10).toFixed(1) : Math.round(n)) + '%'; }
 function reportPercent(n) { return n > 0 && n < 1 ? percent(n) : (Math.round(n * 10) / 10) + '%'; }
@@ -219,6 +261,7 @@ function canFold(card) {
     Array.isArray(card.limits) && card.limits.length > 0;
 }
 function covers(primary, candidate, protectedPartners) {
+  if (apiBilling(primary) !== apiBilling(candidate)) return false;
   return primary.category === candidate.category && family(primary) === family(candidate) &&
     protectedPartners.indexOf(candidate) < 0 && canFold(primary) && canFold(candidate) && candidate.limits.every(function(limit) {
     return primary.limits.some(function(other) { return sameLimit(other, limit, primary.meterAt, candidate.meterAt); });
@@ -284,27 +327,38 @@ function fold(items) {
     return result;
   });
 }
-function provider(item) {
-  var value = String(item.provider || '').toLowerCase();
-  if (!value) value = String(item.id || '').replace(/^\w+-/, '').toLowerCase();
-  if (!value) value = String(item.name || '').toLowerCase();
-  var known = categories.llm;
-  for (var i = 0; i < known.length; i++) if (new RegExp('\\b' + known[i] + '\\b', 'i').test(value)) return known[i];
-  return value;
+function providerGroup(item) {
+  var groups = ['anthropic', 'openai', 'xai', 'google', 'other'];
+  if (groups.indexOf(item.providerGroup) >= 0) return item.providerGroup;
+  var source = String(item.collectorProvider || item.provider || '').toLowerCase();
+  var fields = source && source !== 'command' && source !== 'other' ? [source] : [item.id];
+  for (var i = 0; i < fields.length; i++) {
+    var tokens = String(fields[i] || '').toLowerCase().split(/[^a-z0-9]+/);
+    if (tokens.some(function(t) { return t === 'anthropic' || t === 'claude'; })) return 'anthropic';
+    if (tokens.some(function(t) { return t === 'openai' || t === 'codex'; })) return 'openai';
+    if (tokens.some(function(t) { return t === 'xai' || t === 'grok' || t === 'grokbot' || t === 'supergrok' || t === 'cursor'; })) return 'xai';
+    if (tokens.some(function(t) { return t === 'google' || t === 'gemini' || t === 'agy'; })) return 'google';
+  }
+  return 'other';
+}
+function apiBilling(item) {
+  if (typeof item.apiBilling === 'boolean') return item.apiBilling;
+  if (typeof item.billing === 'string') return item.billing === 'api';
+  return /(^|[^a-z0-9])api([^a-z0-9]|$)/i.test([item.collectorProvider, item.provider, item.id].join(' ')) ||
+    /^(?:api|pay.per.token)\b/i.test(String(item.tierLabel || ''));
 }
 function sections(items) {
-  var labels = [['llm','Language models'],['video','Video'],['image','Image'],['voice','Voice'],['other','Other']];
+  var labels = [['anthropic','Anthropic'],['openai','OpenAI'],['xai','xAI'],['google','Google'],['other','Other']];
+  function rank(card) {
+    if (apiBilling(card)) return 2;
+    return card.paidAllowance && !(card.limits || []).length ? 1 : 0;
+  }
   return labels.map(function(pair) {
-    var cards = items.filter(function(item) { return (item.category || 'other') === pair[0]; });
+    var cards = items.filter(function(item) { return providerGroup(item) === pair[0]; });
     cards.sort(function(a,b) {
-      if (pair[0] === 'llm') {
-        var x = provider(a), y = provider(b), rank = function(p) { return p === 'claude' ? 0 : p === 'codex' ? 1 : 2; };
-        var difference = rank(x) - rank(y) || x.localeCompare(y);
-        if (difference) return difference;
-      }
-      return a.name.localeCompare(b.name, undefined, {sensitivity:'base'});
+      return rank(a) - rank(b) || a.name.localeCompare(b.name, undefined, {sensitivity:'base'});
     });
-    return {key:pair[0], heading:pair[1], cards:cards};
+    return {key:pair[0], heading:pair[1], cards:cards, ranks:cards.map(rank)};
   }).filter(function(section) { return section.cards.length > 0; });
 }
 // Place sections in horizontal bands, then pack cards within their columns.
@@ -349,8 +403,12 @@ function pack(blocks, width, options) {
       var block = section.block, start = section.start, last = start + section.span - 1;
       var headingX = starts[start], headingWidth = starts[last] + widths[last] - headingX;
       var cards = [], minColumn = start, maxColumn = last;
-      block.cardHeights.forEach(function(height) {
+      block.cardHeights.forEach(function(height, index) {
         height = number(height);
+        if (block.cardRanks && index > 0 && block.cardRanks[index] !== block.cardRanks[index - 1]) {
+          var nextRow = Math.max.apply(null, skyline.slice(start, last + 1));
+          for (var c = start; c <= last; c++) skyline[c] = nextRow;
+        }
         var chosen = start;
         for (var k = start + 1; k <= last; k++) if (skyline[k] < skyline[chosen]) chosen = k;
         if (block.flowAround && liveColumn >= 0 && skyline[liveColumn] < skyline[chosen]) chosen = liveColumn;

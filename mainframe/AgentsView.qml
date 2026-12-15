@@ -67,7 +67,9 @@ Item {
         var card = section.cardRepeater.itemAt(j)
         heights.push(card ? card.contentHeight : 0)
       }
-      blocks.push({key:section.modelData.key, headingHeight:section.headingItem.implicitHeight, cardHeights:heights, flowAround:i === 0})
+      var ranks = section.modelData.ranks
+      blocks.push({key:section.modelData.key, headingHeight:section.headingItem.implicitHeight, cardHeights:heights,
+                   cardRanks:ranks, flowAround:i === 0 && ranks[0] === ranks[ranks.length - 1]})
     }
     packed = Agents.pack(blocks, scrollView.width)
   }
@@ -230,6 +232,14 @@ Item {
                           Text { id: forecastText; objectName: 'agents-limit-forecast'; textFormat: Text.PlainText; visible: !!modelData.forecast; Layout.minimumWidth: 0; Layout.preferredWidth: Math.min(parent.width, implicitWidth); Layout.maximumWidth: implicitWidth; text: modelData.forecast ? modelData.forecast.text : ''; color: modelData.forecast && modelData.forecast.warn ? root.warning : root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; elide: Text.ElideRight }
                         }
                       }
+                    }
+                    ColumnLayout {
+                      id: paidRow
+                      readonly property var paid: card.modelData.paidAllowance || null
+                      visible: paid !== null; Layout.fillWidth: true; spacing: 3
+                      Text { objectName: 'agents-paid-allowance'; textFormat: Text.PlainText; text: paidRow.paid ? paidRow.paid.text : ''; color: !paidRow.paid || paidRow.paid.muted ? root.mutedInk : paidRow.paid.critical ? root.critical : root.ink; font.family: 'monospace'; font.pixelSize: 11; Layout.fillWidth: true; wrapMode: Text.Wrap }
+                      Meter { objectName: 'agents-paid-meter'; visible: !!paidRow.paid && paidRow.paid.fraction !== null; fraction: paidRow.paid && paidRow.paid.fraction !== null ? paidRow.paid.fraction : 0; cyberStyle: root.cyberStyle; Layout.fillWidth: true; implicitHeight: 6; fill: !paidRow.paid || paidRow.paid.muted ? root.mutedInk : paidRow.paid.critical ? root.critical : root.accent; track: root.track; critical: !!paidRow.paid && paidRow.paid.critical; warningInk: root.ink }
+                      Text { objectName: 'agents-paid-reset'; visible: text !== ''; textFormat: Text.PlainText; text: paidRow.paid ? paidRow.paid.reset : ''; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; Layout.fillWidth: true; wrapMode: Text.Wrap }
                     }
                     Text { objectName: 'agents-meter-reports'; textFormat: Text.PlainText; visible: !!(card.modelData.alsoReportedAs && card.modelData.alsoReportedAs.length); Layout.fillWidth: true; text: 'Same meter also reported by ' + root.reportText(card.modelData.alsoReportedAs); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
                     Text { objectName: 'agents-meter-folded'; textFormat: Text.PlainText; visible: !!card.modelData.meterFoldedInto; Layout.fillWidth: true; text: (card.modelData.meterFoldedLabels || []).join(', ') + ': same meter as ' + (card.modelData.meterFoldedInto || '') + ' (shown there)'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }

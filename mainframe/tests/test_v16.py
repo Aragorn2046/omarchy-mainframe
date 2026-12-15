@@ -146,7 +146,7 @@ class V16Tests(unittest.TestCase):
             (config / 'accounts.json').write_text(json.dumps({'accounts':[account]}))
             path = cache / 'user.json'; path.write_text('{}')
             os.utime(path, (time.time() - 30, time.time() - 30))
-            with patch.object(config_manager, 'CONFIG', config), patch.object(config_manager, 'CACHE', cache), patch.object(config_manager.os, 'nice'), patch.object(config_manager, 'refresh_omarchy', return_value=True), patch.object(config_manager, 'collect') as collect:
+            with patch.object(config_manager, 'CONFIG', config), patch.object(config_manager, 'CACHE', cache), patch.object(config_manager.os, 'nice'), patch.object(config_manager, 'refresh_omarchy', return_value=True), patch.object(config_manager, 'resolve_omarchy_executable', return_value=None), patch.object(config_manager, 'collect') as collect:
                 self.assertIs(config_manager.refresh(), True)
                 collect.assert_not_called()
 
@@ -158,7 +158,7 @@ class V16Tests(unittest.TestCase):
             (config / 'accounts.json').write_text(json.dumps({'accounts':[account]}))
             path = cache / 'user.json'; path.write_text(json.dumps({'configHash':config_manager.config_hash(old)}))
             os.utime(path, (time.time() - 60, time.time() - 60))
-            with patch.object(config_manager, 'CONFIG', config), patch.object(config_manager, 'CACHE', cache), patch.object(config_manager.os, 'nice'), patch.object(config_manager, 'refresh_omarchy', return_value=True):
+            with patch.object(config_manager, 'CONFIG', config), patch.object(config_manager, 'CACHE', cache), patch.object(config_manager.os, 'nice'), patch.object(config_manager, 'refresh_omarchy', return_value=True), patch.object(config_manager, 'resolve_omarchy_executable', return_value=None):
                 self.assertIs(config_manager.refresh(), True)
                 self.assertEqual(json.loads(path.read_text())['configHash'], 'b1d5917ae869b1415b7a79cedb5f2fad6ef84080bffcd8ac0103d2e6a5e88e24')
                 with patch.object(config_manager, 'collect') as collect:

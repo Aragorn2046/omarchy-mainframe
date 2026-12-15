@@ -72,7 +72,8 @@ try:
                     import stat
                     if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode): continue
                     raw = stream.read(256 * 1024 + 1)
-                if len(raw) <= 256 * 1024: records.append({'file': entry.name, 'raw': raw.decode('utf-8'), 'mainframe': True})
+                if len(raw) <= 256 * 1024:
+                    records.append({'file': entry.name, 'raw': raw.decode('utf-8'), 'mainframe': True})
             except (OSError, ValueError, UnicodeError): pass
 except OSError: pass
 finally:
@@ -139,7 +140,14 @@ for item in records:
             item['raw'] = ''
             parsed.append(None)
             continue
-        record = json.loads(item['raw'])
+        record = item.pop('_child') if '_child' in item else json.loads(item['raw'])
+        if item.get('mainframe') and isinstance(record, dict) and isinstance(record.get('automaticAccounts'), list):
+            for child in record['automaticAccounts'][:32]:
+                key = child.get('id') if isinstance(child, dict) else None
+                if isinstance(key, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,72}', key):
+                    # The child has already been parsed and depth-checked with its parent.
+                    child = {k: v for k, v in child.items() if k != 'automaticAccounts'}
+                    records.append({'file': key + '.json', 'raw': json.dumps(child), 'mainframe': True, '_child': child})
         changed = (isinstance(record, dict) and
                    (not item.get('mainframe') or record.get('provider') in ('claude', 'codex')) and
                    normalize_limits(record))
@@ -244,16 +252,98 @@ def freshness(i):
             isinstance(updated, str), updated if stamp is None and isinstance(updated, str) else '',
             bool(records[i].get('mainframe')))
 
+def account_key(provider, kind, value):
+    digest = hashlib.sha256((kind + "\0" + value.strip().lower()).encode('utf-8')).hexdigest()[:16]
+    return provider + ':' + kind + ':' + digest
+
+
+def account_keys(record):
+    d = identity(record)
+    if not d or d.get('provider') not in ('claude', 'codex'):
+        return [], None
+    if not isinstance(record.get('dir'), str) or not record['dir'] or not isinstance(d.get('dir'), str) or not d['dir']:
+        return [], 'no-identity'
+    try:
+        directory = realpath(os.path.expanduser(d['dir']))
+        home = realpath(str(Path.home()))
+        if d['provider'] == 'codex':
+            relative = os.path.relpath(directory, home)
+            value = '~/' + relative if relative != '..' and not relative.startswith('../') else directory
+            return [account_key('codex', 'dir', value)], 'ok'
+        path = os.path.join(directory, '.claude.json')
+        legacy = os.path.join(directory, '.config.json')
+        default_profile = os.path.join(home, '.claude.json')
+        if record.get('paidOwner') and os.path.exists(legacy):
+            path = legacy
+        elif directory == realpath(os.path.join(home, '.claude')) and (not os.path.exists(path) or
+                record.get('paidOwner') and os.path.exists(default_profile)):
+            path = default_profile
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        except FileNotFoundError:
+            return [], 'no-identity'
+        with os.fdopen(fd, 'rb') as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode): return [], 'identity-unreadable'
+            data = stream.read(8 * 1024 * 1024 + 1)
+        if len(data) > 8 * 1024 * 1024: return [], 'identity-too-large'
+        data = json.loads(data)
+        oauth = data.get('oauthAccount') if isinstance(data, dict) else None
+        if not isinstance(oauth, dict): return [], 'no-identity'
+        keys = [account_key('claude', kind, value) for kind, value in
+                (('id', oauth.get('accountUuid')), ('email', oauth.get('emailAddress')))
+                if isinstance(value, str) and value.strip()]
+        return keys, 'ok' if keys else 'no-identity'
+    except (OSError, ValueError, TypeError, UnicodeError, RecursionError):
+        return [], 'identity-unreadable'
+
+
+def same_paid_account(left, right):
+    a, b = left.get('paidOwner'), right.get('paidOwner')
+    if a and b:
+        return a == b
+    names = [entry.get('accountName') for entry in (left, right)]
+    homes = [entry.get('dir') for entry in (identity(left) or {}, identity(right) or {})]
+    return (all(isinstance(name, str) and name.strip() for name in names)
+            and names[0].strip().casefold() == names[1].strip().casefold()
+            and all(isinstance(home, str) and home for home in homes)
+            and realpath(os.path.expanduser(homes[0])) == realpath(os.path.expanduser(homes[1])))
+
+
+def paid_owner_matches(record):
+    owner = record.get('paidOwner')
+    if not isinstance(owner, str) or not owner.startswith('claude:'):
+        return True
+    return owner in account_keys(record)[0]
+
+
+def plan_freshness(i):
+    record = identities[i] or {}
+    fetched = record.get('limitsFetchedAt')
+    if type(fetched) in (int, float):
+        fetched = fetched / 1000 if 0 < fetched < 10**14 else None
+    else:
+        fetched = updated_timestamp(fetched)
+    return (bool(record.get('limits')) and record.get('limitsStale') is not True,
+            fetched if fetched is not None else float('-inf'), *freshness(i))
+
+
 merged = []
 for group in groups.values():
-    winner = max(group, key=freshness)
+    current = [i for i in group if paid_owner_matches(identities[i] or {})]
+    has_paid = any((identities[i] or {}).get('paidAllowance') for i in group)
+    winner = max(current or group, key=plan_freshness if has_paid else freshness)
     item = records[winner].copy()
     raw = parsed[winner].copy() if isinstance(parsed[winner], dict) else None
     configured = [i for i in group if records[i].get('mainframe') and identities[i] is not None]
     if configured and not item.get('mainframe'):
         source = parsed[max(configured, key=freshness)]
         changed = False
-        for key in ('id', 'name', 'provider', 'dir', 'configHash'):
+        names = [entry.get('accountName') for entry in (source, raw)]
+        login_changed = (all(isinstance(name, str) and name.strip() for name in names)
+                         and names[0].strip().casefold() != names[1].strip().casefold())
+        for key in ('id', 'name', 'provider', 'dir', 'configHash', 'collectorProvider', 'billing'):
+            if key == 'name' and login_changed:
+                continue
             if key in source and (key not in raw or raw[key] != source[key]):
                 raw[key] = source[key]
                 changed = True
@@ -263,6 +353,27 @@ for group in groups.values():
             except (ValueError, RecursionError, MemoryError):
                 item['raw'] = ''
                 raw = None
+    if isinstance(raw, dict) and not raw.get('paidAllowance'):
+        paid = [i for i in current if i != winner and records[i].get('mainframe')
+                and (identities[i] or {}).get('paidAllowance') and same_paid_account(parsed[i], parsed[winner])]
+        if paid:
+            source = parsed[max(paid, key=freshness)]
+            raw['paidAllowance'] = source['paidAllowance']
+            if source.get('paidOwner'):
+                raw['paidOwner'] = source['paidOwner']
+            item['raw'] = json.dumps(raw, ensure_ascii=True)
+    if isinstance(raw, dict) and raw.get('paidAllowance') and raw.get('hasLocalStats') is False:
+        label = raw.get('accountName')
+        if isinstance(label, str) and label.strip():
+            same_login = [i for i in group if i != winner and isinstance(parsed[i], dict)
+                          and parsed[i].get('hasLocalStats') is not False and isinstance(parsed[i].get('accountName'), str)
+                          and parsed[i]['accountName'].strip().casefold() == label.strip().casefold()]
+            if same_login:
+                source = parsed[max(same_login, key=freshness)]
+                for key in ('hasLocalStats', 'todayPrompts', 'todaySessions', 'todayTotalTokens', 'recentDays', 'modelUsage', 'todayTokensByModel'):
+                    if key in source:
+                        raw[key] = source[key]
+                item['raw'] = json.dumps(raw, ensure_ascii=True)
     merged.append((item, raw))
 # The default Claude account owns shared projects when its record is present.
 default_dir = realpath(str(Path.home() / '.claude'))
@@ -316,46 +427,6 @@ for item, raw in merged:
     current_shared = {key: raw[key] for key in ('sharedStatsWith', 'sharedProjectsFolder') if key in raw} if isinstance(raw, dict) else {}
     if original_shared != current_shared:
         item['raw'] = json.dumps(raw, ensure_ascii=True)
-def account_key(provider, kind, value):
-    digest = hashlib.sha256((kind + "\0" + value.strip().lower()).encode('utf-8')).hexdigest()[:16]
-    return provider + ':' + kind + ':' + digest
-
-
-def account_keys(record):
-    d = identity(record)
-    if not d or d.get('provider') not in ('claude', 'codex'):
-        return [], None
-    if not isinstance(record.get('dir'), str) or not record['dir'] or not isinstance(d.get('dir'), str) or not d['dir']:
-        return [], 'no-identity'
-    try:
-        directory = realpath(os.path.expanduser(d['dir']))
-        home = realpath(str(Path.home()))
-        if d['provider'] == 'codex':
-            relative = os.path.relpath(directory, home)
-            value = '~/' + relative if relative != '..' and not relative.startswith('../') else directory
-            return [account_key('codex', 'dir', value)], 'ok'
-        path = os.path.join(directory, '.claude.json')
-        if not os.path.exists(path) and directory == realpath(os.path.join(home, '.claude')):
-            path = os.path.join(home, '.claude.json')
-        try:
-            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-        except FileNotFoundError:
-            return [], 'no-identity'
-        with os.fdopen(fd, 'rb') as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode): return [], 'identity-unreadable'
-            data = stream.read(8 * 1024 * 1024 + 1)
-        if len(data) > 8 * 1024 * 1024: return [], 'identity-too-large'
-        data = json.loads(data)
-        oauth = data.get('oauthAccount') if isinstance(data, dict) else None
-        if not isinstance(oauth, dict): return [], 'no-identity'
-        keys = [account_key('claude', kind, value) for kind, value in
-                (('id', oauth.get('accountUuid')), ('email', oauth.get('emailAddress')))
-                if isinstance(value, str) and value.strip()]
-        return keys, 'ok' if keys else 'no-identity'
-    except (OSError, ValueError, TypeError, UnicodeError, RecursionError):
-        return [], 'identity-unreadable'
-
-
 for item, raw in merged:
     if isinstance(raw, dict):
         had_keys = 'accountKeys' in raw or 'accountKeysStatus' in raw
@@ -365,11 +436,14 @@ for item, raw in merged:
             keys, status = account_keys(raw)
         except Exception:
             keys, status = [], 'identity-unreadable'
+        owner = raw.pop('paidOwner', None)
+        if isinstance(owner, str) and owner.startswith('claude:') and owner not in keys:
+            raw.pop('paidAllowance', None)
         if keys:
             raw['accountKeys'] = keys
         if status is not None:
             raw['accountKeysStatus'] = status
-        if keys or status is not None or had_keys:
+        if keys or status is not None or had_keys or owner:
             item['raw'] = json.dumps(raw, ensure_ascii=True)
 
 def _history_number(value):
