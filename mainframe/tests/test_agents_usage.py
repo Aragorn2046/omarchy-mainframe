@@ -1,5 +1,6 @@
 import json
 import datetime
+import hashlib
 import itertools
 import io
 import os
@@ -16,6 +17,32 @@ sys.path.insert(0, str(SCRIPT.parent))
 import config_manager
 
 class UsageFilesTest(unittest.TestCase):
+    def test_newer_anonymous_omarchy_report_keeps_verified_claude_allowance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / 'cache/mainframe/agents'
+            usage = root / 'state/omarchy/agents/usage'
+            profile = root / 'profile'
+            for path in (cache, usage, profile):
+                path.mkdir(parents=True)
+            identity = 'fixture-account'
+            (profile / '.claude.json').write_text(json.dumps({'oauthAccount': {'accountUuid': identity}}))
+            owner = 'claude:id:' + hashlib.sha256(('id\0' + identity).encode()).hexdigest()[:16]
+            now = datetime.datetime.now(datetime.timezone.utc)
+            old = now - datetime.timedelta(seconds=5)
+            (cache / 'claude-team.json').write_text(json.dumps({
+                'id': 'claude-team', 'provider': 'claude', 'dir': str(profile), 'accountName': 'First',
+                'updatedAt': old.isoformat(), 'limitsFetchedAt': old.isoformat(), 'limits': [{'percent': 0.1}],
+                'paidAllowance': {'state': 'off', 'fetched_at': int(old.timestamp() * 1000)}, 'paidOwner': owner}))
+            (usage / 'claude-team.json').write_text(json.dumps({
+                'id': 'claude-team', 'updatedAt': now.isoformat(), 'limitsFetchedAt': now.isoformat(),
+                'limits': [{'percent': 0.9}]}))
+            env = dict(os.environ, XDG_STATE_HOME=str(root / 'state'), XDG_CACHE_HOME=str(root / 'cache'))
+            result = json.loads(subprocess.check_output([sys.executable, str(SCRIPT)], env=env))
+            row = json.loads(result[0]['raw'])
+            self.assertEqual(row['paidAllowance']['state'], 'off')
+            self.assertEqual(row['limits'][0]['percent'], 10)
+
     def test_paid_cache_cannot_displace_a_newer_plan_after_login_switch(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

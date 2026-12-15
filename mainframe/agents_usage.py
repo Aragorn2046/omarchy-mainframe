@@ -327,11 +327,30 @@ def plan_freshness(i):
             fetched if fetched is not None else float('-inf'), *freshness(i))
 
 
+def verified_claude_source(candidate, latest):
+    owner = candidate.get('paidOwner')
+    if not isinstance(owner, str) or not owner.startswith('claude:') or not candidate.get('paidAllowance'):
+        return False
+    previous_name = candidate.get('accountName')
+    latest_name = latest.get('accountName')
+    return (not isinstance(latest_name, str) or not latest_name.strip() or
+            isinstance(previous_name, str) and previous_name.strip().casefold() == latest_name.strip().casefold())
+
+
 merged = []
 for group in groups.values():
     current = [i for i in group if paid_owner_matches(identities[i] or {})]
     has_paid = any((identities[i] or {}).get('paidAllowance') for i in group)
     winner = max(current or group, key=plan_freshness if has_paid else freshness)
+    if has_paid and not (identities[winner] or {}).get('paidAllowance'):
+        # A newer Omarchy entry can omit its login and configuration home.
+        # Keep the complete, still-current Claude report when its live profile
+        # confirms the paid owner and the newer report names no competing login.
+        owned = [i for i in current if records[i].get('mainframe')
+                 and verified_claude_source(identities[i] or {}, identities[winner] or {})
+                 and plan_freshness(i)[0] and plan_freshness(i)[1] > time.time() - 7200]
+        if owned:
+            winner = max(owned, key=plan_freshness)
     item = records[winner].copy()
     raw = parsed[winner].copy() if isinstance(parsed[winner], dict) else None
     configured = [i for i in group if records[i].get('mainframe') and identities[i] is not None]
