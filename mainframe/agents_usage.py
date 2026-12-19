@@ -14,6 +14,12 @@ import secrets
 import fcntl
 
 MAX_JSON_DEPTH = 128
+GEMINI_TEAM_ID = 'gemini-team-premium'
+GEMINI_COMMAND_FILES = {
+    GEMINI_TEAM_ID + '.json': GEMINI_TEAM_ID,
+    'gemini-shelby.json': 'gemini-shelby',
+    'gemini-google.json': 'gemini-google',
+}
 
 def json_depth_ok(text):
     depth = 0
@@ -35,6 +41,26 @@ def json_depth_ok(text):
         elif char in ']}':
             depth = max(0, depth - 1)
     return True
+
+def configured_account_providers():
+    from config_manager import CONFIG, read_config
+
+    try:
+        if not (CONFIG / 'accounts.json').is_file():
+            return {}
+    except OSError:
+        return {}
+    config, error = read_config('accounts')
+    return {} if error else {account['id']: account['provider'] for account in config['accounts']}
+
+
+def is_command_record(raw, ident):
+    try:
+        record = json.loads(raw) if json_depth_ok(raw) else None
+        return isinstance(record, dict) and record.get('id') == ident and record.get('provider') == 'command'
+    except (ValueError, RecursionError):
+        return False
+
 
 base = Path(os.environ.get('XDG_STATE_HOME') or (str(Path.home()) + '/.local/state')) / 'omarchy/agents/usage'
 records = []
@@ -62,6 +88,7 @@ finally:
         os.close(directory)
 # Read Mainframe account records with the same no-symlink and size rules.
 cache = Path(os.environ.get('XDG_CACHE_HOME') or (str(Path.home()) + '/.cache')) / 'mainframe/agents'
+configured = None
 try:
     directory = os.open(cache, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     with os.scandir(directory) as entries:
@@ -72,8 +99,19 @@ try:
                     import stat
                     if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode): continue
                     raw = stream.read(256 * 1024 + 1)
-                if len(raw) <= 256 * 1024:
-                    records.append({'file': entry.name, 'raw': raw.decode('utf-8'), 'mainframe': True})
+                if len(raw) > 256 * 1024: continue
+                raw = raw.decode('utf-8')
+                gemini_id = GEMINI_COMMAND_FILES.get(entry.name)
+                if gemini_id and is_command_record(raw, gemini_id):
+                    if configured is None:
+                        configured = configured_account_providers()
+                    team_active = configured.get(GEMINI_TEAM_ID) == 'command'
+                    if gemini_id == GEMINI_TEAM_ID:
+                        if not team_active:
+                            continue
+                    elif team_active and gemini_id not in configured:
+                        continue
+                records.append({'file': entry.name, 'raw': raw, 'mainframe': True})
             except (OSError, ValueError, UnicodeError): pass
 except OSError: pass
 finally:

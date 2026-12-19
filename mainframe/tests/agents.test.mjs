@@ -217,6 +217,35 @@ test('local statistics are hidden only when explicitly absent and empty', () => 
   assert.equal(card({}).showLocalStats, true);
 });
 
+test('Gemini Team Premium stays visible with zero current quota meters', () => {
+  const help = "Mainframe has no account reading for Google's five-hour and weekly quota.";
+  const record = {
+    id:'gemini-team-premium', name:'Gemini Team Premium', provider:'command', collectorProvider:'gemini',
+    category:'llm', billing:'subscription', ready:true, hasLocalStats:false,
+    updatedAt:new Date(now).toISOString(), authHelpText:help, limits:[]
+  };
+  const card = overrides => A.parse(JSON.stringify({...record, ...overrides}), 'gemini-team-premium.json', now);
+  const fallback = card();
+  assert.deepEqual(A.visible([fallback], false), [fallback]);
+  assert.equal(A.sections([fallback])[0].heading, 'Google');
+  assert.equal(fallback.name, 'Gemini Team Premium');
+  assert.equal(fallback.tier, '');
+  assert.equal(fallback.help, help);
+  assert.equal(fallback.showLocalStats, false);
+
+  const limits = [{label:'Session (5-hour)', percent:75, resetsAt:new Date(now - 1).toISOString()},
+                  {label:'Weekly (7-day)', percent:0}];
+  const fresh = card({limits, limitsFetchedAt:now});
+  assert.deepEqual(fresh.limits.map(limit => limit.percent), [0]);
+  assert.equal(fresh.help, '');
+  for (const expired of [card({limits:[limits[0]], limitsFetchedAt:now}),
+                         card({limits, limitsFetchedAt:now - 7200001}), card({limits})]) {
+    assert.deepEqual(expired.limits, []);
+    assert.equal(expired.help, help);
+  }
+  assert.deepEqual(A.visible([card({id:'another-gemini-command'})], false), []);
+});
+
 
 test('hidden shared stats owner leaves visible card stats intact', () => {
   const owner = {name:'owner', unavailable:true};
