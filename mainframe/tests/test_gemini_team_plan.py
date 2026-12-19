@@ -138,16 +138,18 @@ class GeminiTeamPlanTests(unittest.TestCase):
         self.agy.parent.mkdir(parents=True)
         self.assertEqual(self.read(self.display)['limits'][0]['percent'], 0.25)
 
-    def test_legacy_retirement_follows_valid_config_and_keeps_cache_files(self):
+    def test_team_opt_out_and_legacy_retirement_follow_valid_config_and_keep_cache_files(self):
         cache = Path(self.env['XDG_CACHE_HOME']) / 'mainframe/agents'
         cache.mkdir(parents=True)
         config = Path(self.env['XDG_CONFIG_HOME']) / 'mainframe/accounts.json'
         config.parent.mkdir(parents=True)
         legacy = {'gemini-shelby', 'gemini-google'}
-        for ident in legacy | {'gemini-other', ACCOUNT['id']}:
+        for ident in legacy | {'gemini-other'}:
             record = {'id': ident, 'name': ident, 'provider': 'command', 'updatedAt': self.now.isoformat(),
                       'limits': [{'label': 'Monthly', 'percent': 23}]}
             (cache / (ident + '.json')).write_text(json.dumps(record))
+        team_cache = cache / (ACCOUNT['id'] + '.json')
+        team_cache.write_text(json.dumps({'id': ACCOUNT['id'], 'provider': 'command', 'limits': []}))
         (cache / 'different-name.json').write_text(json.dumps({'id': 'gemini-shelby', 'provider': 'command'}))
         (self.agy.parent / 'gemini-google.json').write_text(json.dumps({'id': 'gemini-google', 'provider': 'agy'}))
         self.agy.write_text(json.dumps({'id': 'agy', 'tierLabel': 'Free'}))
@@ -159,7 +161,7 @@ class GeminiTeamPlanTests(unittest.TestCase):
         other = {('agy.json', False), ('gemini-google.json', False), ('gemini-other.json', True),
                  ('different-name.json', True)}
         all_cards = other | {(ident + '.json', True) for ident in legacy}
-        team_card = {(ACCOUNT['id'] + '.json', True)}
+        team_card = {(team_cache.name, True)}
         self.assertEqual(shown(), all_cards)
         history = Path(self.env['XDG_STATE_HOME']) / 'mainframe/usage-history.json'
         saved_history = history.read_bytes()
@@ -184,7 +186,6 @@ class GeminiTeamPlanTests(unittest.TestCase):
         self.assertEqual(shown(), all_cards | team_card)
 
         config.write_text(json.dumps({'accounts': []}))
-        team_cache = cache / (ACCOUNT['id'] + '.json')
         for record in ({'id': ACCOUNT['id'], 'provider': 'agy'}, {'id': 'reused-team', 'provider': 'command'}):
             with self.subTest(record=record):
                 team_cache.write_text(json.dumps(record))
