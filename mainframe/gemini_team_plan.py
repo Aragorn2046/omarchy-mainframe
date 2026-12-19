@@ -17,8 +17,8 @@ WINDOW_LABELS = {
     'weekly': 'Weekly (7-day)',
     'weekly (7-day)': 'Weekly (7-day)',
 }
-ISO_TIME = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}'
-                      r'(?::[0-9]{2}(?:\.[0-9]{1,9})?)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])')
+ISO_TIME = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}'
+                      r'(?::[0-9]{2}(?:\.[0-9]{1,9})?)?(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])')
 
 
 def read_display_record():
@@ -43,7 +43,7 @@ def read_display_record():
 def iso_time(value):
     if isinstance(value, str) and ISO_TIME.fullmatch(value):
         try:
-            return datetime.datetime.fromisoformat(value.replace('Z', '+00:00'))
+            return datetime.datetime.fromisoformat(value.upper().replace('Z', '+00:00'))
         except ValueError:
             pass
 
@@ -64,13 +64,14 @@ def quota_limits(limits, now):
         used = limit.get('percent')
         if not label or title != label or type(used) not in (int, float) or not 0 <= used <= 1:
             continue
-        reset = iso_time(limit.get('resetsAt'))
-        if reset is not None and reset <= now:
-            continue
         # Omarchy's agy collector writes the used share as a fraction.
         meter = {'label': label, 'percent': round(used * 100, 2)}
-        if reset is not None:
-            meter['resetsAt'] = limit['resetsAt']
+        reset_value = limit.get('resetsAt')
+        if reset_value not in (None, ''):
+            reset = iso_time(reset_value)
+            if reset is None or reset <= now:
+                continue
+            meter['resetsAt'] = reset_value.upper()
         windows.setdefault(label, meter)
     return list(windows.values())
 
@@ -86,7 +87,8 @@ def report(source, now):
         'authHelpText': "Mainframe has no account reading for Google's five-hour and weekly quota.",
         'limits': [],
     }
-    if (not isinstance(source, dict) or normalized(source.get('tierLabel')) not in TIERS
+    if (not isinstance(source, dict) or source.get('ready') is False
+            or normalized(source.get('tierLabel')) not in TIERS
             or source.get('limitsStale', False) is not False):
         return result
 

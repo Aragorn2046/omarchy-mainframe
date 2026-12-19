@@ -54,6 +54,9 @@ class GeminiTeamPlanTests(unittest.TestCase):
         self.agy.write_text(json.dumps(self.display))
         self.assertEqual(self.run_script(MAINFRAME / 'config_manager.py', 'test-account',
                                         input=json.dumps(ACCOUNT)), {'ok': True})
+        config = Path(self.env['XDG_CONFIG_HOME']) / 'mainframe/accounts.json'
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({'accounts': [ACCOUNT]}))
         reports = self.run_script(MAINFRAME / 'agents_usage.py')
         wrapped = json.loads(next(item['raw'] for item in reports if item.get('mainframe')))
         self.assertEqual({key: wrapped[key] for key in ('id', 'name', 'provider')},
@@ -78,9 +81,24 @@ class GeminiTeamPlanTests(unittest.TestCase):
               for value in (True, '0.5', -0.1, 1.01, float('nan'), float('inf'), None)),
             {'label': 'Claude/GPT Weekly', 'title': 'Weekly', 'percent': 0.9},
             {'label': 'arbitrary text', 'percent': 0.8},
-            {'label': 'Weekly (7-day)', 'title': 'Weekly', 'percent': 0, 'resetsAt': 'tomorrow'},
+            {'label': 'Weekly (7-day)', 'title': 'Weekly', 'percent': 0.9, 'resetsAt': 'tomorrow'},
+            {'label': 'Weekly (7-day)', 'title': 'Weekly', 'percent': 0},
         ]})
         self.assertEqual(report['limits'], [{'label': 'Weekly (7-day)', 'percent': 0}])
+
+    def test_quota_reset_accepts_producer_timestamps_and_empty_values(self):
+        meter = self.display['limits'][0]
+        reset = (self.now + datetime.timedelta(hours=1)).strftime('%Y-%m-%dt%H:%M:%S.123456789z')
+        report = self.read({**self.display, 'limits': [{**meter, 'resetsAt': reset}]})
+        self.assertEqual(report['limits'], [{'label': 'Session (5-hour)', 'percent': 0.25,
+                                             'resetsAt': reset.upper()}])
+        for empty in ('', None):
+            with self.subTest(reset=empty):
+                report = self.read({**self.display, 'limits': [{**meter, 'resetsAt': empty}]})
+                self.assertEqual(report['limits'], [{'label': 'Session (5-hour)', 'percent': 0.25}])
+        for invalid in ('2026-02-31T12:00:00Z', ' ', False, 0):
+            with self.subTest(reset=invalid):
+                self.assert_fallback(self.read({**self.display, 'limits': [{**meter, 'resetsAt': invalid}]}))
 
     def test_unverified_display_records_fall_back(self):
         old = int((self.now - datetime.timedelta(hours=2, seconds=1)).timestamp() * 1000)
@@ -92,6 +110,7 @@ class GeminiTeamPlanTests(unittest.TestCase):
             *({**self.display, 'limitsFetchedAt': stamp}
               for stamp in (old, future, 0, True, None, float('nan'), '2026-02-31T12:00:00Z')),
             {**self.display, 'limitsStale': True},
+            {**self.display, 'ready': False},
             {**self.display, 'limits': [{'label': 'Weekly (7-day)', 'percent': 0.5,
                                          'resetsAt': self.now.isoformat()}]},
         ]
@@ -125,7 +144,7 @@ class GeminiTeamPlanTests(unittest.TestCase):
         config = Path(self.env['XDG_CONFIG_HOME']) / 'mainframe/accounts.json'
         config.parent.mkdir(parents=True)
         legacy = {'gemini-shelby', 'gemini-google'}
-        for ident in legacy | {'gemini-other'}:
+        for ident in legacy | {'gemini-other', ACCOUNT['id']}:
             record = {'id': ident, 'name': ident, 'provider': 'command', 'updatedAt': self.now.isoformat(),
                       'limits': [{'label': 'Monthly', 'percent': 23}]}
             (cache / (ident + '.json')).write_text(json.dumps(record))
@@ -140,22 +159,33 @@ class GeminiTeamPlanTests(unittest.TestCase):
         other = {('agy.json', False), ('gemini-google.json', False), ('gemini-other.json', True),
                  ('different-name.json', True)}
         all_cards = other | {(ident + '.json', True) for ident in legacy}
+        team_card = {(ACCOUNT['id'] + '.json', True)}
         self.assertEqual(shown(), all_cards)
         history = Path(self.env['XDG_STATE_HOME']) / 'mainframe/usage-history.json'
         saved_history = history.read_bytes()
         for data in ('{', json.dumps({'accounts': [ACCOUNT, {}]}),
+                     json.dumps({'accounts': [{**ACCOUNT, 'command': []}]}),
                      json.dumps({'accounts': [{**ACCOUNT, 'provider': 'codex', 'dir': '/example'}]})):
             config.write_text(data)
             self.assertEqual(shown(), all_cards)
         config.write_text(json.dumps({'accounts': [ACCOUNT]}))
-        self.assertEqual(shown(), other)
+        self.assertEqual(shown(), other | team_card)
         for ident in legacy:
             config.write_text(json.dumps({'accounts': [ACCOUNT, {**ACCOUNT, 'id': ident}]}))
-            self.assertEqual(shown(), other | {(ident + '.json', True)})
+            self.assertEqual(shown(), other | team_card | {(ident + '.json', True)})
+        config.write_text(json.dumps({'accounts': []}))
+        self.assertEqual(shown(), all_cards)
         self.assertEqual({path.name: path.read_bytes() for path in cache.iterdir()}, before)
         self.assertEqual(history.read_bytes(), saved_history)
 
         config.write_text(json.dumps({'accounts': [ACCOUNT]}))
         (cache / 'gemini-shelby.json').write_text(json.dumps({'id': 'gemini-shelby', 'provider': 'agy'}))
         (cache / 'gemini-google.json').write_text(json.dumps({'id': 'reused', 'provider': 'command'}))
-        self.assertEqual(shown(), all_cards)
+        self.assertEqual(shown(), all_cards | team_card)
+
+        config.write_text(json.dumps({'accounts': []}))
+        team_cache = cache / (ACCOUNT['id'] + '.json')
+        for record in ({'id': ACCOUNT['id'], 'provider': 'agy'}, {'id': 'reused-team', 'provider': 'command'}):
+            with self.subTest(record=record):
+                team_cache.write_text(json.dumps(record))
+                self.assertEqual(shown(), all_cards | team_card)
