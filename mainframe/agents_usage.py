@@ -14,6 +14,7 @@ import secrets
 import fcntl
 
 MAX_JSON_DEPTH = 128
+LEGACY_GEMINI_FILES = {'gemini-shelby.json': 'gemini-shelby', 'gemini-google.json': 'gemini-google'}
 
 def json_depth_ok(text):
     depth = 0
@@ -35,6 +36,29 @@ def json_depth_ok(text):
         elif char in ']}':
             depth = max(0, depth - 1)
     return True
+
+def retired_gemini_ids():
+    from config_manager import CONFIG, read_config
+
+    try:
+        if not (CONFIG / 'accounts.json').is_file():
+            return set()
+    except OSError:
+        return set()
+    config, error = read_config('accounts')
+    configured = {account['id']: account['provider'] for account in config['accounts']}
+    if error or configured.get('gemini-team-premium') != 'command':
+        return set()
+    return set(LEGACY_GEMINI_FILES.values()) - configured.keys()
+
+
+def is_legacy_gemini_record(raw, ident):
+    try:
+        record = json.loads(raw) if json_depth_ok(raw) else None
+        return isinstance(record, dict) and record.get('id') == ident and record.get('provider') == 'command'
+    except (ValueError, RecursionError):
+        return False
+
 
 base = Path(os.environ.get('XDG_STATE_HOME') or (str(Path.home()) + '/.local/state')) / 'omarchy/agents/usage'
 records = []
@@ -62,6 +86,7 @@ finally:
         os.close(directory)
 # Read Mainframe account records with the same no-symlink and size rules.
 cache = Path(os.environ.get('XDG_CACHE_HOME') or (str(Path.home()) + '/.cache')) / 'mainframe/agents'
+retired = None
 try:
     directory = os.open(cache, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     with os.scandir(directory) as entries:
@@ -72,8 +97,15 @@ try:
                     import stat
                     if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode): continue
                     raw = stream.read(256 * 1024 + 1)
-                if len(raw) <= 256 * 1024:
-                    records.append({'file': entry.name, 'raw': raw.decode('utf-8'), 'mainframe': True})
+                if len(raw) > 256 * 1024: continue
+                raw = raw.decode('utf-8')
+                legacy_id = LEGACY_GEMINI_FILES.get(entry.name)
+                if legacy_id and is_legacy_gemini_record(raw, legacy_id):
+                    if retired is None:
+                        retired = retired_gemini_ids()
+                    if legacy_id in retired:
+                        continue
+                records.append({'file': entry.name, 'raw': raw, 'mainframe': True})
             except (OSError, ValueError, UnicodeError): pass
 except OSError: pass
 finally:

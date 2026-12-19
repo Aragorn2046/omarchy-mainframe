@@ -143,8 +143,10 @@ function parse(text, filename, now) {
   var d; try { d = JSON.parse(text); if (!d || typeof d !== 'object' || Array.isArray(d)) throw 0; }
   catch (e) { return { name: safeHelp(filename) || 'Agent', unavailable: true, broken: true, age: '', stale: false, limits: [], models: [], activity: [] }; }
   var updated = age(d.updatedAt, now), limits = [], models = [], seenModels = Object.create(null), k, v;
+  var geminiTeam = d.id === 'gemini-team-premium' && d.provider === 'command' &&
+    d.collectorProvider === 'gemini' && d.billing === 'subscription' && d.ready === true;
   var meterAt = fetchTime(d.limitsFetchedAt, now);
-  if (!Object.prototype.hasOwnProperty.call(d, 'limitsFetchedAt') && d.limitsStale !== true) {
+  if (!geminiTeam && !Object.prototype.hasOwnProperty.call(d, 'limitsFetchedAt') && d.limitsStale !== true) {
     var updatedAt = Date.parse(d.updatedAt);
     meterAt = isFinite(updatedAt) ? Math.min(updatedAt, now) : null;
   }
@@ -156,6 +158,7 @@ function parse(text, filename, now) {
     var history = Array.isArray(l.history) ? l.history.filter(function(p) { return Array.isArray(p) && p.length === 2 && typeof p[0] === 'number' && isFinite(p[0]) && p[0] * 1000 <= now && typeof p[1] === 'number' && isFinite(p[1]) && p[1] >= 0 && p[1] <= 100; }).sort(function(a, b) { return a[0] - b[0]; }).slice(-200) : [];
     var readingPercent = pct, resetMs = Date.parse(l.resetsAt); if (!isFinite(resetMs)) resetMs = null;
     var open = resetMs === null ? null : resetMs > now;
+    if (geminiTeam && (meterStale || open === false || pct === null)) return;
     if (open === false) pct = null;
     var limit = {label:safeHelp(l.title) || safeHelp(l.label) || 'Limit', percent:pct, readingPercent:readingPercent, reset:open === false ? 'window ended' : reset(l.resetsAt, now), resetsAt:l.resetsAt, resetMs:resetMs, open:open, stale:meterStale, history:history, level:pct >= 95 ? 'Critical' : pct >= 80 ? 'Warning' : ''};
     limit.forecast = meterStale || meterAt === null || open === false ? null : forecastForLimit(limit, now); limits.push(limit);
@@ -163,7 +166,7 @@ function parse(text, filename, now) {
   if (d.modelUsage && typeof d.modelUsage === 'object' && !Array.isArray(d.modelUsage)) for (k in d.modelUsage) if (Object.prototype.hasOwnProperty.call(d.modelUsage,k)) { v=d.modelUsage[k]; if (!v || typeof v !== 'object') continue; seenModels[k] = true; models.push({name:safeHelp(k), input:number(v.inputTokens), output:number(v.outputTokens), cache:number(v.cacheReadInputTokens)+number(v.cacheCreationInputTokens)}); }
   if (d.todayTokensByModel && typeof d.todayTokensByModel === 'object') for (k in d.todayTokensByModel) if (Object.prototype.hasOwnProperty.call(d.todayTokensByModel,k) && !seenModels[k]) models.push({name:safeHelp(k), total:number(d.todayTokensByModel[k]), input:0, output:0, cache:0});
   models.sort(function(a,b) { return a.name.localeCompare(b.name); });
-  var unavailable = d.ready === false || /unavailable|sign[ -]?in|not configured/i.test(String(d.usageStatusText || '')) || (!(Array.isArray(d.limits) && d.limits.length) && !d.modelUsage && !d.todayTokensByModel && !d.todayTotalTokens && !d.todayPrompts && !d.todaySessions && !(Array.isArray(d.recentDays) && d.recentDays.length));
+  var unavailable = d.ready === false || /unavailable|sign[ -]?in|not configured/i.test(String(d.usageStatusText || '')) || (!geminiTeam && !(Array.isArray(d.limits) && d.limits.length) && !d.modelUsage && !d.todayTokensByModel && !d.todayTotalTokens && !d.todayPrompts && !d.todaySessions && !(Array.isArray(d.recentDays) && d.recentDays.length));
   var hasToday = number(d.todayPrompts) || number(d.todaySessions) || number(d.todayTotalTokens) || (Array.isArray(d.recentDays) && d.recentDays.some(function(day) { return day && number(day.messageCount); }));
   var paid = paidAllowance(d, now);
   return {paidAllowance:paid, providerGroup:providerGroup(d), apiBilling:apiBilling(d), accountKeys:Array.isArray(d.accountKeys) ? d.accountKeys.filter(function(key) { return typeof key === 'string' && /^(claude|codex):(id|email|dir):[0-9a-f]{16}$/.test(key); }).slice(0, 8) : [], accountKeysStatus:['ok', 'no-identity', 'identity-too-large', 'identity-unreadable'].indexOf(d.accountKeysStatus) >= 0 ? d.accountKeysStatus : '', category:category(d), showLocalStats:d.hasLocalStats !== false || !!hasToday, id:safeHelp(d.id), provider:safeHelp(d.provider), dir:safeHelp(d.dir), updatedAt:d.updatedAt || '', unavailable:unavailable && !paid, name:displayName(d) || safeHelp(d.id) || safeHelp(filename) || 'Agent', rawName:safeHelp(d.name), tier:safeHelp(d.tierLabel), broken:false, age:updated.text, stale:updated.stale, meterAt:meterAt, meterStale:meterStale, meterAge:meterAge, meterSource:safeHelp(d.meterSource).slice(0, 40), limits:limits, models:models, activity:activity(d.recentDays, now), prompts:number(d.todayPrompts), sessions:number(d.todaySessions), tokens:number(d.todayTotalTokens), status:safeHelp(d.usageStatusText), help:(d.usageStatusText || unavailable || !limits.length) ? safeHelp(d.authHelpText) : '', sharedStatsWith:safeHelp(d.sharedStatsWith), sharedProjectsFolder:d.sharedProjectsFolder === true};

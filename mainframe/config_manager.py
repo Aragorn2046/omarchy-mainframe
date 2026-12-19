@@ -633,6 +633,10 @@ def refresh_omarchy(accounts, force):
         usage = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local' / 'state') / 'omarchy' / 'agents' / 'usage'
         excluded = {account['provider'] for account in accounts if account['provider'] != 'command'}
         excluded.update(disabled_omarchy_agents())
+        # Team Premium reads an existing display record and needs no Antigravity prompt.
+        if any(account.get('id') == 'gemini-team-premium' and account['provider'] == 'command'
+               for account in accounts):
+            excluded.add('agy')
         prefix = 'omarchy-agent-usage-'
         try:
             collectors = {path.name[len(prefix):] for path in Path(exe).resolve().parent.iterdir()

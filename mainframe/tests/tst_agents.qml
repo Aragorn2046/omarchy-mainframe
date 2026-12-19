@@ -71,6 +71,20 @@ TestCase {
   function agentCard(name) {
     return agentCards().find(function(card) { return card.modelData.name === name })
   }
+  function test_gemini_team_premium_shows_help_without_meters() {
+    var now = Date.now()
+    var record = {id:'gemini-team-premium', name:'Gemini Team Premium', provider:'command',
+                  collectorProvider:'gemini', billing:'subscription', ready:true, hasLocalStats:false,
+                  updatedAt:new Date(now).toISOString(), limits:[],
+                  authHelpText:"Mainframe has no account reading for Google's five-hour and weekly quota."}
+    view.rows = Agents.visible([Agents.parse(JSON.stringify(record), 'gemini-team-premium.json', now)], false)
+    var card = agentCard(record.name)
+    verify(!!card)
+    var help = findChild(card, 'agents-card-help')
+    verify(help.visible)
+    compare(help.text, record.authHelpText)
+    compare(findChild(card, 'agents-limits-repeater').count, 0)
+  }
   function test_jev_absent_and_account_cards_unchanged() {
     view.rows = [{name:'Alpha account',category:'llm',provider:'claude'}, {name:'Beta account',category:'llm',provider:'codex'}]
     var sections = findChild(view, 'agents-sections-repeater')

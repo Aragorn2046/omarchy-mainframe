@@ -518,6 +518,24 @@ class RefreshTest(unittest.TestCase):
             self.assertTrue(config_manager.refresh_omarchy([], False))
         self.assertEqual(self.calls(), [['--except', 'valid-id_2']])
 
+    def test_updater_excludes_agy_for_team_premium_command_account(self):
+        self.updater()
+        self.executable('omarchy-agent-usage-agy', 'pass\n')
+        team = {'id': 'gemini-team-premium', 'name': 'Gemini Team Premium',
+                'provider': 'command', 'command': ['true']}
+        for accounts, excluded in (
+            ([team], ['--except', 'agy']),
+            ([], []),
+            ([{**team, 'id': 'another-command'}], []),
+            ([{**team, 'provider': 'claude', 'dir': '/one'}], ['--except', 'claude']),
+        ):
+            with self.subTest(accounts=accounts):
+                self.accounts(accounts)
+                previous_calls = len(self.calls())
+                with patch.object(config_manager, 'collect', return_value=True):
+                    self.assertTrue(config_manager.refresh(force=True))
+                self.assertEqual(self.calls()[previous_calls:], [['--force', *excluded]])
+
     def test_updater_oserror_backoff_and_force(self):
         self.updater()
         with patch.object(config_manager.subprocess, 'Popen', side_effect=OSError) as popen:
