@@ -12,7 +12,8 @@ MAINFRAME = Path(__file__).resolve().parents[1]
 READER = MAINFRAME / 'gemini_team_plan.py'
 ACCOUNT = {'id': 'gemini-team-premium', 'name': 'Gemini Team Premium',
            'provider': 'command', 'command': [sys.executable, str(READER)]}
-FALLBACK = "Mainframe has no account reading for Google's five-hour and weekly quota."
+FALLBACK = ("No fresh quota readings are available. "
+            "Google's Antigravity CLI currently omits per-user quota values and reset dates for Team Premium.")
 
 
 class GeminiTeamPlanTests(unittest.TestCase):
@@ -111,6 +112,7 @@ class GeminiTeamPlanTests(unittest.TestCase):
               for stamp in (old, future, 0, True, None, float('nan'), '2026-02-31T12:00:00Z')),
             {**self.display, 'limitsStale': True},
             {**self.display, 'ready': False},
+            {**self.display, 'limits': []},
             {**self.display, 'limits': [{'label': 'Weekly (7-day)', 'percent': 0.5,
                                          'resetsAt': self.now.isoformat()}]},
         ]
