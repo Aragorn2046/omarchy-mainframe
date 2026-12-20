@@ -303,7 +303,7 @@ Mainframe keeps the Omarchy record and process keys unchanged.
 
 1. Add this entry to `accounts` in `$XDG_CONFIG_HOME/mainframe/accounts.json` or `~/.config/mainframe/accounts.json` if `XDG_CONFIG_HOME` is unset. Keep your other account entries.
 2. Replace the sample path with the absolute path to `mainframe/gemini_team_plan.py` in your installed Mainframe checkout.
-3. Open Agents and press `r` to reread the existing display cache.
+3. Open Agents and press `r` to reread the existing display cache. Omarchy supplies fresh Gemini readings independently.
 
 ```json
 {
@@ -314,9 +314,7 @@ Mainframe keeps the Omarchy record and process keys unchanged.
 }
 ```
 
-The reader uses Omarchy's existing `agy.json` display file at `${XDG_STATE_HOME:-~/.local/state}/omarchy/agents/usage/agy.json`. With the `gemini-team-premium` command account configured, Mainframe passes `--except agy` to the Omarchy updater to skip its headless Antigravity prompt. Other eligible Omarchy providers still refresh. The reader does not access credentials or the network. The file must explicitly identify the Team Premium tier and contain a quota reading fetched within the last two hours. Mainframe shows the Gemini five-hour and weekly meters when the file has valid readings for those windows.
-
-Google's `agy usage --json` can succeed with empty quota buckets. It currently omits per-user included quota values and reset dates for Team Premium. The card explains this limit when neither window has a valid reading. [Google Antigravity CLI issue #2628](https://github.com/google-antigravity/antigravity-cli/issues/2628)
+The reader uses Omarchy's existing `agy.json` display file at `${XDG_STATE_HOME:-~/.local/state}/omarchy/agents/usage/agy.json`. With the `gemini-team-premium` command account configured, Mainframe passes `--except agy` to the Omarchy updater to skip its headless Antigravity prompt. Other eligible Omarchy providers still refresh. The reader does not access credentials or the network. The file must explicitly identify the Team Premium tier and contain a quota reading fetched within the last two hours. Mainframe shows the Gemini five-hour and weekly meters when the file has valid readings for those windows. When neither meter has a valid reading, the card says Mainframe has no account reading for Google's five-hour and weekly quota.
 
 Remove the `gemini-team-premium` account entry to hide its card. If you previously configured `gemini-shelby` or `gemini-google`, remove those entries to hide their cached command cards while Gemini Team Premium is configured. Keep either entry to retain its card. The cache files stay on disk.
 

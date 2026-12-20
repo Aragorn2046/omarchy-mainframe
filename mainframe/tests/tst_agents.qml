@@ -76,7 +76,8 @@ TestCase {
     var record = {id:'gemini-team-premium', name:'Gemini Team Premium', provider:'command',
                   collectorProvider:'gemini', billing:'subscription', ready:true, hasLocalStats:false,
                   updatedAt:new Date(now).toISOString(), limits:[],
-                  authHelpText:"Google's Antigravity CLI currently omits per-user quota values and reset dates for Team Premium."}
+                  authHelpText:"No fresh quota readings are available. " +
+                               "Google's Antigravity CLI currently omits per-user quota values and reset dates for Team Premium."}
     view.rows = Agents.visible([Agents.parse(JSON.stringify(record), 'gemini-team-premium.json', now)], false)
     var card = agentCard(record.name)
     verify(!!card)

@@ -84,7 +84,8 @@ def report(source, now):
         'ready': True,
         'hasLocalStats': False,
         'updatedAt': now.isoformat(),
-        'authHelpText': "Google's Antigravity CLI currently omits per-user quota values and reset dates for Team Premium.",
+        'authHelpText': ("No fresh quota readings are available. "
+                         "Google's Antigravity CLI currently omits per-user quota values and reset dates for Team Premium."),
         'limits': [],
     }
     if (not isinstance(source, dict) or source.get('ready') is False

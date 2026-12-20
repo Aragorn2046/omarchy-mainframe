@@ -12,7 +12,8 @@ MAINFRAME = Path(__file__).resolve().parents[1]
 READER = MAINFRAME / 'gemini_team_plan.py'
 ACCOUNT = {'id': 'gemini-team-premium', 'name': 'Gemini Team Premium',
            'provider': 'command', 'command': [sys.executable, str(READER)]}
-FALLBACK = "Google's Antigravity CLI currently omits per-user quota values and reset dates for Team Premium."
+FALLBACK = ("No fresh quota readings are available. "
+            "Google's Antigravity CLI currently omits per-user quota values and reset dates for Team Premium.")
 
 
 class GeminiTeamPlanTests(unittest.TestCase):
