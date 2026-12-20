@@ -218,7 +218,7 @@ test('local statistics are hidden only when explicitly absent and empty', () => 
 });
 
 test('Gemini Team Premium stays visible with zero current quota meters', () => {
-  const help = "Mainframe has no account reading for Google's five-hour and weekly quota.";
+  const help = "Google's Antigravity CLI currently omits per-user quota values and reset dates for Team Premium.";
   const record = {
     id:'gemini-team-premium', name:'Gemini Team Premium', provider:'command', collectorProvider:'gemini',
     category:'llm', billing:'subscription', ready:true, hasLocalStats:false,

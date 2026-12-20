@@ -84,7 +84,7 @@ def report(source, now):
         'ready': True,
         'hasLocalStats': False,
         'updatedAt': now.isoformat(),
-        'authHelpText': "Mainframe has no account reading for Google's five-hour and weekly quota.",
+        'authHelpText': "Google's Antigravity CLI currently omits per-user quota values and reset dates for Team Premium.",
         'limits': [],
     }
     if (not isinstance(source, dict) or source.get('ready') is False
