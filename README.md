@@ -314,9 +314,13 @@ Mainframe keeps the Omarchy record and process keys unchanged.
 }
 ```
 
-The reader uses Omarchy's existing `agy.json` display file at `${XDG_STATE_HOME:-~/.local/state}/omarchy/agents/usage/agy.json`. With the `gemini-team-premium` command account configured, Mainframe passes `--except agy` to the Omarchy updater to skip its headless Antigravity prompt. Other eligible Omarchy providers still refresh. The reader does not access credentials or the network. The file must explicitly identify the Team Premium tier and contain a quota reading fetched within the last two hours. Mainframe shows the Gemini five-hour and weekly meters when the file has valid readings for those windows. When neither meter has a valid reading, the card says Mainframe has no account reading for Google's five-hour and weekly quota.
+By default, the reader opens the private usage export at `~/.cache/mainframe/gemini-fleet-usage.json` on the local machine. To read the same file from a configured SSH host, append `"--tars-ssh", "your-alias"` to the command array. The alias needs an existing trusted host key and working noninteractive SSH access.
 
-Remove the `gemini-team-premium` account entry to hide its card. If you previously configured `gemini-shelby` or `gemini-google`, remove those entries to hide their cached command cards while Gemini Team Premium is configured. Keep either entry to retain its card. The cache files stay on disk.
+The card shows known token counts by Amsterdam calendar day and flags partial or stale data. Missing days have no count. The optional USD estimate covers the export's seven-day window and appears while that window ends today.
+
+The reader also checks Omarchy's existing `agy.json` display file at `${XDG_STATE_HOME:-~/.local/state}/omarchy/agents/usage/agy.json` for current Team Premium quota readings. The standalone plan card still works if the fleet export is unavailable. With the command account configured, Mainframe passes `--except agy` to the Omarchy updater. Other eligible providers still refresh.
+
+Remove the `gemini-team-premium` account entry to hide its card. The Agents view filters the retired `agy`, `gemini`, `gemini-shelby`, and `gemini-google` cards. Their cache files and usage history stay on disk.
 
 ### Per-account usage across machines
 

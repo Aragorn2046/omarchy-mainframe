@@ -6,9 +6,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 
 MAINFRAME = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(MAINFRAME))
+import gemini_team_plan as plan
+
 READER = MAINFRAME / 'gemini_team_plan.py'
 ACCOUNT = {'id': 'gemini-team-premium', 'name': 'Gemini Team Premium',
            'provider': 'command', 'command': [sys.executable, str(READER)]}
@@ -24,6 +29,14 @@ class GeminiTeamPlanTests(unittest.TestCase):
         self.agy = root / 'state/omarchy/agents/usage/agy.json'
         self.agy.parent.mkdir(parents=True)
         self.now = datetime.datetime.now(datetime.timezone.utc)
+        self.fleet = root / plan.FLEET_PATH
+        self.fleet.parent.mkdir(parents=True)
+        self.usage = {
+            'schema': 1, 'timezone': plan.FLEET_ZONE, 'generated_at': self.now.isoformat(),
+            'days': [{'date': self.now.astimezone(ZoneInfo(plan.FLEET_ZONE)).date().isoformat(),
+                      'tokens': 123, 'input': 100, 'output': 23}],
+            'partial': False, 'missing': [], 'cost_usd': 0.12,
+        }
         self.reset = (self.now + datetime.timedelta(hours=1)).isoformat()
         self.display = {
             'id': 'agy', 'tierLabel': '  GEMINI  Team Premium  ', 'ready': True,
@@ -48,6 +61,87 @@ class GeminiTeamPlanTests(unittest.TestCase):
         self.assertTrue(result['ready'])
         self.assertFalse(result['hasLocalStats'])
         self.assertNotIn('limitsFetchedAt', result)
+        self.assertNotIn('geminiUsage', result)
+
+    def test_default_reads_only_the_private_bounded_local_export(self):
+        with patch.dict(os.environ, self.env), patch.object(plan, 'read_fleet_ssh') as ssh:
+            self.assertIsNone(plan.fleet_source(None))
+            self.fleet.write_text(json.dumps(self.usage))
+            self.fleet.chmod(0o644)
+            self.assertIsNone(plan.fleet_source(None))
+            self.fleet.chmod(0o600)
+            self.assertEqual(plan.fleet_usage(plan.fleet_source(None), self.now), self.usage)
+            self.fleet.write_bytes(b' ' * (plan.MAX_BYTES + 1))
+            self.assertIsNone(plan.fleet_source(None))
+            other = self.fleet.with_suffix('.other')
+            self.fleet.rename(other)
+            self.fleet.symlink_to(other.name)
+            self.assertIsNone(plan.fleet_source(None))
+            self.fleet.unlink()
+            os.mkfifo(self.fleet, 0o600)
+            self.assertIsNone(plan.fleet_source(None))
+            ssh.assert_not_called()
+
+    def test_remote_fleet_payload_reaches_the_normal_account_cache(self):
+        alias = 'usage-peer'
+        remote_home = Path(self.env['HOME']) / 'remote'
+        remote_fleet = remote_home / plan.FLEET_PATH
+        remote_fleet.parent.mkdir(parents=True)
+        ssh = self.fleet.parent / 'ssh'
+        args = ssh.with_suffix('.args')
+        ssh.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" >> "{args}"\n'
+                       'for arg in "$@"; do remote=$arg; done\n'
+                       f'HOME="{remote_home}" exec /bin/sh -c "$remote"\n')
+        ssh.chmod(0o700)
+        self.env['PATH'] = str(ssh.parent) + os.pathsep + self.env['PATH']
+        self.fleet.write_text(json.dumps(self.usage))
+        self.fleet.chmod(0o600)
+        remote_usage = {**self.usage, 'partial': True, 'missing': ['one collector'],
+                        'days': [{'date': self.usage['days'][0]['date'], 'tokens': 456}]}
+        remote_fleet.write_text(json.dumps({**remote_usage, 'extra': 'ignored'}))
+        remote_fleet.chmod(0o600)
+        account = {**ACCOUNT, 'command': ACCOUNT['command'] + ['--tars-ssh', alias]}
+        config = Path(self.env['XDG_CONFIG_HOME']) / 'mainframe/accounts.json'
+        config.parent.mkdir(parents=True)
+        config.write_text(json.dumps({'accounts': [account]}))
+        self.assertEqual(self.run_script(MAINFRAME / 'config_manager.py', 'test-account',
+                                        input=json.dumps(account)), {'ok': True})
+        wrapped = json.loads(next(item['raw'] for item in self.run_script(MAINFRAME / 'agents_usage.py')
+                                  if item.get('mainframe')))
+        self.assertEqual(wrapped['geminiUsage'], remote_usage)
+        argv = args.read_text().splitlines()
+        self.assertEqual(argv.count(alias), 1)
+        self.assertIn('BatchMode=yes', argv)
+        self.assertIn('StrictHostKeyChecking=yes', argv)
+        self.assertIn(plan.FLEET_PATH, args.read_text())
+        remote_fleet.chmod(0o644)
+        self.assert_fallback(self.run_script(READER, '--tars-ssh', alias))
+        remote_fleet.chmod(0o600)
+        remote_fleet.write_bytes(b' ' * (plan.MAX_BYTES + 1))
+        self.assert_fallback(self.run_script(READER, '--tars-ssh', alias))
+        remote_fleet.unlink()
+        self.assert_fallback(self.run_script(READER, '--tars-ssh', alias))
+
+    def test_command_defaults_to_local_even_with_ssh_config(self):
+        config = Path(self.env['HOME']) / '.ssh/config'
+        config.parent.mkdir()
+        config.write_text('Host usage-peer\n')
+        self.fleet.write_text(json.dumps(self.usage))
+        self.fleet.chmod(0o600)
+        self.assertEqual(self.run_script(READER)['geminiUsage'], self.usage)
+
+    def test_invalid_fleet_payload_cannot_create_usage(self):
+        date = self.usage['days'][0]['date']
+        for invalid in (
+            {'schema': True}, {'generated_at': '2026-02-31T12:00:00Z'}, {'timezone': 'UTC'},
+            {'days': [{'date': date, 'tokens': True}]}, {'days': [{'date': date, 'tokens': -1}]},
+            {'days': self.usage['days'] * 2}, {'days': [{'date': '2999-01-01', 'tokens': 0}]},
+            {'days': [{'date': '2000-01-01', 'tokens': 0}]},
+            {'days': [{'date': date, 'tokens': 123, 'output': 124}]},
+            {'cost_usd': float('nan')}, {'missing': [{}]}, {'partial': 'false'},
+        ):
+            with self.subTest(invalid=invalid):
+                self.assertIsNone(plan.fleet_usage(json.dumps({**self.usage, **invalid}).encode(), self.now))
 
     def test_command_wrapper_and_linux_reader_use_percent_and_drop_private_fields(self):
         self.display.update(accountName='private@example.test', usageStatusText='private status',

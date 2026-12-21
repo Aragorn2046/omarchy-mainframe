@@ -31,6 +31,7 @@ TestCase {
     testCase.width = 900
   }
   function cleanup() {
+    view.geminiClock = Date.now()
     view.jevData = null
     view.fleetLiveAgents = {total:0, reporting:0, hostsTotal:0, hosts:[], accounts:[]}
     testCase.width = 900
@@ -85,6 +86,35 @@ TestCase {
     verify(help.visible)
     compare(help.text, record.authHelpText)
     compare(findChild(card, 'agents-limits-repeater').count, 0)
+  }
+  function test_gemini_fleet_tokens_and_missing_day_use_one_card() {
+    var now = Date.parse('2099-07-14T22:15:00Z')
+    view.geminiClock = now
+    var canonical = {id:'gemini-team-premium', provider:'google', geminiUsage:{
+      schema:1, generated_at:'2099-07-14T22:10:00Z', timezone:'Europe/Amsterdam',
+      days:[{date:'2099-07-14', tokens:50}, {date:'2099-07-15', tokens:123, input:100, output:23}],
+      partial:true, missing:['collector'], cost_usd:0.12
+    }}
+    view.rows = [canonical, {id:'agy', todayTotalTokens:999}, {id:'gemini-google'}, {id:'claude', provider:'claude', name:'Claude'}]
+      .map(function(record) { return Agents.parse(JSON.stringify(record), record.id + '.json', now) })
+    compare(agentCards().length, 2)
+    var card = agentCard('Gemini Team Premium')
+    verify(!!card)
+    compare(findChild(card, 'agents-gemini-today').text, 'Today  123 tokens · 100 in · 23 out')
+    compare(findChild(card, 'agents-gemini-seven').text, 'Last 7 days  173 tokens')
+    compare(findChild(card, 'agents-activity-label').text, 'TOKENS · 7 DAYS · AMSTERDAM')
+    var bars = findChild(card, 'agents-activity-repeater')
+    compare(bars.count, 7)
+    verify(!findChild(bars.itemAt(0), 'agents-activity-bar').visible)
+    verify(findChild(bars.itemAt(6), 'agents-activity-bar').visible)
+    compare(findChild(bars.itemAt(6), 'agents-activity-tooltip').text, '2099-07-15: 123 tokens')
+    compare(findChild(card, 'agents-report-age').text.indexOf('partial') >= 0, true)
+    compare(findChild(card, 'agents-gemini-cost').text, '7-day USD estimate  $0.12 · partial')
+    compare(findChild(card, 'agents-limits-repeater').count, 0)
+    view.geminiClock = Date.parse('2099-07-15T22:00:00Z')
+    compare(findChild(card, 'agents-gemini-today').text, 'Today  —')
+    compare(findChild(card, 'agents-report-age').text.indexOf('stale') >= 0, true)
+    verify(!findChild(card, 'agents-gemini-cost').visible)
   }
   function test_jev_absent_and_account_cards_unchanged() {
     view.rows = [{name:'Alpha account',category:'llm',provider:'claude'}, {name:'Beta account',category:'llm',provider:'codex'}]

@@ -1,15 +1,34 @@
 #!/usr/bin/env python3
-"""Report Gemini Team Premium from Omarchy's existing display cache."""
+"""Report Gemini Team Premium usage and any current Omarchy quota readings."""
+import argparse
 import datetime
 import json
+import math
 import os
 from pathlib import Path
 import re
+import selectors
+import shlex
 import stat
+import subprocess
+import time
+from zoneinfo import ZoneInfo
 
 
 MAX_BYTES = 256 * 1024
 MAX_AGE = datetime.timedelta(hours=2)
+SSH_TIMEOUT = 8
+FLEET_PATH = '.cache/mainframe/gemini-fleet-usage.json'
+FLEET_ZONE = 'Europe/Amsterdam'
+MAX_SAFE_INTEGER = 2**53 - 1
+# The remote command opens just the export and never runs a collector.
+REMOTE_READ = f"""import os, stat, sys
+with os.fdopen(os.open(os.path.expanduser('~/{FLEET_PATH}'),
+                       os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), 'rb') as stream:
+    info = os.fstat(stream.fileno())
+    if stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600 and info.st_size <= {MAX_BYTES}:
+        sys.stdout.buffer.write(stream.read({MAX_BYTES + 1}))
+"""
 TIERS = {'team premium', 'gemini team premium'}
 WINDOW_LABELS = {
     'session': 'Session (5-hour)',
@@ -40,12 +59,109 @@ def read_display_record():
         pass
 
 
+def read_fleet_file():
+    try:
+        fd = os.open(Path.home() / FLEET_PATH, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600 and info.st_size <= MAX_BYTES:
+                return stream.read(MAX_BYTES + 1)
+    except OSError:
+        pass
+
+
+def read_fleet_ssh(alias):
+    argv = ['ssh', '-nT', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3',
+            '-o', 'StrictHostKeyChecking=yes', '-o', 'ClearAllForwardings=yes',
+            '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', '-o', 'PermitLocalCommand=no',
+            '-o', 'ControlPath=none',
+            '--', alias, shlex.join(['python3', '-c', REMOTE_READ])]
+    try:
+        with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+            deadline = time.monotonic() + SSH_TIMEOUT
+            output = bytearray()
+            try:
+                with selectors.DefaultSelector() as selector:
+                    selector.register(proc.stdout, selectors.EVENT_READ)
+                    while len(output) <= MAX_BYTES:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0 or not selector.select(remaining):
+                            return None
+                        chunk = os.read(proc.stdout.fileno(), min(65536, MAX_BYTES + 1 - len(output)))
+                        if not chunk:
+                            if proc.wait(timeout=max(0, deadline - time.monotonic())) == 0:
+                                return output
+                            return None
+                        output.extend(chunk)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def fleet_source(tars_ssh):
+    if tars_ssh is not None:
+        return read_fleet_ssh(tars_ssh)
+    return read_fleet_file()
+
+
 def iso_time(value):
     if isinstance(value, str) and ISO_TIME.fullmatch(value):
         try:
             return datetime.datetime.fromisoformat(value.upper().replace('Z', '+00:00'))
         except ValueError:
             pass
+
+
+def token_count(value):
+    return type(value) is int and 0 <= value <= MAX_SAFE_INTEGER
+
+
+def fleet_usage(raw, now):
+    if not raw or len(raw) > MAX_BYTES:
+        return None
+    try:
+        usage = json.loads(raw.decode('utf-8'))
+        if (not isinstance(usage, dict) or type(usage.get('schema')) is not int or usage['schema'] != 1
+                or usage.get('timezone') != FLEET_ZONE or type(usage.get('partial')) is not bool
+                or not isinstance(usage.get('missing'), list)
+                or any(not isinstance(item, str) for item in usage['missing'])):
+            return None
+        stamp = iso_time(usage.get('generated_at'))
+        if stamp is None or stamp.utcoffset() != datetime.timedelta() or stamp > now + datetime.timedelta(minutes=5):
+            return None
+        last_day = stamp.astimezone(ZoneInfo(FLEET_ZONE)).date()
+        start = last_day - datetime.timedelta(days=6)
+        days = usage.get('days')
+        if not isinstance(days, list) or len(days) > 7:
+            return None
+        clean_days = []
+        previous = start - datetime.timedelta(days=1)
+        for day in days:
+            if not isinstance(day, dict) or not isinstance(day.get('date'), str) or not token_count(day.get('tokens')):
+                return None
+            date = datetime.date.fromisoformat(day['date'])
+            if date.isoformat() != day['date'] or not previous < date <= last_day or date < start:
+                return None
+            previous = date
+            clean_day = {'date': day['date'], 'tokens': day['tokens']}
+            for key in ('input', 'output'):
+                if key in day:
+                    if not token_count(day[key]) or day[key] > day['tokens']:
+                        return None
+                    clean_day[key] = day[key]
+            clean_days.append(clean_day)
+        clean = {'schema': 1, 'generated_at': stamp.isoformat(), 'timezone': FLEET_ZONE,
+                 'days': clean_days, 'partial': usage['partial'], 'missing': usage['missing']}
+        if 'cost_usd' in usage:
+            cost = usage['cost_usd']
+            if type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0:
+                return None
+            clean['cost_usd'] = cost
+        return clean
+    except (ValueError, KeyError, OverflowError, RecursionError):
+        return None
 
 
 def normalized(value):
@@ -107,5 +223,15 @@ def report(source, now):
 
 
 if __name__ == '__main__':
-    source = read_display_record()
-    print(json.dumps(report(source, datetime.datetime.now(datetime.timezone.utc))))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--tars-ssh', metavar='ALIAS', help='read the usage export from this SSH host alias')
+    args = parser.parse_args()
+    if args.tars_ssh is not None and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,62}', args.tars_ssh):
+        parser.error('expected an SSH host alias')
+    raw = fleet_source(args.tars_ssh)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    result = report(read_display_record(), now)
+    usage = fleet_usage(raw, now)
+    if usage is not None:
+        result['geminiUsage'] = usage
+    print(json.dumps(result))
