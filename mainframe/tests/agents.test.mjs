@@ -233,6 +233,7 @@ test('Gemini Team Premium stays visible with zero current quota meters', () => {
   assert.equal(fallback.tier, '');
   assert.equal(fallback.help, help);
   assert.equal(fallback.showLocalStats, false);
+  assert.equal(fallback.geminiUsage, null);
 
   const limits = [{label:'Session (5-hour)', percent:75, resetsAt:new Date(now - 1).toISOString()},
                   {label:'Weekly (7-day)', percent:0}];
@@ -247,6 +248,168 @@ test('Gemini Team Premium stays visible with zero current quota meters', () => {
   assert.deepEqual(A.visible([card({id:'another-gemini-command'})], false), []);
 });
 
+const fleetFixture = {
+  schema:1, generated_at:'2026-07-14T22:10:00Z', timezone:'Europe/Amsterdam',
+  days:[
+    {date:'2026-07-09', tokens:50, input:30, output:20},
+    {date:'2026-07-14', tokens:877},
+    {date:'2026-07-15', tokens:123, input:100, output:23},
+  ],
+  partial:true, missing:['cli'], cost_usd:0.12
+};
+const fleetNow = Date.parse('2026-07-14T22:15:00Z');
+const fleetCard = (geminiUsage = fleetFixture, at = fleetNow) =>
+  A.parse(JSON.stringify({id:'gemini-team-premium', provider:'google', geminiUsage}), 'adapter.json', at);
+
+test('Gemini counts known Amsterdam days and leaves gaps and unknown splits blank', () => {
+  const card = fleetCard();
+  const usage = A.geminiSummary(card.geminiUsage, fleetNow);
+  assert.equal(card.name, 'Gemini Team Premium');
+  assert.equal(card.providerGroup, 'google');
+  assert.equal(card.unavailable, false);
+  assert.equal(card.showLocalStats, false);
+  assert.deepEqual(card.limits, []);
+  assert.deepEqual(usage.today, fleetFixture.days[2]);
+  assert.deepEqual(usage.seven, {tokens:1050, input:null, output:null});
+  assert.equal(usage.partial, true);
+  assert.equal(usage.stale, false);
+  assert.equal(usage.costUsd, 0.12);
+  assert.deepEqual(usage.days[1], {date:'2026-07-10', tokens:null});
+  assert.equal(A.geminiTokens(usage.today), '123 tokens · 100 in · 23 out');
+  assert.equal(A.geminiTokens(usage.days[1]), '—');
+  assert.equal(A.geminiTokens({tokens:0, input:0}), '0 tokens · 0 in');
+});
+
+test('Gemini distinguishes an explicit zero from an absent report across Amsterdam midnight', () => {
+  const days = ['09', '10', '11', '12', '13', '14', '15'].map(date =>
+    ({date:'2026-07-' + date, tokens:0, input:0, output:0}));
+  const usage = fleetCard({...fleetFixture, days, partial:false, missing:[], cost_usd:0}).geminiUsage;
+  const complete = A.geminiSummary(usage, fleetNow);
+  assert.equal(complete.today.tokens, 0);
+  assert.deepEqual(complete.seven, {tokens:0, input:0, output:0});
+  assert.equal(complete.partial, false);
+  assert.equal(complete.costUsd, 0);
+  const empty = A.geminiSummary(fleetCard({...fleetFixture, days:[]}).geminiUsage, fleetNow);
+  assert.equal(empty.hasDays, false);
+  assert.equal(empty.today, null);
+  assert.equal(empty.seven.tokens, null);
+
+  const aged = A.geminiSummary(fleetCard().geminiUsage, fleetNow + 3 * 3600000);
+  assert.equal(aged.stale, true);
+  assert.equal(aged.today.tokens, 123);
+  const rollover = A.geminiSummary(fleetCard().geminiUsage, Date.parse('2026-07-15T22:00:00Z'));
+  assert.equal(rollover.stale, true);
+  assert.equal(rollover.today, null);
+  assert.equal(rollover.costUsd, null);
+  assert.deepEqual(rollover.seven, {tokens:1000, input:null, output:null});
+  assert.equal(rollover.days[0].date, '2026-07-10');
+});
+
+test('Gemini Amsterdam day switches on the correct evenings around both DST changes', () => {
+  for (const [generated_at, date] of [
+    ['2026-03-28T22:30Z', '2026-03-28'],
+    ['2026-03-29T22:30:00Z', '2026-03-30'],
+    ['2026-10-24T22:30:00Z', '2026-10-25'],
+    ['2026-10-25T22:30:00Z', '2026-10-25'],
+  ]) {
+    const time = Date.parse(generated_at);
+    const card = fleetCard({...fleetFixture, generated_at, days:[{date, tokens:1}]}, time);
+    const summary = A.geminiSummary(card.geminiUsage, time);
+    assert.equal(summary.today.date, date);
+  }
+});
+
+test('Gemini rejects malformed dates and invalid token counts at the adapter boundary', () => {
+  for (const invalid of [
+    {generated_at:'2026-02-31T12:00:00Z'},
+    {days:[...fleetFixture.days].reverse()},
+    {days:[fleetFixture.days[0], fleetFixture.days[0]]},
+    {days:[{date:'2026-07-08', tokens:0}]},
+    {days:[{date:'2026-07-16', tokens:0}]},
+    {days:[{date:'2026-07-15', tokens:-1}]},
+    {days:[{date:'2026-07-15', tokens:'123'}]},
+    {days:[{date:'2026-07-15', tokens:1, input:null}]},
+    {days:[{date:'2026-07-15', tokens:1, output:2}]},
+    {cost_usd:-1},
+    {missing:null}, {missing:[{}]}, {missing:Array(8).fill('cli')},
+    {days:{}}, {days:[null]}, {days:[[]]},
+  ]) {
+    assert.equal(fleetCard({...fleetFixture, ...invalid}).geminiUsage, null);
+  }
+});
+
+test('Gemini cache projection keeps only fixed source identifiers and published fields', () => {
+  const usage = fleetCard({...fleetFixture, partial:false, extra:'private export detail',
+    missing:['local', 'private collector detail', 'api'],
+    days:fleetFixture.days.map(day => ({...day, extra:'private day detail'}))}).geminiUsage;
+  assert.deepEqual(usage, {...fleetFixture, generated_at:'2026-07-14T22:10:00.000Z',
+    missing:['local', 'api'], partial:true});
+});
+
+test('Gemini selects a usable export and the best current Team Premium readings independently', () => {
+  const at = fleetNow + 3 * 3600000;
+  const parse = record => A.parse(JSON.stringify(record), record.id + '.json', at);
+  const plan = {id:'gemini-team-premium', provider:'command', collectorProvider:'gemini',
+    billing:'subscription', ready:true, updatedAt:new Date(at).toISOString()};
+  const session = {label:'Session (5-hour)', percent:25};
+  const weekly = {label:'Weekly (7-day)', percent:0};
+  const usage = fleetCard(fleetFixture, at);
+  const empty = fleetCard({...fleetFixture, generated_at:new Date(at).toISOString(), days:[]}, at);
+  const valid = parse({...plan, limitsFetchedAt:at - 3000, limits:[session]});
+  const old = parse({...plan, limitsFetchedAt:at - 7200001, limits:[{...session, percent:90}]});
+  const teamLegacy = {id:'agy', provider:'agy', tierLabel:'  Gemini Team Premium ', limitsFetchedAt:at - 1000};
+  const weeklySource = parse({...teamLegacy, limits:[{...weekly, title:'Weekly'}]});
+  const free = parse({...teamLegacy, tierLabel:'Free', limitsFetchedAt:at, limits:[{...session, percent:99}]});
+  const expired = parse({...teamLegacy, limitsFetchedAt:at, limits:[{...session, percent:95, resetsAt:new Date(at).toISOString()}]});
+  const rows = [usage, empty, valid, old, weeklySource, free, expired];
+  const [card, ...rest] = A.fold(rows);
+  assert.deepEqual(rest, []);
+  assert.equal(card.name, 'Gemini Team Premium');
+  assert.equal(card.origin, usage);
+  assert.equal(card.geminiUsage, usage.geminiUsage);
+  assert.equal(A.geminiSummary(card.geminiUsage, at).stale, true);
+  assert.deepEqual(Object.fromEntries(card.limits.map(limit => [limit.label, limit.percent])),
+    {'Session (5-hour)':25, 'Weekly (7-day)':0});
+  assert.equal(card.meterStale, false);
+  assert.equal(card.meterAt, weeklySource.meterAt);
+  assert.deepEqual(usage.limits, []);
+});
+
+test('legacy-only Gemini shows one card with provider meters and message history', () => {
+  const at = Date.parse('2026-07-15T12:15:00Z');
+  const parse = record => A.parse(JSON.stringify(record), record.id + '.json', at);
+  const usage = parse({id:'agy', provider:'agy', tierLabel:'Pro', updatedAt:new Date(at - 60000).toISOString(),
+    limitsFetchedAt:at - 60000, limits:[{label:'Provider quota', percent:37}], todayRequests:4,
+    recentDays:[{date:'2026-07-15', messageCount:4}]});
+  const empty = parse({id:'gemini-google', provider:'command', updatedAt:new Date(at).toISOString()});
+  const other = parse({id:'gemini-unrelated', provider:'gemini', todayTotalTokens:42});
+  const cards = A.fold(A.visible([usage, empty, other], false));
+  const fallback = cards.find(card => card.name === 'Gemini');
+  assert.equal(cards.length, 2);
+  assert.ok(cards.includes(other));
+  assert.equal(fallback.origin, usage);
+  assert.equal(fallback.geminiUsage, null);
+  assert.equal(fallback.tier, 'Pro');
+  assert.equal(fallback.limits[0].percent, 37);
+  assert.equal(fallback.geminiReportedStats, '4 requests');
+  assert.deepEqual(fallback.activity, [{date:'2026-07-15', count:4}]);
+});
+
+test('Agents view keeps one canonical Gemini card and leaves source records and other accounts alone', () => {
+  const retired = ['agy', 'gemini', 'gemini-shelby', 'gemini-google'].map(id =>
+    A.parse(JSON.stringify({id, provider:'gemini', todayTotalTokens:999}), id + '.json', fleetNow));
+  retired.push(A.parse('{"provider":"agy","todayTotalTokens":456}', 'agy.json', fleetNow));
+  const canonical = fleetCard(), planOnly = fleetCard(null);
+  const otherGoogle = A.parse('{"id":"gemini-api-plan","provider":"gemini","todayTotalTokens":42}', 'gemini.json', fleetNow);
+  const claude = A.parse('{"id":"claude","provider":"claude","todayTotalTokens":3}', 'claude.json', fleetNow);
+  const input = [...retired, planOnly, canonical, otherGoogle, claude];
+  const original = JSON.stringify(input);
+  const sections = A.sections(A.fold(input));
+  assert.deepEqual(sections.map(section => section.heading), ['Anthropic', 'Google']);
+  assert.deepEqual(sections[1].cards, [canonical, otherGoogle]);
+  assert.equal(A.geminiSummary(canonical.geminiUsage, fleetNow).today.tokens, 123);
+  assert.equal(JSON.stringify(input), original);
+});
 
 test('hidden shared stats owner leaves visible card stats intact', () => {
   const owner = {name:'owner', unavailable:true};
