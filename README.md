@@ -318,9 +318,9 @@ By default, the reader opens the private usage export at `~/.cache/mainframe/gem
 
 The card shows known token counts by Amsterdam calendar day and flags partial or stale data. Missing days have no count. The optional USD estimate covers the export's seven-day window and appears while that window ends today.
 
-The reader also checks Omarchy's existing `agy.json` display file at `${XDG_STATE_HOME:-~/.local/state}/omarchy/agents/usage/agy.json` for current Team Premium quota readings. The standalone plan card still works if the fleet export is unavailable. With the command account configured, Mainframe passes `--except agy` to the Omarchy updater. Other eligible providers still refresh.
+The reader also checks Omarchy's existing `agy.json` display file at `${XDG_STATE_HOME:-~/.local/state}/omarchy/agents/usage/agy.json` for current Team Premium quota readings. The plan card shows those readings alongside the token export when both are available. With the command account configured, Mainframe passes `--except agy` to the Omarchy updater. Other eligible providers still refresh.
 
-Remove the `gemini-team-premium` account entry to hide its card. The Agents view filters the retired `agy`, `gemini`, `gemini-shelby`, and `gemini-google` cards. Their cache files and usage history stay on disk.
+The configured account displays one Gemini Team Premium card. If you remove the `gemini-team-premium` entry, Agents can show one fallback Gemini card from existing `agy`, `gemini`, `gemini-shelby`, or `gemini-google` reports. Those records retain their provider quotas and local message history.
 
 ### Per-account usage across machines
 

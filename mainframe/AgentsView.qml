@@ -27,9 +27,11 @@ Item {
   readonly property var displayRows: Agents.fold(rows)
   readonly property var sectionData: Agents.sections(displayRows.concat(jevRow ? [jevRow] : []))
   property double geminiClock: Date.now()
+  onVisibleChanged: if (visible) geminiClock = Date.now()
   Timer {
-    interval: 60000; repeat: true
-    running: root.visible && root.displayRows.some(function(row) { return !!row.geminiUsage })
+    interval: 60000 - root.geminiClock % 60000; repeat: true
+    running: root.visible && root.displayRows.some(function(row) { return !!row.geminiPlan })
+    onRunningChanged: if (running) root.geminiClock = Date.now()
     onTriggered: root.geminiClock = Date.now()
   }
   readonly property var reportingHosts: (fleetLiveAgents.hosts || []).filter(function(host) { return host.status === 'reporting' })
@@ -192,12 +194,19 @@ Item {
                   objectName: "agents-card"
                   required property int index
                   readonly property var modelData: section.cards[index] || ({name:'', age:'', limits:[], activity:[], models:[]})
-                  readonly property var limits: modelData.limits || []
-                  readonly property var gemini: Agents.geminiSummary(modelData.geminiUsage, Math.max(root.geminiClock, Date.now()))
+                  readonly property var limits: {
+                    var readings = modelData.limits || []
+                    if (!modelData.geminiPlan) return readings
+                    return readings.filter(function(limit) {
+                      return root.geminiClock - limit.geminiQuotaAt <= 7200000 &&
+                        (limit.resetMs === null || limit.resetMs > root.geminiClock)
+                    })
+                  }
+                  readonly property var gemini: Agents.geminiSummary(modelData.geminiUsage, root.geminiClock)
                   readonly property int rowIndex: root.rows.indexOf(modelData.origin || modelData)
                   readonly property var fleetSeries: rowIndex >= 0 && root.accountActivity.cards ? root.accountActivity.cards[rowIndex] : null
                   readonly property var fleetAlias: rowIndex >= 0 && root.accountActivity.aliases ? root.accountActivity.aliases[rowIndex] : null
-                  readonly property bool fleetEligible: !!(modelData.accountKeys && modelData.accountKeys.length) && !!(root.accountActivity.scope.reported || []).length
+                  readonly property bool fleetEligible: !modelData.geminiPlan && !modelData.legacyGemini && !!(modelData.accountKeys && modelData.accountKeys.length) && !!(root.accountActivity.scope.reported || []).length
                   readonly property var providerDates: (root.accountActivity.providerDates || {})[modelData.provider] || []
                   readonly property bool hasFleet: fleetEligible && providerDates.length > 0
                   readonly property var activity: gemini ? gemini.days : fleetEligible ? (fleetSeries ? fleetSeries.days : providerDates.map(function(date) { return {date:date, tokens:0} })) : (modelData.activity || [])
@@ -207,7 +216,7 @@ Item {
                   readonly property var placement: section.placement.cards[index] || ({x:0, y:0, width:root.packed.columnWidth, height:0})
                   x: placement.x - section.x; y: placement.y - section.y; width: placement.width; height: placement.height
                   onContentHeightChanged: root.schedulePacking()
-                  radius: root.cyberStyle && root.cyberStyle.hudFrames ? 0 : 10; color: root.cardColor; border.width: root.cyberStyle && root.cyberStyle.hudFrames ? 0 : 1; border.color: root.borderColor; opacity: (gemini ? gemini.stale : modelData.stale) ? 0.55 : 1; clip: true
+                  radius: root.cyberStyle && root.cyberStyle.hudFrames ? 0 : 10; color: root.cardColor; border.width: root.cyberStyle && root.cyberStyle.hudFrames ? 0 : 1; border.color: root.borderColor; opacity: (gemini ? gemini.stale && !limits.length : modelData.stale) ? 0.55 : 1; clip: true
                   Loader { objectName: "cyber-hud-loader"; anchors.fill: parent; active: root.cyberStyle && root.cyberStyle.hudFrames; sourceComponent: Cyber.HudFrame { accent: root.accent } }
                   ColumnLayout {
                     id: content; anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 12; spacing: 7
@@ -225,7 +234,11 @@ Item {
                     }
                     Text { objectName: 'agents-meter-age'; textFormat: Text.PlainText; visible: !!card.modelData.meterStale && card.limits.length > 0; Layout.fillWidth: true; text: card.modelData.meterAge === 'age unknown' ? 'Last reading on ' + (card.modelData.meterSource || 'this machine') + ': age unknown' : 'Last reading ' + card.modelData.meterAge + ' ago on ' + (card.modelData.meterSource || 'this machine'); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
                     Text { visible: !!card.modelData.status; Layout.fillWidth: true; text: card.modelData.status || ''; textFormat: Text.PlainText; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
-                    Text { objectName: 'agents-card-help'; visible: !!card.modelData.help; Layout.fillWidth: true; text: card.modelData.help || ''; textFormat: Text.PlainText; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
+                    Text {
+                      objectName: 'agents-card-help'; visible: !!text; Layout.fillWidth: true
+                      text: card.modelData.help || (card.modelData.geminiPlan && !card.gemini && !card.limits.length ? 'Google quota readings are unavailable.' : '')
+                      textFormat: Text.PlainText; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap
+                    }
                     Repeater {
                       objectName: 'agents-limits-repeater'; model: card.limits.length
                       delegate: ColumnLayout {
@@ -258,7 +271,14 @@ Item {
                     Text { objectName: 'agents-meter-folded'; textFormat: Text.PlainText; visible: !!card.modelData.meterFoldedInto; Layout.fillWidth: true; text: (card.modelData.meterFoldedLabels || []).join(', ') + ': same meter as ' + (card.modelData.meterFoldedInto || '') + ' (shown there)'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
                     Text { objectName: 'agents-shared-stats'; textFormat: Text.PlainText; visible: !!card.modelData.sharedStatsWith; Layout.fillWidth: true; text: 'Local stats shared with ' + Agents.sharedStatsName(card.modelData, root.rows) + (card.modelData.sharedProjectsFolder ? ' (same projects folder)' : ''); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
                     Text { objectName: 'agents-same-account'; textFormat: Text.PlainText; visible: !!card.fleetAlias && card.hasFleet; Layout.fillWidth: true; text: 'Same account as ' + (card.fleetAlias ? card.fleetAlias.sameAccountAs : ''); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
-                    Text { textFormat: Text.PlainText; visible: !card.modelData.broken && !card.modelData.sharedStatsWith && !!card.modelData.showLocalStats; Layout.fillWidth: true; text: 'Today  ' + Agents.units(card.modelData.prompts) + ' prompts · ' + Agents.units(card.modelData.sessions) + ' sessions · ' + Agents.units(card.modelData.tokens) + ' tokens'; color: root.ink; font.family: 'monospace'; font.pixelSize: 11; elide: Text.ElideRight }
+                    Text {
+                      objectName: 'agents-local-stats'; textFormat: Text.PlainText; Layout.fillWidth: true
+                      visible: !card.modelData.broken && !card.modelData.sharedStatsWith &&
+                        (card.modelData.legacyGemini ? !!card.modelData.geminiReportedStats : !!card.modelData.showLocalStats)
+                      text: card.modelData.legacyGemini ? 'Reported  ' + (card.modelData.geminiReportedStats || '') :
+                        'Today  ' + Agents.units(card.modelData.prompts) + ' prompts · ' + Agents.units(card.modelData.sessions) + ' sessions · ' + Agents.units(card.modelData.tokens) + ' tokens'
+                      color: root.ink; font.family: 'monospace'; font.pixelSize: 11; elide: Text.ElideRight
+                    }
                     ColumnLayout {
                       visible: !!card.gemini; Layout.fillWidth: true; spacing: 4
                       Text { objectName: 'agents-gemini-today'; textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; text: card.gemini ? 'Today  ' + Agents.geminiTokens(card.gemini.today) : ''; color: root.ink; font.family: 'monospace'; font.pixelSize: 11 }

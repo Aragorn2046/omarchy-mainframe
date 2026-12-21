@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -96,10 +97,18 @@ class GeminiTeamPlanTests(unittest.TestCase):
         self.env['PATH'] = str(ssh.parent) + os.pathsep + self.env['PATH']
         self.fleet.write_text(json.dumps(self.usage))
         self.fleet.chmod(0o600)
-        remote_usage = {**self.usage, 'partial': True, 'missing': ['one collector'],
+        remote_usage = {**self.usage, 'partial': True, 'missing': ['cli', 'host'],
                         'days': [{'date': self.usage['days'][0]['date'], 'tokens': 456}]}
-        remote_fleet.write_text(json.dumps({**remote_usage, 'extra': 'ignored'}))
+        remote_fleet.write_text(json.dumps({**remote_usage, 'partial': False,
+                                           'missing': ['cli', 'private collector detail', 'host'],
+                                           'days': [{**remote_usage['days'][0], 'extra': 'private day detail'}],
+                                           'extra': {'text': 'private export detail'}}))
         remote_fleet.chmod(0o600)
+        with patch.dict(os.environ, self.env):
+            stdout = plan.read_fleet_ssh(alias)
+        self.assertEqual(json.loads(stdout), remote_usage)
+        self.assertNotIn(b'private', stdout)
+        args.unlink()
         account = {**ACCOUNT, 'command': ACCOUNT['command'] + ['--tars-ssh', alias]}
         config = Path(self.env['XDG_CONFIG_HOME']) / 'mainframe/accounts.json'
         config.parent.mkdir(parents=True)
@@ -122,6 +131,38 @@ class GeminiTeamPlanTests(unittest.TestCase):
         remote_fleet.unlink()
         self.assert_fallback(self.run_script(READER, '--tars-ssh', alias))
 
+    def test_rejects_symlinked_export_paths_locally_and_remotely(self):
+        self.fleet.write_text(json.dumps(self.usage))
+        self.fleet.chmod(0o600)
+        for path in (self.fleet, self.fleet.parent, self.fleet.parent.parent):
+            with self.subTest(path=path.name):
+                target = path.with_suffix('.real')
+                path.rename(target)
+                path.symlink_to(target.name, target_is_directory=target.is_dir())
+                self.assert_fallback(self.run_script(READER))
+                remote = subprocess.run(['/bin/sh', '-c', plan.remote_fleet_command()], env=self.env,
+                                        check=True, capture_output=True, timeout=5)
+                self.assertEqual(remote.stdout, b'')
+                path.unlink()
+                target.rename(path)
+
+    def test_requires_reading_user_to_own_each_cache_component(self):
+        self.fleet.write_text(json.dumps(self.usage))
+        self.fleet.chmod(0o600)
+        fstat = os.fstat
+        for path in (self.fleet, self.fleet.parent, self.fleet.parent.parent):
+            with self.subTest(path=path.name):
+                inode = path.stat().st_ino
+
+                def foreign_owner(fd):
+                    info = fstat(fd)
+                    if info.st_ino == inode:
+                        return SimpleNamespace(st_uid=os.geteuid() + 1, st_mode=info.st_mode, st_size=info.st_size)
+                    return info
+
+                with patch.dict(os.environ, self.env), patch.object(os, 'fstat', side_effect=foreign_owner):
+                    self.assertIsNone(plan.read_fleet_file())
+
     def test_command_defaults_to_local_even_with_ssh_config(self):
         config = Path(self.env['HOME']) / '.ssh/config'
         config.parent.mkdir()
@@ -138,10 +179,28 @@ class GeminiTeamPlanTests(unittest.TestCase):
             {'days': self.usage['days'] * 2}, {'days': [{'date': '2999-01-01', 'tokens': 0}]},
             {'days': [{'date': '2000-01-01', 'tokens': 0}]},
             {'days': [{'date': date, 'tokens': 123, 'output': 124}]},
-            {'cost_usd': float('nan')}, {'missing': [{}]}, {'partial': 'false'},
+            {'cost_usd': float('nan')}, {'missing': [{}]}, {'missing': ['cli'] * 8},
+            {'missing': 'cli'}, {'partial': 'false'}, {'days': {}}, {'days': [None]},
         ):
             with self.subTest(invalid=invalid):
                 self.assertIsNone(plan.fleet_usage(json.dumps({**self.usage, **invalid}).encode(), self.now))
+
+    def test_remote_and_desktop_reject_incompatible_shapes_before_caching(self):
+        invalid = {**self.usage, 'missing': [{'text': 'private collector detail'}]}
+        self.fleet.write_text(json.dumps(invalid))
+        self.fleet.chmod(0o600)
+        remote = subprocess.run(['/bin/sh', '-c', plan.remote_fleet_command()], env=self.env,
+                                check=True, capture_output=True, timeout=5)
+        self.assertEqual(remote.stdout, b'')
+
+        ssh = self.fleet.parent / 'ssh'
+        ssh.write_text(f'#!/bin/sh\ncat "{self.fleet}"\n')
+        ssh.chmod(0o700)
+        self.env['PATH'] = str(ssh.parent) + os.pathsep + self.env['PATH']
+        self.assert_fallback(self.run_script(READER, '--tars-ssh', 'usage-peer'))
+        self.fleet.write_text(json.dumps({**self.usage, 'missing': ['api', 'private detail'], 'extra': 'private'}))
+        result = self.run_script(READER, '--tars-ssh', 'usage-peer')
+        self.assertEqual(result['geminiUsage'], {**self.usage, 'partial': True, 'missing': ['api']})
 
     def test_command_wrapper_and_linux_reader_use_percent_and_drop_private_fields(self):
         self.display.update(accountName='private@example.test', usageStatusText='private status',

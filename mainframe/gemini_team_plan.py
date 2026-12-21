@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Report Gemini Team Premium usage and any current Omarchy quota readings."""
 import argparse
+from contextlib import ExitStack
 import datetime
+import inspect
 import json
 import math
 import os
@@ -21,14 +23,7 @@ SSH_TIMEOUT = 8
 FLEET_PATH = '.cache/mainframe/gemini-fleet-usage.json'
 FLEET_ZONE = 'Europe/Amsterdam'
 MAX_SAFE_INTEGER = 2**53 - 1
-# The remote command opens just the export and never runs a collector.
-REMOTE_READ = f"""import os, stat, sys
-with os.fdopen(os.open(os.path.expanduser('~/{FLEET_PATH}'),
-                       os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), 'rb') as stream:
-    info = os.fstat(stream.fileno())
-    if stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600 and info.st_size <= {MAX_BYTES}:
-        sys.stdout.buffer.write(stream.read({MAX_BYTES + 1}))
-"""
+FLEET_SOURCES = ('local', 'cli', 'api', 'project', 'host', 'export')
 TIERS = {'team premium', 'gemini team premium'}
 WINDOW_LABELS = {
     'session': 'Session (5-hour)',
@@ -61,13 +56,51 @@ def read_display_record():
 
 def read_fleet_file():
     try:
-        fd = os.open(Path.home() / FLEET_PATH, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-        with os.fdopen(fd, 'rb') as stream:
+        uid = os.geteuid()
+        directories, filename = FLEET_PATH.rsplit('/', 1)
+        flags = os.O_RDONLY | os.O_DIRECTORY
+        with ExitStack() as stack:
+            directory = os.open(Path.home(), flags)
+            stack.callback(os.close, directory)
+            for name in directories.split('/'):
+                directory = os.open(name, flags | os.O_NOFOLLOW, dir_fd=directory)
+                stack.callback(os.close, directory)
+                if os.fstat(directory).st_uid != uid:
+                    return None
+            fd = os.open(filename, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory)
+            stream = stack.enter_context(os.fdopen(fd, 'rb'))
             info = os.fstat(stream.fileno())
-            if stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600 and info.st_size <= MAX_BYTES:
-                return stream.read(MAX_BYTES + 1)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != uid
+                    or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > MAX_BYTES):
+                return None
+            raw = stream.read(MAX_BYTES + 1)
+            if len(raw) <= MAX_BYTES:
+                return raw
     except OSError:
         pass
+
+
+def remote_fleet_command():
+    # Send the same reader and validator to hosts that only have the export.
+    source = f'''import datetime, json, math, os, re, stat
+from contextlib import ExitStack
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+FLEET_PATH = {FLEET_PATH!r}
+FLEET_ZONE = {FLEET_ZONE!r}
+FLEET_SOURCES = {FLEET_SOURCES!r}
+MAX_BYTES = {MAX_BYTES}
+MAX_SAFE_INTEGER = {MAX_SAFE_INTEGER}
+ISO_TIME = re.compile({ISO_TIME.pattern!r})
+'''
+    source += '\n'.join(inspect.getsource(function) for function in (read_fleet_file, iso_time, token_count, fleet_usage))
+    source += '''
+usage = fleet_usage(read_fleet_file(), datetime.datetime.now(datetime.timezone.utc))
+if usage is not None:
+    print(json.dumps(usage, allow_nan=False))
+'''
+    return shlex.join(['python3', '-c', source])
 
 
 def read_fleet_ssh(alias):
@@ -75,7 +108,7 @@ def read_fleet_ssh(alias):
             '-o', 'StrictHostKeyChecking=yes', '-o', 'ClearAllForwardings=yes',
             '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', '-o', 'PermitLocalCommand=no',
             '-o', 'ControlPath=none',
-            '--', alias, shlex.join(['python3', '-c', REMOTE_READ])]
+            '--', alias, remote_fleet_command()]
     try:
         with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
             deadline = time.monotonic() + SSH_TIMEOUT
@@ -123,11 +156,13 @@ def fleet_usage(raw, now):
         return None
     try:
         usage = json.loads(raw.decode('utf-8'))
+        missing = usage.get('missing') if isinstance(usage, dict) else None
         if (not isinstance(usage, dict) or type(usage.get('schema')) is not int or usage['schema'] != 1
                 or usage.get('timezone') != FLEET_ZONE or type(usage.get('partial')) is not bool
-                or not isinstance(usage.get('missing'), list)
-                or any(not isinstance(item, str) for item in usage['missing'])):
+                or not isinstance(missing, list) or len(missing) > 7
+                or any(not isinstance(item, str) for item in missing)):
             return None
+        sources = [item for item in missing if item in FLEET_SOURCES]
         stamp = iso_time(usage.get('generated_at'))
         if stamp is None or stamp.utcoffset() != datetime.timedelta() or stamp > now + datetime.timedelta(minutes=5):
             return None
@@ -153,7 +188,8 @@ def fleet_usage(raw, now):
                     clean_day[key] = day[key]
             clean_days.append(clean_day)
         clean = {'schema': 1, 'generated_at': stamp.isoformat(), 'timezone': FLEET_ZONE,
-                 'days': clean_days, 'partial': usage['partial'], 'missing': usage['missing']}
+                 'days': clean_days, 'partial': usage['partial'] or len(sources) != len(missing),
+                 'missing': sources}
         if 'cost_usd' in usage:
             cost = usage['cost_usd']
             if type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0:
