@@ -2,6 +2,8 @@ import datetime
 import json
 import os
 from pathlib import Path
+import runpy
+import signal
 import subprocess
 import sys
 import tempfile
@@ -208,6 +210,42 @@ class ApiCreditTests(unittest.TestCase):
         self.fake_ssh_with_child(f'print({json.dumps(expected)!r})\n', detach_stdout=True)
         self.assertEqual(credits.snapshot(), expected)
         self.assert_ssh_child_stopped()
+
+    def test_sigterm_during_ssh_launch_and_cleanup(self):
+        self.configure('credit-source', [self.host])
+        self.fake_ssh('time.sleep(10)\n')
+        popen = subprocess.Popen
+        killpg = os.killpg
+        ssh = None
+
+        def spawn(*args, **kwargs):
+            nonlocal ssh
+            ssh = popen(*args, **kwargs)
+            # Deliver TERM after the child exists but before the reader can track it.
+            signal.raise_signal(signal.SIGTERM)
+            return ssh
+
+        def kill_group(pid, sig):
+            signal.raise_signal(signal.SIGTERM)
+            killpg(pid, sig)
+
+        previous_handler = signal.getsignal(signal.SIGTERM)
+        try:
+            with (patch('config_manager.CONFIG', self.config),
+                  patch.object(subprocess, 'Popen', side_effect=spawn),
+                  patch.object(os, 'killpg', side_effect=kill_group) as cleanup):
+                with self.assertRaises(SystemExit) as stopped:
+                    runpy.run_path(str(MAINFRAME / 'api_credits.py'), run_name='__main__')
+            self.assertEqual(stopped.exception.code, 143)
+            cleanup.assert_called_once_with(ssh.pid, signal.SIGKILL)
+            self.assertEqual(ssh.returncode, -signal.SIGKILL)
+            self.assertTrue(ssh.stdout.closed)
+        finally:
+            signal.signal(signal.SIGTERM, previous_handler)
+            if ssh is not None and ssh.returncode is None:
+                ssh.kill()
+                ssh.stdout.close()
+                ssh.wait(timeout=2)
 
     def test_sigterm_cleans_ssh_group(self):
         self.configure('credit-source', [self.host])

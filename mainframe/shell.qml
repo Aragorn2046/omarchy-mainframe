@@ -125,14 +125,18 @@ ShellRoot {
   function loadAgents() { if (agentsVisible && !agentReader.running) agentReader.running = true }
   function refreshApiCredits() {
     if (!agentsVisible || quitting) return
-    if (apiCreditsReader.running) {
+    if (apiCreditsReader.inFlight) {
       apiCreditsPending = true
       return
     }
     apiCreditsPending = false
+    apiCreditsReader.childStarted = false
+    apiCreditsReader.inFlight = true
     apiCreditsReader.running = true
   }
   function finishApiCredits(code, text) {
+    if (!apiCreditsReader.inFlight) return
+    apiCreditsReader.inFlight = false
     if (quitting) return
     var result = null
     if (code === 0) {
@@ -144,7 +148,7 @@ ShellRoot {
       apiCreditRows = rows.filter(function(row) { return row.status !== "ok" })
         .map(function(row) { return {pool:row.pool, status:row.status} })
       Qt.callLater(function() {
-        if (shell.apiCreditsPending && !apiCreditsReader.running) shell.refreshApiCredits()
+        if (shell.apiCreditsPending && !apiCreditsReader.inFlight) shell.refreshApiCredits()
       })
     } else {
       apiCreditRows = rows
@@ -1615,8 +1619,15 @@ ShellRoot {
   }
   Process {
     id: apiCreditsReader
+    // A launch request can be pending while running is still false.
+    property bool inFlight: false
+    property bool childStarted: false
     command: ["timeout", "--signal=TERM", "--kill-after=1s", "12s", "python3", Quickshell.shellDir + "/api_credits.py"]
     stdout: StdioCollector {}
+    onStarted: childStarted = true
+    onRunningChanged: {
+      if (!running && !childStarted && inFlight) shell.finishApiCredits(-1, "")
+    }
     onExited: function(code, status) { shell.finishApiCredits(code, stdout.text) }
   }
   Timer {

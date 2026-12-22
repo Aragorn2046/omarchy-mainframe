@@ -74,19 +74,26 @@ test('API credit refresh clears malformed pools while preserving other current r
   }
 });
 
-test('API credit refresh coalesces manual requests and reopens until the reader exits', () => {
+test('API credit refresh coalesces requests and handles reader exit and launch failure', () => {
   const source = readFileSync(new URL('../shell.qml', import.meta.url), 'utf8');
   const helpers = ['refreshApiCredits', 'finishApiCredits'].map(name =>
     source.match(new RegExp(`^  function ${name}\\([^\\n]*\\n[\\s\\S]*?^  \\}`, 'm'))[0]);
   helpers.push(source.match(/^  function forceAgentRefresh\([^\n]+/m)[0]);
   const visibility = source.match(/^  onAgentsVisibleChanged: (\{[\s\S]*?^  \})/m)[1];
+  const reader = source.split('id: apiCreditsReader\n')[1];
+  const runningChanged = reader.match(/^    onRunningChanged: (\{[\s\S]*?^    \})/m)[1];
   const later = [];
+  const process = {running:false, inFlight:false, childStarted:false};
   const context = {agentsVisible:true, quitting:false, apiCreditsPending:false, apiCreditRows:[],
-    apiCreditsReader:{running:false}, refreshAgents() {}, agentRefresh:{running:false}, Date:{now:() => now},
+    apiCreditsReader:process, refreshAgents() {}, agentRefresh:{running:false}, Date:{now:() => now},
     Qt:{callLater(fn) { later.push(fn); }}, Agents:A};
   context.shell = context;
   vm.createContext(context);
-  vm.runInContext(helpers.join('\n') + '\nfunction visibilityChanged() ' + visibility, context);
+  vm.runInContext(helpers.join('\n') + '\nfunction visibilityChanged() ' + visibility + `
+    function readerRunningChanged() {
+      const {running, inFlight, childStarted} = apiCreditsReader;
+      ${runningChanged}
+    }`, context);
   context.visibilityChanged();
   assert.equal(context.apiCreditsReader.running, true);
   context.forceAgentRefresh();
@@ -133,6 +140,31 @@ test('API credit refresh coalesces manual requests and reopens until the reader 
     context.finishApiCredits(0, output);
     assert.deepEqual(context.apiCreditRows, [row]);
   }
+
+  context.refreshApiCredits();
+  process.running = false; // Quickshell can report false while the launch is pending.
+  context.forceAgentRefresh();
+  context.forceAgentRefresh();
+  assert.equal(context.apiCreditsPending, true);
+  context.readerRunningChanged();
+  assert.deepEqual(JSON.parse(JSON.stringify(context.apiCreditRows)), unavailableCredits);
+  assert.equal(process.inFlight, false);
+  assert.equal(later.length, 1);
+  later.shift()();
+  assert.equal(process.inFlight, true);
+  assert.equal(context.apiCreditsPending, false);
+  process.childStarted = true;
+  process.running = false;
+  context.readerRunningChanged();
+  assert.equal(process.inFlight, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(context.apiCreditRows)), unavailableCredits);
+  context.finishApiCredits(0, output);
+  context.readerRunningChanged();
+  assert.deepEqual(context.apiCreditRows, [row]);
+  assert.equal(later.length, 0);
+
+  context.refreshApiCredits();
+  process.running = false;
   context.finishApiCredits(124, output);
   assert.deepEqual(context.apiCreditRows, unavailableCredits);
   context.quitting = true;

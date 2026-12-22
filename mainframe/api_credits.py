@@ -11,7 +11,6 @@ import selectors
 import signal
 import stat
 import subprocess
-import sys
 import time
 
 from config_manager import CONFIG, read_state, valid_activations, validate_host
@@ -27,6 +26,18 @@ DATE = r'[0-9]{4}-[0-9]{2}-[0-9]{2}'
 ISO_TIME = DATE + (r'[Tt][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,9})?)?'
                    r'(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])')
 SSH_ALIAS = re.compile(r'(?:[A-Za-z0-9._][A-Za-z0-9._-]*@)?[A-Za-z0-9][A-Za-z0-9_.-]*')
+
+stop_requested = False
+
+
+def request_stop(_signum, _frame):
+    global stop_requested
+    stop_requested = True
+
+
+def check_stop():
+    if stop_requested:
+        raise SystemExit(128 + signal.SIGTERM)
 
 
 def read_regular(path, limit, directory=None):
@@ -185,16 +196,22 @@ def read_remote_cache(host):
         with os.fdopen(os.memfd_create('mainframe-api-credits', os.MFD_CLOEXEC), 'w+b') as source:
             source.write(remote_reader())
             source.seek(0)
-            proc = subprocess.Popen(ssh_argv(host), stdin=source, stdout=subprocess.PIPE,
+            argv = ssh_argv(host)
+            check_stop()
+            proc = subprocess.Popen(argv, stdin=source, stdout=subprocess.PIPE,
                                     stderr=subprocess.DEVNULL, start_new_session=True)
+            check_stop()
         deadline = time.monotonic() + SSH_TIMEOUT
         output = bytearray()
         with selectors.DefaultSelector() as selector:
             selector.register(proc.stdout, selectors.EVENT_READ)
             while len(output) <= MAX_BYTES:
+                check_stop()
                 remaining = deadline - time.monotonic()
-                if remaining <= 0 or not selector.select(remaining):
+                if remaining <= 0:
                     raise ValueError('API credit source timed out')
+                if not selector.select(min(0.1, remaining)):
+                    continue
                 chunk = os.read(proc.stdout.fileno(), MAX_BYTES + 1 - len(output))
                 if not chunk:
                     break
@@ -202,6 +219,7 @@ def read_remote_cache(host):
             else:
                 raise ValueError('API credit response exceeds size limit')
         while (remaining := deadline - time.monotonic()) > 0:
+            check_stop()
             # Keep the group ID reserved until cleanup, even if the SSH leader exited.
             exit_info = os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
             if exit_info is not None:
@@ -242,5 +260,7 @@ def snapshot():
 
 
 if __name__ == '__main__':
-    signal.signal(signal.SIGTERM, lambda sig, _frame: sys.exit(128 + sig))
-    print(json.dumps(snapshot()))
+    signal.signal(signal.SIGTERM, request_stop)
+    result = snapshot()
+    check_stop()
+    print(json.dumps(result))
