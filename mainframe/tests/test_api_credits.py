@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import signal
 import subprocess
 import sys
@@ -21,7 +22,8 @@ class ApiCreditTests(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.cache = self.home / '.cache' / 'mainframe' / credits.CACHE_NAME
-        self.cache.parent.mkdir(parents=True)
+        self.cache.parent.parent.mkdir(mode=0o700)
+        self.cache.parent.mkdir(mode=0o700)
         self.config = self.home / 'config' / 'mainframe'
         self.config.mkdir(parents=True)
         self.bin = self.home / 'bin'
@@ -138,8 +140,10 @@ class ApiCreditTests(unittest.TestCase):
         wire = credits.read_remote_cache(self.host)
         self.assertEqual(json.loads(wire), {'status': 'ok', 'api_credits': [self.good, self.missing]})
         argv = json.loads((self.home / 'ssh-args').read_text())
-        for option in ('StrictHostKeyChecking=yes', 'BatchMode=yes', 'ClearAllForwardings=yes', 'UpdateHostKeys=no'):
-            self.assertIn(option, argv)
+        for option in ('StrictHostKeyChecking=yes', 'BatchMode=yes', 'ClearAllForwardings=yes', 'UpdateHostKeys=no',
+                       'StdinNull=no', 'ForkAfterAuthentication=no'):
+            self.assertIn(option, argv[:argv.index('--')])
+            self.assertEqual(argv[argv.index(option) - 1], '-o')
         self.assertEqual(argv[-13:], ['-p', '2233', '-l', 'reader', '-i', '~/.ssh/fixture-key', '-o', 'IdentitiesOnly=yes',
                        '--', 'credit-source', 'python3', '-I', '-'])
         self.assertEqual(credits.snapshot()['api_credits'], [self.good, self.missing])
@@ -147,6 +151,22 @@ class ApiCreditTests(unittest.TestCase):
         self.assertEqual(credits.snapshot(), {'status': 'unavailable'})
         self.cache.unlink()
         self.assertEqual(credits.snapshot(), {'status': 'missing'})
+
+    @unittest.skipUnless(shutil.which('ssh'), 'ssh is not installed')
+    def test_ssh_overrides_inherited_stdin_and_fork_settings(self):
+        config = self.home / 'ssh-config'
+        config.write_text('Host *\n  StdinNull yes\n  ForkAfterAuthentication yes\n')
+        inherited = subprocess.run(['ssh', '-F', config, '-G', 'credit-source', 'true'],
+                                   capture_output=True, text=True, timeout=5)
+        if inherited.returncode and 'Bad configuration option' in inherited.stderr:
+            self.skipTest('ssh does not support these options')
+        self.assertIn('stdinnull yes', inherited.stdout.splitlines())
+        self.assertIn('forkafterauthentication yes', inherited.stdout.splitlines())
+        argv = credits.ssh_argv(self.host)
+        result = subprocess.run([argv[0], '-F', config, '-G', *argv[1:]],
+                                capture_output=True, text=True, check=True, timeout=5)
+        self.assertIn('stdinnull no', result.stdout.splitlines())
+        self.assertIn('forkafterauthentication no', result.stdout.splitlines())
 
     def test_remote_failure_does_not_read_the_local_cache(self):
         self.configure('credit-source', [self.host])

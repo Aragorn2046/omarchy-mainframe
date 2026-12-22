@@ -145,14 +145,13 @@ ShellRoot {
     var rows = Agents.apiCreditsAfterRead(result, Date.now())
     if (apiCreditsPending) {
       // Apply clearing and status changes before the follow-up, discarding superseded amounts.
-      apiCreditRows = rows.filter(function(row) { return row.status !== "ok" })
+      rows = rows.filter(function(row) { return row.status !== "ok" })
         .map(function(row) { return {pool:row.pool, status:row.status} })
       Qt.callLater(function() {
         if (shell.apiCreditsPending && !apiCreditsReader.inFlight) shell.refreshApiCredits()
       })
-    } else {
-      apiCreditRows = rows
     }
+    if (JSON.stringify(rows) !== JSON.stringify(apiCreditRows)) apiCreditRows = rows
   }
   function forceAgentRefresh() { refreshApiCredits(); refreshAgents(true) }
   function displayTabIndex() { return page === "overview" ? 0 : selectedIndex + 1 }

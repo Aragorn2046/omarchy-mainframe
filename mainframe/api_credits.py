@@ -166,7 +166,8 @@ def ssh_argv(host):
     argv = ['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3',
             '-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no', '-o', 'ClearAllForwardings=yes',
             '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', '-o', 'PermitLocalCommand=no',
-            '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'RemoteCommand=none']
+            '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'RemoteCommand=none',
+            '-o', 'StdinNull=no', '-o', 'ForkAfterAuthentication=no']
     if 'port' in host:
         argv.extend(('-p', str(int(host['port']))))
     if 'user' in host:

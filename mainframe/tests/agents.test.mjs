@@ -116,6 +116,19 @@ test('API credit refresh coalesces requests and handles reader exit and launch f
   context.finishApiCredits(0, output);
   assert.deepEqual(context.apiCreditRows, [row]);
 
+  // Like a QML var property, every assignment of an array is a change signal.
+  let rows = [], changes = 0;
+  Object.defineProperty(context, 'apiCreditRows', {configurable:true, enumerable:true,
+    get:() => rows, set(value) { rows = value; changes++; }});
+  const changed = {...row, reading:{...creditReading, remaining_cents:creditReading.remaining_cents - 1}};
+  for (const [reading, expected] of [[row, 1], [row, 1], [changed, 2]]) {
+    context.refreshApiCredits();
+    context.apiCreditsReader.running = false;
+    context.finishApiCredits(0, JSON.stringify({status:'ok', api_credits:[reading]}));
+    assert.equal(changes, expected);
+    assert.deepEqual(context.apiCreditRows, [reading]);
+  }
+
   const other = {...row, pool:'openai-1'};
   for (const [code, response, cleared] of [
     [0, JSON.stringify({status:'missing'}), []],
