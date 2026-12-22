@@ -4098,6 +4098,20 @@ def usage_scan(home=None, cache=None, limit=_USAGE_LIMIT, now=None):
         os.close(fd)
 
 
+def _usage_touch(path, read_info):
+    """Best effort: date the index that was read as current, without rewriting it."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_NOFOLLOW', 0))
+        try:
+            info = os.fstat(fd)
+            if (info.st_dev, info.st_ino) == (read_info.st_dev, read_info.st_ino):
+                os.utime(fd)
+        finally:
+            os.close(fd)
+    except (OSError, TypeError, ValueError, NotImplementedError):
+        pass
+
+
 def _usage_scan_locked(home=None, cache=None, limit=_USAGE_LIMIT, now=None, busy=False, lock_unsupported=False):
     """Incrementally scan recent transcripts and checkpoint consistent cursors."""
     home = os.path.expanduser('~') if home is None else str(home)
@@ -4113,6 +4127,7 @@ def _usage_scan_locked(home=None, cache=None, limit=_USAGE_LIMIT, now=None, busy
     if os.path.islink(path):
         raise ValueError('usage index is a symbolic link')
     index = _usage_empty()
+    index_info = None  # Set while the index on disk is the one that was read.
     dirty = False
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_NOFOLLOW', 0))
@@ -4140,7 +4155,7 @@ def _usage_scan_locked(home=None, cache=None, limit=_USAGE_LIMIT, now=None, busy
                     any(type(value) is not int or value < 0 for value in counts.values()) for counts in models.values())
                     for k, models in loaded['hours'].items())):
             raise ValueError('invalid index')
-        index = loaded
+        index, index_info = loaded, info
         index.setdefault('log_last', {})
         index.setdefault('log_last_used', {})
     except FileNotFoundError:
@@ -4312,17 +4327,18 @@ def _usage_scan_locked(home=None, cache=None, limit=_USAGE_LIMIT, now=None, busy
     if len(sessions) != len(index['sessions']):
         index['sessions'] = sessions
         dirty = True
-    read_bytes, checkpoint_bytes, limited = 0, 0, False
+    read_bytes, checkpoint_bytes, limited, deferred = 0, 0, False, False
     checkpoint_at = time.monotonic()
     write_failed, reset_index = False, False
     def write_checkpoint():
-        nonlocal dirty, checkpoint_bytes, checkpoint_at, write_failed, reset_index, dedupe_full, owner_count, truncated
+        nonlocal dirty, checkpoint_bytes, checkpoint_at, write_failed, reset_index, dedupe_full, owner_count, truncated, index_info
         if busy:
             checkpoint_bytes = 0
             checkpoint_at = time.monotonic()
             return
         if not dirty or write_failed or reset_index:
             return
+        index_info = None
         try:
             owner_before = len(index['owner_spans'])
             log_before = len(index['log_last'])
@@ -4562,6 +4578,7 @@ def _usage_scan_locked(home=None, cache=None, limit=_USAGE_LIMIT, now=None, busy
                                         if line_epoch is not None and log_snapshot < line_epoch <= log_snapshot + 300:
                                             stream.seek(stream.tell() - len(pending))
                                             pending = b''
+                                            deferred = True
                                             break
                                         if provider == 'claude':
                                             epoch = _usage_epoch(data.get('timestamp'))
@@ -4612,6 +4629,8 @@ def _usage_scan_locked(home=None, cache=None, limit=_USAGE_LIMIT, now=None, busy
     elif write_failed: result['reason'] = 'index write failed'
     elif reset_index: result['reason'] = 'index too large'
     elif lock_unsupported: result['reason'] = 'lock unsupported'
+    if index_info and not (result['partial'] or deferred or lock_unsupported):
+        _usage_touch(path, index_info)
     return result
 
 

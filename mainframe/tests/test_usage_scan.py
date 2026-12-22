@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 
 spec = importlib.util.spec_from_file_location('collector', Path(__file__).resolve().parents[1] / 'collect.py')
@@ -792,6 +793,58 @@ c.usage_scan(sys.argv[2], sys.argv[3])
             self.scan(); write.assert_not_called()
             self.lines(path, [self.claude('two')], 'a')
             self.scan(); self.assertEqual(write.call_count, 1)
+
+    def aged_index(self):
+        path = self.file('.claude/projects/a.jsonl'); self.lines(path, [self.claude('one')]); self.scan()
+        index = self.cache / 'usage-index-v9.json'; os.utime(index, (1000, 1000))
+        return path, index
+
+    def test_quiet_scan_marks_index_current_without_rewriting(self):
+        _, index = self.aged_index()
+        before, inode, start = index.read_bytes(), index.stat().st_ino, time.time()
+        self.assertFalse(self.scan()['partial'])
+        self.assertGreaterEqual(index.stat().st_mtime, start - 2)
+        self.assertEqual((index.read_bytes(), index.stat().st_ino), (before, inode))
+
+    def test_incomplete_or_unlocked_scan_keeps_index_time(self):
+        from unittest.mock import patch
+        path, index = self.aged_index(); real_stat = os.stat
+        def denied(name, *args, **kwargs):
+            if str(name) == str(path): raise PermissionError('denied')
+            return real_stat(name, *args, **kwargs)
+        with patch.object(c.os, 'stat', side_effect=denied): self.assertTrue(self.scan()['partial'])
+        self.assertEqual(index.stat().st_mtime, 1000)
+        for options in ({'busy': 'index busy'}, {'busy': 'lock unavailable'}, {'lock_unsupported': True}):
+            c._usage_scan_locked(self.home, str(self.cache), now=self.now, **options)
+            self.assertEqual(index.stat().st_mtime, 1000, options)
+
+    def test_deferred_line_keeps_index_time(self):
+        path, index = self.aged_index()
+        record = self.claude('later'); record['timestamp'] = (self.now + datetime.timedelta(seconds=200)).isoformat()
+        self.lines(path, [record], 'a')
+        self.scan(); os.utime(index, (1000, 1000))
+        self.scan()
+        self.assertEqual(index.stat().st_mtime, 1000)
+
+    def test_index_time_failure_does_not_fail_scan(self):
+        from unittest.mock import patch
+        _, index = self.aged_index()
+        with patch.object(c.os, 'utime', side_effect=PermissionError('denied')) as utime: result = self.scan()
+        utime.assert_called_once()
+        self.assertFalse(result['partial']); self.assertNotIn('reason', result)
+        self.assertEqual(index.stat().st_mtime, 1000)
+
+    def test_index_time_step_never_creates_or_follows(self):
+        from unittest.mock import patch
+        with patch.object(c, '_usage_touch') as touch: self.scan()
+        touch.assert_not_called()
+        self.assertFalse((self.cache / 'usage-index-v9.json').exists())
+        target = self.home / 'target'; target.write_text('keep'); os.utime(target, (1000, 1000))
+        info, link, other, missing = target.stat(), self.home / 'link', self.home / 'other', self.home / 'missing'
+        link.symlink_to(target); other.write_text('other'); os.utime(other, (1000, 1000))
+        for path in (link, other, missing): c._usage_touch(str(path), info)
+        self.assertEqual((target.stat().st_mtime, other.stat().st_mtime), (1000, 1000))
+        self.assertFalse(missing.exists())
 
     def test_time_checkpoint_occurs_during_scan(self):
         from unittest.mock import patch
