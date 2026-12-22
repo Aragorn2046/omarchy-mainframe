@@ -316,7 +316,7 @@ fi
 # Each qs run is its own session. Cleanup kills only that session, the
 # collector group it spawned, or the systemd scope it was placed in.
 # $4 is hold_ms. $5 is timeout_s, not a core count: layout cores come from nproc.
-# $1 "selftest" checks the gate math and does not launch qs.
+# $1 "selftest" checks the gate math and the leftover check, and does not launch qs.
 # $8 "live" is a real Wayland window: no offscreen platform, 5 s wait, 30 s sample, < 2%.
 run_qml() {
   if python3 - "$ROOT" "$1" "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}" "${7:-}" "${8:-}" <<'PY'
@@ -488,21 +488,6 @@ def gate_selftest():
     return 0
 
 
-if len(sys.argv) > 2 and sys.argv[2] == "selftest":
-    sys.exit(gate_selftest())
-
-root = sys.argv[1]
-width = int(sys.argv[2])
-height = int(sys.argv[3])
-hold = int(sys.argv[4])
-tmo = float(sys.argv[5])
-expect_cols = int(sys.argv[6])
-expect_rows = int(sys.argv[7])
-measure = sys.argv[8] == "1"
-mode = sys.argv[9] if len(sys.argv) > 9 else ""
-live = mode == "live"
-machine = mode == "machine"
-
 def online_cpus():
     try:
         count = int(os.sysconf("SC_NPROCESSORS_ONLN"))
@@ -536,6 +521,8 @@ def read_stat(pid):
         return None
     try:
         return {
+            "state": rest[0],
+            "comm": text[text.find("(") + 1:cut],
             "ppid": int(rest[1]),
             "pgrp": int(rest[2]),
             "start": int(rest[19]),
@@ -655,17 +642,39 @@ def component_ticks(root_pid):
             found['collector'] = (pid, st['start'], st['ticks'])
     return found
 
+def is_dead(st):
+    """An exited process stays as a zombie when PID 1 of a container never reaps."""
+    return st["state"] in ("Z", "X")
+
+def describe(pid):
+    """Pid, state, program and script name. Never the other arguments."""
+    st = read_stat(pid)
+    if not st:
+        return "pid %d state gone" % pid
+    name = st["comm"]
+    if name.startswith("python"):
+        try:
+            with open("/proc/%d/cmdline" % pid, "rb") as handle:
+                args = [os.fsdecode(arg) for arg in handle.read().split(b"\0")]
+        except OSError:
+            args = []
+        # The script is the first argument that is not an option.
+        script = next((arg for arg in args[1:] if not arg.startswith("-")), "")
+        if script.endswith(".py"):
+            name += " " + os.path.basename(script)
+    return "pid %d state %s %s" % (pid, st["state"], name[:120])
+
 def leftovers():
     alive = []
     for pid, start in list(known.items()):
         st = read_stat(pid)
-        if st and st["start"] == start:
+        if st and st["start"] == start and not is_dead(st):
             alive.append(pid)
     if cg and os.path.isdir(cg):
         for pid in cgroup_pids(cg):
             if pid not in alive:
                 st = read_stat(pid)
-                if st:
+                if st and not is_dead(st):
                     note(pid, st)
                     alive.append(pid)
     return alive
@@ -698,6 +707,54 @@ def decode(status):
     if os.WIFSIGNALED(status):
         return 128 + os.WTERMSIG(status)
     return 1
+
+def leftover_selftest():
+    """A zombie is not a leftover. A live process is, and its arguments stay private."""
+    failures = []
+    with tempfile.TemporaryDirectory(prefix="mainframe-leftover-") as folder:
+        script = os.path.join(folder, "collect.py")
+        with open(script, "w", encoding="utf-8") as handle:
+            handle.write("import sys\nsys.stdin.read()\n")
+        child = subprocess.Popen([sys.executable, script, "--private-argument"], stdin=subprocess.PIPE)
+        try:
+            known[child.pid] = read_stat(child.pid)["start"]
+            if leftovers() != [child.pid]:
+                failures.append("a live process is a leftover")
+            text = describe(child.pid)
+            if "collect.py" not in text or "private" in text or folder in text:
+                failures.append("description has the script name only: %s" % text)
+            child.stdin.close()
+            # Wait for the exit, but leave the zombie in place.
+            os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+            st = read_stat(child.pid)
+            if not st or st["state"] != "Z":
+                failures.append("the exited child is a zombie")
+            if leftovers():
+                failures.append("a zombie is not a leftover")
+        finally:
+            child.kill()
+            child.wait()
+            known.pop(child.pid, None)
+    for msg in failures:
+        sys.stderr.write("leftover check: %s\n" % msg)
+    if not failures:
+        print("leftover check: live process reported, zombie ignored")
+    return 1 if failures else 0
+
+if len(sys.argv) > 2 and sys.argv[2] == "selftest":
+    sys.exit(gate_selftest() | leftover_selftest())
+
+root = sys.argv[1]
+width = int(sys.argv[2])
+height = int(sys.argv[3])
+hold = int(sys.argv[4])
+tmo = float(sys.argv[5])
+expect_cols = int(sys.argv[6])
+expect_rows = int(sys.argv[7])
+measure = sys.argv[8] == "1"
+mode = sys.argv[9] if len(sys.argv) > 9 else ""
+live = mode == "live"
+machine = mode == "machine"
 
 qs = shutil.which("qs")
 if not qs:
@@ -1097,7 +1154,8 @@ while alive and time.monotonic() < left_deadline:
     time.sleep(0.1)
     alive = leftovers()
 if alive:
-    print("leftover collect.py after quit: %s" % " ".join(str(pid) for pid in alive))
+    for pid in alive:
+        print("leftover process after quit: %s" % describe(pid))
     kill_recorded()
     fail = True
 else:
