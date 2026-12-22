@@ -377,12 +377,18 @@ test('redacts credentials in every displayed agent-file string', () => {
 test('known model names stay readable and every other model text keeps the filter', () => {
   const names = (key, name) => A.parse(JSON.stringify({id:'x', [key]:{[name]:key === 'modelUsage' ? {inputTokens:1} : 1}}), 'x', now)
     .models.map(model => model.name);
-  const longest = 'gemini' + '-abcdefghijk'.repeat(4) + '-abcdefghi';
+  const longest = 'gemini' + '-reasoning'.repeat(5) + '-preview';
   assert.equal(longest.length, 64);
   const readable = ['gemini-3.8-flash-high', 'gemini-4-neon-medium', 'claude-haiku-5-5-20260101', 'gpt-6.1-terra-extra-high',
-    'gemini-3.1-flash-lite-preview-09-2025', 'grok-4.7-reasoning-high', 'codex-large-preview-high', 'o9-extended-preview-high', 'gemini-abcdefghijkl-1', longest,
+    'gemini-3.1-flash-lite-preview-09-2025', 'grok-4.7-reasoning-high', 'grok-4.7-build',
+    'codex-5.1-max-preview-high', 'o9-pro-preview-20260101', 'claude-1-2-3-4-high-fast-preview-low', 'claude-opus-4-8', longest,
     'm', 'gpt-6', 'o3', 'Custom model'];
-  const hidden = ['gemini-q7w2e9r4t1y6u3i8o5p0a2s7d4f9g1h6', 'gemini-abcdefghijklm-1', longest + 'j',
+  const hidden = ['gemini-q7w2e9r4t1y6u3i8o5p0a2s7d4f9g1h6', 'gemini-abcdefghijklm-1', longest.replace('preview', 'thinking'),
+    'gemini-purple-river-willow', 'gpt-bearer-abcdefghijkl', 'gpt-xoxb-123456789012-abcdefghijkl',
+    'gpt-a1b2c3d-e4f5g6h-i7j8k9l', 'claude-12345678-87654321', 'claude-1-2-3-4-high-fast-preview-low-max',
+    'gpt-1234-5678-9012-3456', 'gpt-12-34-56-78-90-12-34-56', 'claude-1234-20260101-opus-4', 'claude-1-2-3-4-5-high-fast',
+    'gpt-6.1.2-terra-extra-high', 'gpt-123-terra-extra-high', 'gpt-6.123-terra-extra-high', 'GPT-6.1-terra-extra-high',
+    'codex-large-preview-high', 'o9-extended-preview-high', 'gemini-abcdefghijkl-1',
     'gemini-3.8-flash-high token=abc', 'token=gemini-3.8-flash-high', 'sk-abc', 'sk-gemini-3.8-flash-high',
     'eyJhbGciOiJub25l.eyJzdWIiOiJ4In0.c2lnbmF0dXJl', 'ABCDEFGHIJKLMNOPQRSTUVWX', 'abcd_efgh_ijkl_mnop_qrst',
     'gemini-ABCDEFGH-IJKLMNOP', 'gemini-3.8--flash-high-x', 'gemini-3.8-flash-high-', 'gemini-3.8-flash-high\n',
@@ -422,11 +428,38 @@ test('a model row hides each short text that the filter hides', () => {
   assert.ok(short >= 40, String(short));
   for (const text of ['gemini-sk-abc', 'claude-sk-abcdefgh', 'gpt-pk-abcdefgh', 'grok-xai-abcdefgh', 'claude-hf-abcdefgh', 'gpt-ghp-abcdefgh'])
     assert.match(show(text), /\[redacted\]/, text);
-  // A long part that mixes letters and digits is not a model word. A date or a word is.
-  for (const text of ['gemini-flash-a1b2c3d4e5f6', 'gpt-large-preview-abcdefg1', 'claude-large-1.2.3.4a5b'])
+  // An unknown part keeps the filter for the whole name.
+  for (const text of ['gemini-flash-a1b2c3d4e5f6', 'gpt-large-preview-abcdefg1', 'claude-large-1.2.3.4a5b',
+    'gemini-large-abcdefgh-high', 'gpt-large-preview-abcdef1', 'gpt-task-desk-large-high'])
     assert.equal(show(text), '[redacted]', text);
-  for (const text of ['claude-haiku-5-5-20260101', 'gemini-large-abcdefgh-high', 'gpt-large-preview-abcdef1', 'gpt-task-desk-large-high'])
+  assert.equal(show('claude-haiku-5-5-20260101'), 'claude-haiku-5-5-20260101');
+});
+
+test('a model row equals the filter unless each part is a listed word or a version', () => {
+  const show = name => A.parse(JSON.stringify({id:'x', modelUsage:{[name]:{inputTokens:1}}}), 'x', now).models[0].name;
+  const families = ['claude', 'gpt', 'gemini', 'grok', 'codex', 'o3'];
+  const words = ('opus sonnet haiku fable sol terra luna astra neon helium flash lite pro ultra nano mini max build code codex fast ' +
+    'thinking reasoning instant instruct chat image vision audio live turbo preview latest exp beta extra xhigh high medium low minimal none').split(' ');
+  const versions = ['5', '12', '3.8', '12.34', '2025', '20260101', '09'];
+  const others = ['purple', 'river', 'bearer', 'xoxb', 'sk', 'key', 'token', 'a1b2c3d', 'abcdefghijkl', '123', '12345', '1234567',
+    '123456789012', '1.234', '1.2.3', '.5', '5.', 'v2', 'High', 'highs', 'constructor', 'toString', ''];
+  for (const family of families) for (const part of [...words, ...versions]) {
+    const text = [family, part, 'preview', 'preview', 'high'].join('-');
     assert.equal(show(text), text);
+  }
+  // A fixed seed gives the same synthetic texts in each run.
+  let seed = 7, hidden = 0, readable = 0;
+  const pick = list => { seed = (seed * 48271) % 2147483647; return list[seed % list.length]; };
+  for (let i = 0; i < 5000; i++) {
+    const parts = Array.from({length:pick([1, 2, 3, 4, 5, 6, 7, 8, 9])}, () => pick(pick([words, words, words, versions, versions, others])));
+    const text = [pick([...families, ...families, 'unknown', 'o12', 'Gemini']), ...parts].join('-');
+    const listed = families.includes(text.split('-')[0]) && text.length <= 64 && parts.length <= 8 &&
+      parts.every(part => words.includes(part) || versions.includes(part)) && parts.filter(part => ['2025', '20260101'].includes(part)).length <= 1 &&
+      parts.filter(part => versions.includes(part)).length <= 4;
+    assert.equal(show(text), listed ? text : A.safeHelp(text), text);
+    if (A.safeHelp(text) !== text) listed ? readable++ : hidden++;
+  }
+  assert.ok(hidden >= 500 && readable >= 500, hidden + ' ' + readable);
 });
 
 test('fails closed when targeted redaction leaves a credential pattern', () => {
@@ -774,6 +807,19 @@ test('a card with the same ID and name gets its ID as a suffix only next to the 
 test('shared stats links to the Gemini plan by its configured name show the card name', () => {
   const plan = A.parse(JSON.stringify({id:'gemini-team-premium', name:'Gemini Team Premium', provider:'google', geminiUsage:fleetFixture}), 'adapter.json', fleetNow);
   assert.equal(A.sharedStatsName({name:'Other', sharedStatsWith:'Gemini Team Premium'}, [plan]), 'Gemini');
+});
+
+test('a shared stats link named Gemini finds the same card for both row orders', () => {
+  const plan = A.parse(JSON.stringify({id:'gemini-team-premium', name:'Gemini Team Premium', provider:'google', geminiUsage:fleetFixture}), 'adapter.json', fleetNow);
+  const other = A.parse('{"id":"gemini-api-plan","name":"Gemini","provider":"gemini","todayTotalTokens":42}', 'gemini.json', fleetNow);
+  const link = {name:'Other', sharedStatsWith:'Gemini'};
+  // The view looks in the rows before the fold.
+  assert.equal(A.sharedStatsName(link, [plan, other]), A.sharedStatsName(link, [other, plan]));
+  assert.equal(A.sharedStatsName(link, A.fold([plan, other])), A.sharedStatsName(link, A.fold([other, plan])));
+  // The configured plan name finds the plan card, also next to the other card.
+  const planLink = {name:'Other', sharedStatsWith:'Gemini Team Premium'};
+  for (const rows of [[plan, other], [other, plan]]) for (const list of [rows, A.fold(rows)])
+    assert.equal(A.sharedStatsName(planLink, list), 'Gemini');
 });
 
 test('hidden shared stats owner leaves visible card stats intact', () => {

@@ -55,13 +55,21 @@ function safeHelp(text) {
   if (/\bBearer\s+\S+|\b(?:ghp|github_pat|hf|sk|pk|key|token)[_-][A-Za-z0-9_-]{8,}|\b[A-Za-z0-9_-]{24,}\b|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|[?&](?:token|key|password|secret|credential|auth)=|\b(?:bearer|token|api[_ -]?key|secret|password)\s*[:=]\s*\S+|\b(?:sk|pk|key|token)[_-][A-Za-z0-9_-]{8,}|\b[a-z][a-z0-9+.-]*:\/\/[^\s/@]+@|\b[^\s/:@]+:[^\s/@]+@|\b(?:hf_|pk_|sk-|xai-|ghp_|gho_|github_pat_|AIza|eyJ)[A-Za-z0-9+\/_=.-]*|[A-Za-z0-9+\/_=.-]{20,}/i.test(text)) return '[redacted]';
   return text.slice(0, 200);
 }
-// safeHelp hides long model names. Remove only that length rule, for a known family with short lower-case parts.
-// A secret word, a UUID start, a credential prefix or a long part that mixes letters and digits keeps the filter.
+// A model name shows as it is only when each part is a listed word, a version or a date.
+// It has at most one date part (4 or 8 digits) and four number parts in total. safeHelp filters every other text.
+// An unknown word hides only a name of 20 or more characters. Add a new model word to this list.
+var modelWords = ('opus sonnet haiku fable sol terra luna astra neon helium flash lite pro ultra nano mini max build code codex fast ' +
+  'thinking reasoning instant instruct chat image vision audio live turbo preview latest exp beta extra xhigh high medium low minimal none').split(' ');
 function modelName(text) {
-  if (typeof text !== 'string' || /key|token|secret|password|credential|auth|[0-9a-f]{8}-[0-9a-f]{4}-/i.test(text)) return safeHelp(text);
-  if (/\b(?:(?:sk|pk|hf|ghp|gho|xai)\b|aiza|eyj)/i.test(text)) return safeHelp(text);
-  if (text.split('-').some(function(part) { return part.length >= 8 && /[a-z]/i.test(part) && /[0-9]/.test(part); })) return safeHelp(text);
-  return text.length <= 64 && /^(?:claude|gpt|gemini|grok|codex|o\d)(?:-[a-z0-9.]{1,12})+$/.test(text) ? text : safeHelp(text);
+  if (typeof text !== 'string' || text.length > 64) return safeHelp(text);
+  var parts = text.split('-'), family = parts.shift(), dates = 0, numbers = 0;
+  var known = /^(?:claude|gpt|gemini|grok|codex|o\d)$/.test(family) && parts.length <= 8 && parts.every(function(part) {
+    if (modelWords.indexOf(part) >= 0) return true;
+    if (/^(?:\d{4}|\d{8})$/.test(part)) dates++;
+    else if (!/^\d{1,2}(?:\.\d{1,2})?$/.test(part)) return false;
+    return dates <= 1 && ++numbers <= 4;
+  });
+  return known ? text : safeHelp(text);
 }
 function activity(days, now) {
   var map = {}, out = [], i; if (!Array.isArray(days)) days = [];
