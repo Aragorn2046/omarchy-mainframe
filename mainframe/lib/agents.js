@@ -55,6 +55,22 @@ function safeHelp(text) {
   if (/\bBearer\s+\S+|\b(?:ghp|github_pat|hf|sk|pk|key|token)[_-][A-Za-z0-9_-]{8,}|\b[A-Za-z0-9_-]{24,}\b|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|[?&](?:token|key|password|secret|credential|auth)=|\b(?:bearer|token|api[_ -]?key|secret|password)\s*[:=]\s*\S+|\b(?:sk|pk|key|token)[_-][A-Za-z0-9_-]{8,}|\b[a-z][a-z0-9+.-]*:\/\/[^\s/@]+@|\b[^\s/:@]+:[^\s/@]+@|\b(?:hf_|pk_|sk-|xai-|ghp_|gho_|github_pat_|AIza|eyJ)[A-Za-z0-9+\/_=.-]*|[A-Za-z0-9+\/_=.-]{20,}/i.test(text)) return '[redacted]';
   return text.slice(0, 200);
 }
+// A model name shows as it is only when each part is a listed word, a version or a date.
+// It has at most one date part (4 or 8 digits) and four number parts in total. safeHelp filters every other text.
+// An unknown word hides only a name of 20 or more characters. Add a new model word to this list.
+var modelWords = ('opus sonnet haiku fable sol terra luna astra neon helium flash lite pro ultra nano mini max build code codex fast ' +
+  'thinking reasoning instant instruct chat image vision audio live turbo preview latest exp beta extra xhigh high medium low minimal none').split(' ');
+function modelName(text) {
+  if (typeof text !== 'string' || text.length > 64) return safeHelp(text);
+  var parts = text.split('-'), family = parts.shift(), dates = 0, numbers = 0;
+  var known = /^(?:claude|gpt|gemini|grok|codex|o\d)$/.test(family) && parts.length <= 8 && parts.every(function(part) {
+    if (modelWords.indexOf(part) >= 0) return true;
+    if (/^(?:\d{4}|\d{8})$/.test(part)) dates++;
+    else if (!/^\d{1,2}(?:\.\d{1,2})?$/.test(part)) return false;
+    return dates <= 1 && ++numbers <= 4;
+  });
+  return known ? text : safeHelp(text);
+}
 function activity(days, now) {
   var map = {}, out = [], i; if (!Array.isArray(days)) days = [];
   for (i = 0; i < days.length; i++) if (days[i] && typeof days[i].date === 'string') map[days[i].date.slice(0,10)] = number(days[i].messageCount);
@@ -276,8 +292,8 @@ function parse(text, filename, now, account) {
     }
     limit.forecast = meterStale || meterAt === null || open === false ? null : forecastForLimit(limit, now); limits.push(limit);
   });
-  if (d.modelUsage && typeof d.modelUsage === 'object' && !Array.isArray(d.modelUsage)) for (k in d.modelUsage) if (Object.prototype.hasOwnProperty.call(d.modelUsage,k)) { v=d.modelUsage[k]; if (!v || typeof v !== 'object') continue; seenModels[k] = true; models.push({name:safeHelp(k), input:number(v.inputTokens), output:number(v.outputTokens), cache:number(v.cacheReadInputTokens)+number(v.cacheCreationInputTokens)}); }
-  if (d.todayTokensByModel && typeof d.todayTokensByModel === 'object') for (k in d.todayTokensByModel) if (Object.prototype.hasOwnProperty.call(d.todayTokensByModel,k) && !seenModels[k]) models.push({name:safeHelp(k), total:number(d.todayTokensByModel[k]), input:0, output:0, cache:0});
+  if (d.modelUsage && typeof d.modelUsage === 'object' && !Array.isArray(d.modelUsage)) for (k in d.modelUsage) if (Object.prototype.hasOwnProperty.call(d.modelUsage,k)) { v=d.modelUsage[k]; if (!v || typeof v !== 'object') continue; seenModels[k] = true; models.push({name:modelName(k), input:number(v.inputTokens), output:number(v.outputTokens), cache:number(v.cacheReadInputTokens)+number(v.cacheCreationInputTokens)}); }
+  if (d.todayTokensByModel && typeof d.todayTokensByModel === 'object') for (k in d.todayTokensByModel) if (Object.prototype.hasOwnProperty.call(d.todayTokensByModel,k) && !seenModels[k]) models.push({name:modelName(k), total:number(d.todayTokensByModel[k]), input:0, output:0, cache:0});
   models.sort(function(a,b) { return a.name.localeCompare(b.name); });
   var hasReport = geminiTeam || reportedStats || (Array.isArray(d.limits) && d.limits.length) ||
     d.modelUsage || d.todayTokensByModel || d.todayTotalTokens || d.todayPrompts || d.todaySessions ||
@@ -298,8 +314,8 @@ function parse(text, filename, now, account) {
     // from agents_usage.py, never from the record itself.
     usageId:typeof account === 'string' && /^[a-z0-9-]{1,64}$/.test(account) ? account : '',
     id:safeHelp(d.id), provider:safeHelp(d.provider), dir:safeHelp(d.dir), updatedAt:d.updatedAt || '', unavailable:unavailable && !paid,
-    name:canonicalGemini ? 'Gemini Team Premium' : displayName(d) || safeHelp(d.id) || safeHelp(filename) || 'Agent',
-    rawName:safeHelp(d.name), tier:safeHelp(d.tierLabel), broken:false, age:updated.text, stale:updated.stale,
+    name:canonicalGemini ? 'Gemini' : displayName(d) || safeHelp(d.id) || safeHelp(filename) || 'Agent',
+    rawName:safeHelp(d.name), tier:canonicalGemini ? safeHelp(d.tierLabel).trim() || 'Team Premium' : safeHelp(d.tierLabel), broken:false, age:updated.text, stale:updated.stale,
     meterAt:meterAt, meterStale:meterStale, meterAge:meterAge, meterSource:safeHelp(d.meterSource).slice(0, 40),
     limits:limits, models:models, activity:activity(days, now), prompts:number(d.todayPrompts), sessions:number(d.todaySessions),
     tokens:number(d.todayTotalTokens), status:geminiUsage ? '' : safeHelp(d.usageStatusText),
@@ -507,7 +523,9 @@ function fold(items) {
     var name = String(entry.card.name || '');
     var duplicates = kept.filter(function(other) { return String(other.card.name || '').toLowerCase() === name.toLowerCase(); });
     entry.name = name;
-    if (duplicates.length > 1 && entry.card.id && String(entry.card.id).toLowerCase() !== name.toLowerCase()) entry.name += ' (' + entry.card.id + ')';
+    var besidePlan = duplicates.some(function(other) { return other.card.geminiPlan; });
+    // The plan card keeps its plain name; each other card gets its ID as a suffix, also when the ID is the same as the name.
+    if (duplicates.length > 1 && !entry.card.geminiPlan && entry.card.id && (besidePlan || String(entry.card.id).toLowerCase() !== name.toLowerCase())) entry.name += ' (' + entry.card.id + ')';
   });
   return kept.map(function(entry) {
     var card = entry.card, primary = entry.primary, result = card;
