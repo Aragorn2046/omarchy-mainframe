@@ -135,8 +135,75 @@ test("fleet cards name the slow machine and do not count its old agents", () => 
   assert.equal(value(START + 10000).hosts[1].status, "Slow answer · last seen under 1 min ago");
   assert.equal(value(START + 10000).stale, true);
   const jev = (now) => Jev.entriesFor("here", null, fleet.hosts, {}, { sessions: H.reachSessions(fleet, now) });
-  assert.equal(Jev.build(jev(START + 10000), START + 10000, true, false).hosts[1].state_word, "slow answer");
+  assert.equal(Jev.build(jev(START + 10000), START + 10000, true, false).hosts[1].state_word, "Slow answer · last seen under 1 min ago");
   fail(fleet, START + 50000); fail(fleet, START + 90000);
-  assert.equal(value(START + 180000).hosts[1].status, "offline");
-  assert.equal(Jev.build(jev(START + 180000), START + 180000, true, false).hosts[1].state_word, "offline");
+  assert.equal(value(START + 180000).hosts[1].status, "Unreachable · last seen 3 min ago");
+  assert.equal(Jev.build(jev(START + 180000), START + 180000, true, false).hosts[1].state_word, "Unreachable · last seen 3 min ago");
+});
+
+test("a clean exit after a good reading is one missed round", () => {
+  const { fleet } = open();
+  const view = { cpu: { percent: 8 } };
+  fail(fleet, START + 10000, "", 0);
+  const shown = row(fleet, START + 10000, { "host-a": { view } });
+  assert.equal(shown.status, "delayed");
+  assert.equal(shown.view, view);
+  assert.equal(H.reachMessage(fleet, START + 10000).title, "");
+  fail(fleet, START + 50000, "", 0); fail(fleet, START + 90000, "", 0);
+  assert.equal(row(fleet, START + 180000).status, "unreachable");
+});
+
+test("an open but silent connection shows live usage and Jev values as old, with the age", () => {
+  const { fleet, session } = open();
+  const late = START + 125000, text = "Slow answer · last seen 2 min ago";
+  const day = new Date(START).toISOString().slice(0, 10);
+  const usage = { days: { [day]: {} }, scanned_at: new Date(START).toISOString() };
+  const jev = { v: 1, present: true, status: "ok", scanned_at: START / 1000, day_utc: day, month_utc: day.slice(0, 7),
+    complete: true, monthly_cap_usd: 10, cap_source: "config", month_to_date_usd: 5,
+    today: { decisions: 3, provider_calls: 2, cached: 1, denied: 0, cost_usd: 0.1 },
+    days: Array.from({ length: 7 }, (_, i) => ({ date: new Date(START - (6 - i) * 86400000).toISOString().slice(0, 10), decisions: i })), error: null };
+  const report = { "host-a": { generation: session.generation, at: START, usage, jev } };
+  const value = (now, cache) => Usage.calculate(Usage.entriesFor(null, fleet.hosts, H.reachSessions(fleet, now), report, cache, now), {}, now);
+  const fleetJev = (now) => Jev.build(Jev.entriesFor("here", null, fleet.hosts, report, { sessions: H.reachSessions(fleet, now) }), now, true, false);
+  assert.equal(value(START + 1000, {}).hosts[1].status, "ready");
+  assert.equal(fleetJev(START + 1000).hosts[1].state, "ok");
+  assert.equal(session.phase, "connected");
+  for (const cache of [{}, { "host-a": { at: START, usage } }]) {
+    assert.equal(value(late, cache).hosts[1].status, text);
+    assert.equal(value(late, cache).stale, true);
+  }
+  const shown = fleetJev(late);
+  assert.equal(shown.hosts[1].state_word, text);
+  assert.equal(shown.hosts[1].month_usd, 5);
+  assert.equal(shown.month_usd, null);
+  assert.equal(shown.reporting, 0);
+});
+
+test("old usage keeps its age when the host is unreachable or refuses the login", () => {
+  const usage = { days: { "2026-01-01": {} }, scanned_at: new Date(START).toISOString() };
+  const status = (fleet, now) => Usage.calculate(Usage.entriesFor(null, fleet.hosts, H.reachSessions(fleet, now), {}, { "host-a": { at: START, usage } }, now), {}, now).hosts[1].status;
+  const gone = open().fleet;
+  fail(gone, START + 1000); fail(gone, START + 40000); fail(gone, START + 80000);
+  assert.equal(status(gone, START + 240000), "Unreachable · last seen 4 min ago");
+  const refused = open().fleet;
+  fail(refused, START + 1000, "Host key verification failed.");
+  assert.equal(status(refused, START + 120000), "Error · last seen 2 min ago");
+});
+
+test("a clock that moved back does not hide a silent host or delay its retry", () => {
+  const back = START - 500000;
+  const silent = open();
+  H.tick(silent.fleet, back);
+  assert.equal(silent.session.lastGood, back);
+  assert.equal(silent.session.since, back);
+  assert.equal(row(silent.fleet, back + 5001).status, "delayed");
+  const failed = open();
+  fail(failed.fleet, START + 1000);
+  H.tick(failed.fleet, back);
+  assert.equal(failed.session.phase, "connecting");
+  // A retry inside the normal wait stays where it is.
+  const normal = open();
+  fail(normal.fleet, START + 1000);
+  H.tick(normal.fleet, START + 1000);
+  assert.equal(normal.session.retryAt, START + 1000 + H.RETRY_MS);
 });

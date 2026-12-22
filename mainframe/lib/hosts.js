@@ -398,6 +398,10 @@ function tick(fleet, now) {
   for (i = 0; i < hosts.length; i++) {
     var session = fleet.sessions[hosts[i].ssh];
     if (!session) continue;
+    // A clock that moved back leaves these in the future, which hides a silent host.
+    if (session.lastGood > now) session.lastGood = now;
+    if (session.since > now) session.since = now;
+    if (session.retryAt > now + (isPending(hosts[i], session) ? PENDING_RETRY_MS : RETRY_MS)) session.retryAt = now;
     var selected = fleet.overview || (fleet.activeSelected !== false && fleet.selected === i + 1);
     if (session.phase === "lingering" && session.lingerUntil && now >= session.lingerUntil) {
       stopSession(session);
@@ -482,7 +486,9 @@ function noteExit(fleet, ssh, generation, code, line, now) {
   session.failures = (session.failures || 0) + 1;
   if (clean) session.lastError = clean;
   var failure = classifyFailure(session.samples, code, clean);
-  session.refused = failure === "error";
+  // After a good reading only ssh itself turning us away is an error at once.
+  // Any other end, a clean exit included, is one missed round.
+  session.refused = Number(code) !== 0 && /host key verification|permission denied/i.test(clean);
   var selected = false;
   var host = selectedHost(fleet);
   if (fleet.overview || (fleet.activeSelected !== false && host && host.ssh === ssh)) selected = true;

@@ -60,15 +60,16 @@ function entriesFor(localName, localJev, hosts, remoteJev, options) {
     var live = options.remoteLive && options.remoteLive[host.ssh];
     if ((host.pending === true && !(session && session.activated)) || host.os === 'windows' ||
         (session && session.agentsSupported === false) || (live && live.live && live.live.supported === false)) return;
-    var connected = !sessions || !!(session && (session.phase === 'connected' ||
+    var note = session && session.reachText || '';
+    var connected = !sessions || !!(session && !note && (session.phase === 'connected' ||
       (session.phase === 'lingering' && session.samples > 0)));
     var current = report && (!sessions || (session && report.generation === session.generation));
     var previous = own(last, host.ssh) && object(last[host.ssh]) ? last[host.ssh] : null;
     var started = options.remoteConnectedAt && options.remoteConnectedAt[host.ssh];
     var candidate = {name:typeof host.name === 'string' && host.name ? host.name : 'unknown',
       jev:connected && current && own(report, 'jev') ? report.jev : undefined,
-      last:previous && own(previous, 'jev') ? previous.jev : undefined, receivedAt:report && report.at,
-      connected:connected, slow:!!(session && session.reach === 'delayed'), connectedAt:started && session && started.generation === session.generation ? started.at : undefined};
+      last:note && current && validRecord(report.jev) ? report.jev : previous && own(previous, 'jev') ? previous.jev : undefined, receivedAt:report && report.at,
+      connected:connected, note:note, slow:!!(session && session.reach === 'delayed'), connectedAt:started && session && started.generation === session.generation ? started.at : undefined};
     if (candidate.name.toLowerCase() !== name.toLowerCase()) { candidate.alias = host.ssh; entries.push(candidate); return; }
     if (localUnsupported) return;
     var existing = entries[0], a = validRecord(existing.jev), b = validRecord(candidate.jev);
@@ -162,7 +163,7 @@ function build(entries, now, everPresent, everAbsent) {
     if (state !== 'ok') {
       var reasons = {unreadable_lines:host.skipped_lines + ' unreadable lines', truncated:'truncated',
         group_limit:'too many decisions', overflow:'overflow'};
-      var word = state === 'partial' ? 'partial' + (reasons[host.incomplete_reason] ? ' (' + reasons[host.incomplete_reason] + ')' : '') : stateWord(state);
+      var word = state === 'partial' ? 'partial' + (reasons[host.incomplete_reason] ? ' (' + reasons[host.incomplete_reason] + ')' : '') : !connected && entry.note ? entry.note : stateWord(state);
       host.state_word = word;
       if (state === 'error' && host.error) word += ' · ' + host.error;
       result.markers.push({name:name, state:state, word:word});
