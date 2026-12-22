@@ -2,16 +2,13 @@
 """Read Mainframe's optional API credit display cache."""
 from contextlib import ExitStack
 import datetime
-import hashlib
 import inspect
-import ipaddress
 import json
 import os
 from pathlib import Path
 import re
 import selectors
 import signal
-import socket
 import stat
 import subprocess
 import sys
@@ -50,9 +47,15 @@ def read_regular(path, limit, directory=None):
 
 
 def read_local_cache():
+    home = Path.home()
+    # Check absence without reading file contents through an unvalidated directory.
+    try:
+        os.lstat(home / '.cache' / 'mainframe' / CACHE_NAME)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
     with ExitStack() as stack:
         flags = os.O_RDONLY | os.O_DIRECTORY
-        directory = os.open(Path.home(), flags)
+        directory = os.open(home, flags)
         stack.callback(os.close, directory)
         for name in ('.cache', 'mainframe'):
             directory = os.open(name, flags | os.O_NOFOLLOW, dir_fd=directory)
@@ -109,27 +112,17 @@ def project(data, now):
     return [rows[pool] or {'pool': pool, 'status': 'unavailable'} for pool in POOLS if pool in rows]
 
 
-def cache_snapshot(source):
+def cache_snapshot():
     try:
         raw = read_local_cache()
+        if raw is None:
+            return {'status': 'missing'}
+        rows = project(json.loads(raw.decode('utf-8')), datetime.datetime.now(datetime.timezone.utc))
     except FileNotFoundError:
-        return {'source': source, 'status': 'missing'}
-    except OSError:
-        return {'source': source, 'status': 'unavailable'}
-    rows = project(json.loads(raw.decode('utf-8')), datetime.datetime.now(datetime.timezone.utc))
-    return {'source': source, 'status': 'ok', 'api_credits': rows}
-
-
-def remote_source():
-    # sshd supplies the server address and port for this session, including through a proxy.
-    connection = os.environ.get('SSH_CONNECTION', '')
-    if len(connection) > 256:
-        raise ValueError('Invalid SSH connection')
-    _, _, address, port = connection.split()
-    if not port.isascii() or not port.isdecimal() or not 1 <= int(port) <= 65535:
-        raise ValueError('Invalid SSH port')
-    endpoint = [str(ipaddress.ip_address(address)), int(port), socket.gethostname(), os.geteuid(), str(Path.home())]
-    return 'ssh:' + hashlib.sha256(json.dumps(endpoint).encode('utf-8')).hexdigest()
+        return {'status': 'missing'}
+    except (OSError, ValueError, RecursionError):
+        return {'status': 'unavailable'}
+    return {'status': 'ok', 'api_credits': rows}
 
 
 def configured_host():
@@ -175,27 +168,27 @@ def ssh_argv(host):
 def remote_reader():
     # Send the fixed reader on stdin. The remote command has no interpolated arguments.
     source = '''from contextlib import ExitStack
-import datetime, hashlib, ipaddress, json, os, re, socket, stat
+import datetime, json, os, re, stat
 from pathlib import Path
 '''
     for key in ('CACHE_NAME', 'MAX_BYTES', 'POOLS', 'STATES', 'DATE', 'ISO_TIME'):
         source += f'{key} = {globals()[key]!r}\n'
     source += '\n'.join(inspect.getsource(fn) for fn in
-                        (read_regular, read_local_cache, parse_time, project, cache_snapshot, remote_source))
-    source += '\nprint(json.dumps(cache_snapshot(remote_source())))\n'
+                        (read_regular, read_local_cache, parse_time, project, cache_snapshot))
+    source += '\nprint(json.dumps(cache_snapshot()))\n'
     return source.encode('utf-8')
 
 
 def read_remote_cache(host):
-    with os.fdopen(os.memfd_create('mainframe-api-credits', os.MFD_CLOEXEC), 'w+b') as source:
-        source.write(remote_reader())
-        source.seek(0)
-        proc = subprocess.Popen(ssh_argv(host), stdin=source, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, start_new_session=True)
-    deadline = time.monotonic() + SSH_TIMEOUT
-    output = bytearray()
-    complete = False
+    proc = None
     try:
+        with os.fdopen(os.memfd_create('mainframe-api-credits', os.MFD_CLOEXEC), 'w+b') as source:
+            source.write(remote_reader())
+            source.seek(0)
+            proc = subprocess.Popen(ssh_argv(host), stdin=source, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, start_new_session=True)
+        deadline = time.monotonic() + SSH_TIMEOUT
+        output = bytearray()
         with selectors.DefaultSelector() as selector:
             selector.register(proc.stdout, selectors.EVENT_READ)
             while len(output) <= MAX_BYTES:
@@ -213,18 +206,16 @@ def read_remote_cache(host):
             exit_info = os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
             if exit_info is not None:
                 if exit_info.si_code == os.CLD_EXITED and exit_info.si_status == 0:
-                    proc.wait()
-                    complete = True
                     return output
                 break
             time.sleep(min(0.01, remaining))
     finally:
-        proc.stdout.close()
-        if not complete:
+        if proc is not None:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+            proc.stdout.close()
             try:
                 proc.wait(timeout=0.1)
             except subprocess.TimeoutExpired:
@@ -236,20 +227,18 @@ def snapshot():
     try:
         host = configured_host()
         if host is None:
-            return cache_snapshot('local')
+            return cache_snapshot()
         result = json.loads(read_remote_cache(host).decode('utf-8'))
-        source = result.get('source') if isinstance(result, dict) else None
-        if not isinstance(source, str) or not re.fullmatch(r'ssh:[0-9a-f]{64}', source):
-            raise ValueError('Invalid API credit source')
-        status = result.get('status')
-        if status == 'ok':
-            rows = project(result.get('api_credits'), datetime.datetime.now(datetime.timezone.utc))
-            return {'source': source, 'status': status, 'api_credits': rows}
-        if status in ('missing', 'unavailable') and 'api_credits' not in result:
-            return {'source': source, 'status': status}
+        if isinstance(result, dict):
+            status = result.get('status')
+            if status == 'ok':
+                rows = project(result.get('api_credits'), datetime.datetime.now(datetime.timezone.utc))
+                return {'status': status, 'api_credits': rows}
+            if status == 'missing' and 'api_credits' not in result:
+                return {'status': status}
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
         pass
-    return {'source': 'invalid', 'status': 'unavailable'}
+    return {'status': 'unavailable'}
 
 
 if __name__ == '__main__':

@@ -582,30 +582,13 @@ function normalizeApiCredits(value, now) {
   return apiCreditPools.filter(function(pool) { return pool in rows; }).map(function(pool) { return rows[pool] || unavailableCredit(pool); });
 }
 function unavailableCredit(pool) { return {pool:pool, status:'unavailable'}; }
-function apiCreditsAfterRead(previous, result, now) {
-  var source = result && result.source;
-  if (source !== 'local' && !(typeof source === 'string' && source.length === 68 && /^ssh:[0-9a-f]{64}$/.test(source)))
-    return {source:null, rows:apiCreditPools.map(unavailableCredit)};
-  var last = source === previous.source ? normalizeApiCredits(previous.rows, now) : [];
-  if (result.status === 'ok' && Array.isArray(result.api_credits)) {
+function apiCreditsAfterRead(result, now) {
+  if (result && result.status === 'ok' && Array.isArray(result.api_credits)) {
     var rows = normalizeApiCredits(result.api_credits, now);
-    if (rows.length || !result.api_credits.length) {
-      rows.forEach(function(row) {
-        if (row.status !== 'unavailable' || row.reading) return;
-        var prior = last.find(function(candidate) { return candidate.pool === row.pool; });
-        if (prior && prior.reading) row.reading = prior.reading;
-      });
-      return {source:source, rows:rows};
-    }
-  } else if (!Object.prototype.hasOwnProperty.call(result, 'api_credits')) {
-    if (result.status === 'missing') return {source:source, rows:[]};
-    if (result.status === 'unavailable') {
-      return {source:source, rows:last.length ? last.map(function(row) {
-        return Object.assign(row, {status:'unavailable'});
-      }) : apiCreditPools.map(unavailableCredit)};
-    }
+    if (rows.length || !result.api_credits.length) return rows;
   }
-  return {source:null, rows:apiCreditPools.map(unavailableCredit)};
+  if (result && result.status === 'missing' && !Object.prototype.hasOwnProperty.call(result, 'api_credits')) return [];
+  return apiCreditPools.map(unavailableCredit);
 }
 function apiCreditLine(row, now) {
   var parts = [apiCreditLabels[apiCreditPools.indexOf(row.pool)]];

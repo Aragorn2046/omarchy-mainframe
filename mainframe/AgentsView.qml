@@ -30,6 +30,7 @@ Item {
   readonly property var sectionData: Agents.sections(displayRows.concat(jevRow ? [jevRow] : []), creditRows)
   property double geminiClock: Date.now()
   onVisibleChanged: if (visible) geminiClock = Date.now()
+  onApiCreditsChanged: geminiClock = Date.now()
   Timer {
     interval: 60000 - root.geminiClock % 60000; repeat: true
     running: root.visible && (root.creditRows.some(function(row) { return !!row.reading }) ||

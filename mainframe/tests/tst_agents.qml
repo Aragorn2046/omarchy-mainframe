@@ -112,6 +112,27 @@ TestCase {
     compare(view.sectionData.map(function(section) { return section.heading }).join(', '), 'Anthropic, OpenAI')
     verify(!findChild(view, 'agents-empty').visible)
   }
+  function test_api_credits_refresh_clock_while_timer_is_running() {
+    var now = Date.now()
+    var row = {pool:'claude-1', status:'ok', reading:{
+      remaining_cents:1000, total_cents:2000, expires_at:'2099-12-31',
+      observed_at:new Date(now - 60000).toISOString()
+    }}
+    view.apiCredits = [row]
+    verify(findChild(agentCard('API credits'), 'agents-api-credit').text.includes('$10.00'))
+
+    view.geminiClock = now - 40000
+    view.apiCredits = [{pool:row.pool, status:'ok', reading:Object.assign({}, row.reading, {
+      remaining_cents:1500, observed_at:new Date(now).toISOString()
+    })}]
+    verify(view.geminiClock >= now)
+    verify(findChild(agentCard('API credits'), 'agents-api-credit').text.includes('$15.00'))
+
+    view.apiCredits = [{pool:row.pool, status:'ok', reading:Object.assign({}, row.reading, {
+      observed_at:new Date(now + 60000).toISOString()
+    })}]
+    compare(findChild(agentCard('API credits'), 'agents-api-credit').text, 'API 1 · unavailable')
+  }
   function test_gemini_team_premium_shows_help_without_meters() {
     var now = Date.now()
     var record = {id:'gemini-team-premium', name:'Gemini Team Premium', provider:'command',

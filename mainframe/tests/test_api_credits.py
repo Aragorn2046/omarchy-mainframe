@@ -50,33 +50,47 @@ class ApiCreditTests(unittest.TestCase):
         ssh.chmod(0o700)
 
     def test_local_cli_projects_the_owner_only_cache(self):
-        self.assertEqual(credits.snapshot(), {'source': 'local', 'status': 'missing'})
+        self.assertEqual(credits.snapshot(), {'status': 'missing'})
         self.write_cache([self.missing, {**self.good, 'extra': '<ignored>'}])
         result = subprocess.run([sys.executable, MAINFRAME / 'api_credits.py'], capture_output=True, check=True, timeout=5)
-        self.assertEqual(json.loads(result.stdout), {'source': 'local', 'status': 'ok', 'api_credits': [self.good, self.missing]})
+        self.assertEqual(json.loads(result.stdout), {'status': 'ok', 'api_credits': [self.good, self.missing]})
         self.assertEqual(result.stderr, b'')
         self.cache.chmod(0o400)
         self.assertEqual(credits.snapshot()['status'], 'ok')
 
     def test_rejects_shared_files_symlinks_fifos_and_large_payloads(self):
         self.write_cache([self.good])
-        bad = {'source': 'local', 'status': 'unavailable'}
-        invalid = {'source': 'invalid', 'status': 'unavailable'}
+        unavailable = {'status': 'unavailable'}
         self.cache.chmod(0o640)
-        self.assertEqual(credits.snapshot(), invalid)
+        self.assertEqual(credits.snapshot(), unavailable)
         self.cache.chmod(0o600)
         self.cache.parent.chmod(0o770)
-        self.assertEqual(credits.snapshot(), invalid)
+        self.assertEqual(credits.snapshot(), unavailable)
         self.cache.parent.chmod(0o700)
         self.cache.write_bytes(b' ' * credits.MAX_BYTES + b'[]')
-        self.assertEqual(credits.snapshot(), invalid)
+        self.assertEqual(credits.snapshot(), unavailable)
         target = self.cache.with_suffix('.target')
         self.cache.rename(target)
         self.cache.symlink_to(target)
-        self.assertEqual(credits.snapshot(), bad)
+        self.assertEqual(credits.snapshot(), unavailable)
         self.cache.unlink()
         os.mkfifo(self.cache, 0o600)
-        self.assertEqual(credits.snapshot(), invalid)
+        self.assertEqual(credits.snapshot(), unavailable)
+
+    def test_absence_does_not_require_safe_cache_directories(self):
+        directory = self.cache.parent
+        directory.chmod(0o770)
+        self.assertEqual(credits.snapshot(), {'status': 'missing'})
+        directory.rmdir()
+        directory.write_text('fixture')
+        self.assertEqual(credits.snapshot(), {'status': 'missing'})
+        directory.unlink()
+        elsewhere = self.home / 'elsewhere'
+        elsewhere.mkdir(mode=0o700)
+        directory.symlink_to(elsewhere, target_is_directory=True)
+        self.assertEqual(credits.snapshot(), {'status': 'missing'})
+        self.write_cache([self.good])
+        self.assertEqual(credits.snapshot(), {'status': 'unavailable'})
 
     def test_rejects_malformed_rows_independently(self):
         unavailable = {'pool': 'claude-1', 'status': 'unavailable'}
@@ -95,12 +109,12 @@ class ApiCreditTests(unittest.TestCase):
             credits.project([self.good] * 4, self.now)
 
     def test_missing_and_empty_are_distinct_from_entirely_malformed(self):
-        self.assertEqual(credits.snapshot(), {'source': 'local', 'status': 'missing'})
+        self.assertEqual(credits.snapshot(), {'status': 'missing'})
         self.write_cache([])
-        self.assertEqual(credits.snapshot(), {'source': 'local', 'status': 'ok', 'api_credits': []})
+        self.assertEqual(credits.snapshot(), {'status': 'ok', 'api_credits': []})
         for cache in ([None, {'pool': 'unknown', 'status': 'unavailable'}], None, {'pool': 'claude-1'}):
             self.write_cache(cache)
-            self.assertEqual(credits.snapshot(), {'source': 'invalid', 'status': 'unavailable'})
+            self.assertEqual(credits.snapshot(), {'status': 'unavailable'})
 
     def test_selects_only_one_existing_active_host(self):
         with patch.object(credits, 'read_remote_cache') as ssh:
@@ -110,18 +124,17 @@ class ApiCreditTests(unittest.TestCase):
                                  ('credit-source', [{**self.host, 'pending': True}])):
                 with self.subTest(alias=alias, hosts=hosts), patch.object(credits, 'read_state', return_value={}):
                     self.configure(alias, hosts)
-                    self.assertEqual(credits.snapshot(), {'source': 'invalid', 'status': 'unavailable'})
+                    self.assertEqual(credits.snapshot(), {'status': 'unavailable'})
             ssh.assert_not_called()
 
     def test_ssh_uses_configured_options_and_filters_before_transfer(self):
         self.configure('credit-source', [self.host, {'name': 'Other', 'ssh': 'other'}])
         self.write_cache([self.missing, {**self.good, 'extra': '<ignored>'}])
         self.fake_ssh('Path.home().joinpath("ssh-args").write_text(json.dumps(sys.argv[1:]))\n'
-                      'os.environ["SSH_CONNECTION"] = "192.0.2.1 12345 192.0.2.2 2233"\n'
+                      'os.environ.pop("SSH_CONNECTION", None)\n'
                       'os.execv(sys.executable, [sys.executable, "-I", "-"])\n')
         wire = credits.read_remote_cache(self.host)
-        self.assertEqual(json.loads(wire)['api_credits'], [self.good, self.missing])
-        self.assertNotIn(b'192.0.2.', wire)
+        self.assertEqual(json.loads(wire), {'status': 'ok', 'api_credits': [self.good, self.missing]})
         argv = json.loads((self.home / 'ssh-args').read_text())
         for option in ('StrictHostKeyChecking=yes', 'BatchMode=yes', 'ClearAllForwardings=yes', 'UpdateHostKeys=no'):
             self.assertIn(option, argv)
@@ -129,31 +142,23 @@ class ApiCreditTests(unittest.TestCase):
                        '--', 'credit-source', 'python3', '-I', '-'])
         self.assertEqual(credits.snapshot()['api_credits'], [self.good, self.missing])
         self.cache.chmod(0o644)
-        self.assertEqual(credits.snapshot(), {'source': 'invalid', 'status': 'unavailable'})
+        self.assertEqual(credits.snapshot(), {'status': 'unavailable'})
+        self.cache.unlink()
+        self.assertEqual(credits.snapshot(), {'status': 'missing'})
 
-    def test_ssh_source_tracks_the_connected_endpoint_and_requires_proof(self):
+    def test_remote_failure_does_not_read_the_local_cache(self):
         self.configure('credit-source', [self.host])
         self.write_cache([self.good])
-        self.fake_ssh('os.environ["SSH_CONNECTION"] = Path.home().joinpath("endpoint").read_text()\n'
-                      'os.execv(sys.executable, [sys.executable, "-I", "-"])\n')
-        endpoint = self.home / 'endpoint'
-        endpoint.write_text('192.0.2.1 12345 192.0.2.2 2233')
-        first = credits.snapshot()
-        self.assertRegex(first['source'], r'^ssh:[0-9a-f]{64}$')
-        endpoint.write_text('192.0.2.1 54321 192.0.2.2 2233')
-        self.assertEqual(credits.snapshot(), first)
-        endpoint.write_text('192.0.2.1 54321 192.0.2.3 2233')
-        second = credits.snapshot()
-        self.assertNotEqual(second['source'], first['source'])
-        self.cache.unlink()
-        self.assertEqual(credits.snapshot(), {'source': second['source'], 'status': 'missing'})
-        endpoint.write_text('')
-        self.assertEqual(credits.snapshot(), {'source': 'invalid', 'status': 'unavailable'})
+        for output in (None, 'not json', json.dumps({'status': 'missing', 'api_credits': [self.good]})):
+            with self.subTest(output=output):
+                body = 'sys.exit(1)\n' if output is None else f'print({output!r})\n'
+                self.fake_ssh(body)
+                self.assertEqual(credits.snapshot(), {'status': 'unavailable'})
 
     def test_remote_output_and_runtime_are_bounded(self):
         self.configure('credit-source', [self.host])
         self.fake_ssh(f'os.write(1, b"x" * {credits.MAX_BYTES + 1})\n')
-        failure = {'source': 'invalid', 'status': 'unavailable'}
+        failure = {'status': 'unavailable'}
         self.assertEqual(credits.snapshot(), failure)
         self.fake_ssh('os.write(1, b"[]")\ntime.sleep(10)\n')
         with patch.object(credits, 'SSH_TIMEOUT', 0.25):
@@ -161,31 +166,60 @@ class ApiCreditTests(unittest.TestCase):
             self.assertEqual(credits.snapshot(), failure)
             self.assertLess(time.monotonic() - start, 3)
 
-    def test_ssh_timeout_kills_descendant_holding_stdout_after_leader_exits(self):
-        self.configure('credit-source', [self.host])
+    def fake_ssh_with_child(self, leader, detach_stdout=False):
+        close_stdout = '    os.close(1)\n' if detach_stdout else ''
         self.fake_ssh('pid = os.fork()\n'
                       'if pid == 0:\n'
+                      + close_stdout +
                       '    time.sleep(10)\n'
                       '    os._exit(0)\n'
-                      'Path.home().joinpath("ssh-child").write_text(str(pid))\n'
-                      'os._exit(0)\n')
+                      'Path.home().joinpath("ssh-child").write_text(str(pid))\n' + leader)
+
+    def assert_ssh_child_stopped(self):
+        pid = int((self.home / 'ssh-child').read_text())
+        stat_file = Path(f'/proc/{pid}/stat')
+        deadline = time.monotonic() + 1
+        while True:
+            try:
+                if stat_file.read_text().rsplit(')', 1)[1].split()[0] == 'Z':
+                    return
+            except FileNotFoundError:
+                return
+            self.assertLess(time.monotonic(), deadline, 'SSH descendant is still running')
+            time.sleep(0.01)
+
+    def test_ssh_timeout_kills_descendant_holding_stdout_after_leader_exits(self):
+        self.configure('credit-source', [self.host])
+        self.fake_ssh_with_child('os._exit(0)\n')
         with subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(10)']) as peer:
             try:
                 with patch.object(credits, 'SSH_TIMEOUT', 0.5):
                     start = time.monotonic()
-                    self.assertEqual(credits.snapshot(), {'source': 'invalid', 'status': 'unavailable'})
+                    self.assertEqual(credits.snapshot(), {'status': 'unavailable'})
                     self.assertLess(time.monotonic() - start, 3)
                 self.assertIsNone(peer.poll())
-                pid = int((self.home / 'ssh-child').read_text())
-                stat_file = Path(f'/proc/{pid}/stat')
-                deadline = time.monotonic() + 1
-                while True:
-                    try:
-                        if stat_file.read_text().rsplit(')', 1)[1].split()[0] == 'Z':
-                            break
-                    except FileNotFoundError:
-                        break
-                    self.assertLess(time.monotonic(), deadline, 'SSH descendant is still running')
-                    time.sleep(0.01)
+                self.assert_ssh_child_stopped()
             finally:
                 peer.terminate()
+
+    def test_ssh_success_cleans_group_with_detached_stdout(self):
+        self.configure('credit-source', [self.host])
+        expected = {'status': 'ok', 'api_credits': [self.good]}
+        self.fake_ssh_with_child(f'print({json.dumps(expected)!r})\n', detach_stdout=True)
+        self.assertEqual(credits.snapshot(), expected)
+        self.assert_ssh_child_stopped()
+
+    def test_sigterm_cleans_ssh_group(self):
+        self.configure('credit-source', [self.host])
+        self.fake_ssh_with_child('time.sleep(10)\n')
+        with subprocess.Popen([sys.executable, MAINFRAME / 'api_credits.py']) as reader:
+            try:
+                child = self.home / 'ssh-child'
+                deadline = time.monotonic() + 3
+                while not child.exists() or not child.stat().st_size:
+                    self.assertLess(time.monotonic(), deadline, 'SSH fixture did not start')
+                    time.sleep(0.01)
+            finally:
+                reader.terminate()
+                self.assertEqual(reader.wait(timeout=2), 143)
+        self.assert_ssh_child_stopped()

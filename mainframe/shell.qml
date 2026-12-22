@@ -107,7 +107,7 @@ ShellRoot {
   property bool pruneUsageNeeded: false
   property var remoteSlots: []
   property var agentRows: []
-  property var apiCreditsSnapshot: ({source:null, rows:[]})
+  property var apiCreditRows: []
   property bool apiCreditsPending: false
   property string agentStatus: ""
   property bool agentRefreshPending: false
@@ -134,17 +134,21 @@ ShellRoot {
   }
   function finishApiCredits(code, text) {
     if (quitting) return
-    if (apiCreditsPending) {
-      Qt.callLater(function() {
-        if (shell.apiCreditsPending && !apiCreditsReader.running) shell.refreshApiCredits()
-      })
-      return
-    }
     var result = null
     if (code === 0) {
       try { result = JSON.parse(text) } catch (err) {}
     }
-    apiCreditsSnapshot = Agents.apiCreditsAfterRead(apiCreditsSnapshot, result, Date.now())
+    var rows = Agents.apiCreditsAfterRead(result, Date.now())
+    if (apiCreditsPending) {
+      // Apply clearing and status changes before the follow-up, discarding superseded amounts.
+      apiCreditRows = rows.filter(function(row) { return row.status !== "ok" })
+        .map(function(row) { return {pool:row.pool, status:row.status} })
+      Qt.callLater(function() {
+        if (shell.apiCreditsPending && !apiCreditsReader.running) shell.refreshApiCredits()
+      })
+    } else {
+      apiCreditRows = rows
+    }
   }
   function forceAgentRefresh() { refreshApiCredits(); refreshAgents(true) }
   function displayTabIndex() { return page === "overview" ? 0 : selectedIndex + 1 }
@@ -2277,7 +2281,7 @@ ShellRoot {
         valueData: shell.fleetUsageValue
         accountActivity: shell.fleetAccountActivity
         jevData: shell.fleetJev
-        apiCredits: shell.apiCreditsSnapshot.rows
+        apiCredits: shell.apiCreditRows
         fleetLiveAgents: shell.fleetLiveAgents
         ink: shell.themeFg; mutedInk: shell.themeLabel; accent: shell.themeAccent
         warning: Metrics.qtColor(shell.themeColors.yellow || "#e0c36a")
