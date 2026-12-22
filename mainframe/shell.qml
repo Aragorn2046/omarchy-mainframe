@@ -2278,6 +2278,7 @@ ShellRoot {
         accountActivity: shell.fleetAccountActivity
         jevData: shell.fleetJev
         apiCredits: shell.apiCreditRows
+        apiCreditAccounts: shell.settingsData.settings.apiCreditAccounts || ({})
         fleetLiveAgents: shell.fleetLiveAgents
         ink: shell.themeFg; mutedInk: shell.themeLabel; accent: shell.themeAccent
         warning: Metrics.qtColor(shell.themeColors.yellow || "#e0c36a")

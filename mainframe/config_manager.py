@@ -23,6 +23,7 @@ CACHE = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'main
 STATE = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local' / 'state') / 'mainframe'
 ALIAS = re.compile(r'^[A-Za-z0-9._@-]{1,64}$')
 ID = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
+CREDIT_CARD_ID = re.compile(r'^[a-z0-9-]{1,64}$')
 USER = re.compile(r'^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$')
 IDENTITY = re.compile(r'^(~/|/)[A-Za-z0-9._/@+-]{1,255}$')
 STATE_LIMIT = 4 * 1024 * 1024
@@ -166,6 +167,10 @@ def validate(kind, data):
         if data.get('style', 'classic') not in ('classic', 'cyberpunk'): raise ValueError('Invalid style')
         cyber = data.get('cyber', {})
         if not isinstance(cyber, dict) or any(not isinstance(value, bool) for value in cyber.values()): raise ValueError('Invalid cyber settings')
+        if 'apiCreditAccounts' in data:
+            mapping = data['apiCreditAccounts'] if isinstance(data['apiCreditAccounts'], dict) else {}
+            data = {**data, 'apiCreditAccounts': {pool: ident for pool, ident in mapping.items()
+                    if pool in ('claude-1', 'claude-2', 'openai-1') and isinstance(ident, str) and CREDIT_CARD_ID.fullmatch(ident)}}
     else: raise ValueError('Unknown configuration')
     return data
 

@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import vm from 'node:vm';
 const require = createRequire(import.meta.url);
 const A = require('../lib/agents.js');
@@ -44,6 +47,53 @@ test('API credit lines retain dates and warnings across freshness and status cha
   assert.equal(A.apiCreditLine({...row, reading:{...creditReading, remaining_cents:5000}}, now).tone, 'normal');
   assert.deepEqual(A.apiCreditLine({pool:'openai-1', status:'unavailable'}, now), {text:'API · unavailable', tone:'muted'});
   assert.deepEqual(A.apiCreditLine(row, Date.parse(creditReading.observed_at) - 1), {text:'API 1 · unavailable', tone:'muted'});
+});
+
+function creditPlacement(ids, mapping) {
+  const cards = ids.map(id => A.parse(JSON.stringify({id, name:id, provider:'claude'}), id, now));
+  const rows = ['claude-1', 'claude-2'].map(pool => ({pool, status:'unavailable'}));
+  const [section] = A.sections(cards, rows, mapping);
+  assert.equal(section.credits.length, section.cards.length);
+  return section.cards.map((card, index) => [card.usageId || card.kind, section.credits[index].map(row => row.pool)]);
+}
+
+test('API credits are placed only on their own account card', () => {
+  const mapped = {'claude-1':'acct-b', 'claude-2':'acct-a'};
+  const separate = ['api-credits', ['claude-1', 'claude-2']];
+  assert.deepEqual(creditPlacement(['acct-a', 'acct-b'], mapped), [['acct-a', ['claude-2']], ['acct-b', ['claude-1']]]);
+  assert.deepEqual(creditPlacement(['acct-a'], mapped), [['acct-a', ['claude-2']], ['api-credits', ['claude-1']]]);
+  assert.deepEqual(creditPlacement(['acct-a', 'acct-c'], mapped),
+    [['acct-a', ['claude-2']], ['acct-c', []], ['api-credits', ['claude-1']]]);
+  assert.deepEqual(creditPlacement(['acct-a', 'acct-b']), [['acct-a', []], ['acct-b', []], separate]);
+  assert.deepEqual(creditPlacement(['acct-a']), [['acct-a', ['claude-1', 'claude-2']]]);
+  assert.deepEqual(creditPlacement([], mapped), [separate]);
+  for (const bad of [null, [], {'claude-1':5, 'claude-2':null}, {'claude-1':'', other:'acct-a'}])
+    assert.deepEqual(creditPlacement(['acct-a', 'acct-b'], bad), [['acct-a', []], ['acct-b', []], separate]);
+  const long = 'acct-with-a-long-identifier-1';
+  assert.deepEqual(creditPlacement([long, 'acct-a'], {'claude-1':long, 'claude-2':'acct-a'}),
+    [[long, ['claude-1']], ['acct-a', ['claude-2']]], 'display redaction does not break the match');
+});
+
+test('bad API credit mappings are ignored without blocking other settings', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mainframe-credits-'));
+  try {
+    mkdirSync(join(root, 'mainframe'));
+    const read = apiCreditAccounts => {
+      writeFileSync(join(root, 'mainframe', 'settings.json'), JSON.stringify({overviewView:'agents', apiCreditAccounts}));
+      const run = spawnSync('python3', [new URL('../config_manager.py', import.meta.url).pathname, 'read'],
+        {encoding:'utf8', env:{...process.env, XDG_CONFIG_HOME:root, XDG_CACHE_HOME:root, XDG_STATE_HOME:join(root, 'state')}});
+      assert.equal(run.status, 0, run.stderr);
+      const data = JSON.parse(run.stdout);
+      assert.deepEqual(data.errors, {});
+      assert.equal(data.settings.overviewView, 'agents');
+      return data.settings.apiCreditAccounts;
+    };
+    const longest = 'a'.repeat(64);
+    assert.deepEqual(read({'claude-1':'acct-a', 'claude-2':longest, other:'acct-b'}), {'claude-1':'acct-a', 'claude-2':longest});
+    for (const bad of ['', 'a'.repeat(65), 'Acct', 'acct_a', 'acct-a\n', 5, null, ['acct-a']])
+      assert.deepEqual(read({'claude-1':bad, 'openai-1':'acct-c'}), {'openai-1':'acct-c'});
+    for (const bad of [null, [], 'acct-a', 5]) assert.deepEqual(read(bad), {});
+  } finally { rmSync(root, {recursive:true, force:true}); }
 });
 
 test('API credit refresh shows fresh and old readings from the current cache', () => {

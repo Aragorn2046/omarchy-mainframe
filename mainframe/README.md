@@ -87,6 +87,8 @@ To show the same balances on another computer, copy the file there with the same
 
 Agents checks the file on opening, every minute while visible and on manual refresh. It displays only readings from the current valid cache and marks readings older than 24 hours as old, with the UTC date of the reading. A missing cache or an empty list (`[]`) hides the API credit rows. A failed read clears the amounts and marks the credits unavailable.
 
+To show each balance on its own account card, set `apiCreditAccounts` in `settings.json`. It maps the pools `claude-1`, `claude-2` and `openai-1` to usage card `id` values, for example `{"apiCreditAccounts": {"claude-1": "acct-a", "claude-2": "acct-b"}}`. An `id` has 1 to 64 lowercase letters, digits or hyphens; other entries are ignored. A balance whose mapped card is not visible appears on a separate "API credits" card. A balance without a mapping appears on the provider's only card, or on the separate card if the provider has more than one.
+
 ## Checks
 
 ```sh
