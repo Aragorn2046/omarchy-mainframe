@@ -22,6 +22,7 @@ TestCase {
   }
   function init() {
     view.jevData = null
+    view.apiCredits = []
     view.fleetLiveAgents = {total:0, reporting:0, hostsTotal:0, hosts:[], accounts:[]}
     view.cyberStyle = null
     view.expandedHosts = ({})
@@ -33,6 +34,7 @@ TestCase {
   function cleanup() {
     view.geminiClock = Date.now()
     view.jevData = null
+    view.apiCredits = []
     view.fleetLiveAgents = {total:0, reporting:0, hostsTotal:0, hosts:[], accounts:[]}
     testCase.width = 900
     view.rows = []
@@ -71,6 +73,65 @@ TestCase {
   }
   function agentCard(name) {
     return agentCards().find(function(card) { return card.modelData.name === name })
+  }
+  function test_api_credits_attach_once_and_wrap_with_provider_fallback() {
+    var now = Date.now(), oldReading = new Date(now - 90000000).toISOString()
+    var expiry = new Date(now + 3 * 86400000).toISOString().slice(0, 10)
+    testCase.width = 220
+    view.rows = [
+      {name:'Alpha', provider:'claude', limits:[{label:'Weekly', percent:35}],
+       paidAllowance:{text:'Paid allowance', fraction:null, critical:false, muted:false, reset:''}},
+      {name:'Beta', provider:'anthropic', limits:[]}
+    ]
+    view.apiCredits = [
+      {pool:'openai-1', status:'sign_in_needed'},
+      {pool:'claude-1', status:'ok', reading:{remaining_cents:5101, total_cents:9200, expires_at:expiry, observed_at:oldReading}},
+      {pool:'claude-2', status:'unavailable'}
+    ]
+    tryVerify(function() { return view.checkLayout() === 0 && agentCards().length === 3 })
+    var alpha = agentCard('Alpha'), beta = agentCard('Beta'), fallback = agentCard('API credits')
+    var credits = findChild(alpha, 'agents-api-credits-repeater')
+    compare(credits.count, 2)
+    compare(findChild(beta, 'agents-api-credits-repeater').count, 0)
+    verify(findChild(alpha, 'agents-paid-allowance').visible)
+    verify(findChild(alpha, 'agents-limit-title').visible)
+    var warning = credits.itemAt(0)
+    compare(warning.color, view.warning)
+    compare(warning.textFormat, Text.PlainText)
+    verify(warning.text.indexOf('expires soon ' + expiry + ' · old, read ' + oldReading.slice(0, 10)) > 0)
+    tryVerify(function() { return warning.lineCount > 1 })
+    compare(credits.itemAt(1).text, 'API 2 · unavailable')
+    compare(findChild(fallback, 'agents-api-credits-repeater').itemAt(0).text, 'API · sign-in needed')
+    compare(findChild(fallback, 'agents-api-credit').color, view.mutedInk)
+
+    view.geminiClock = Date.parse(expiry + 'T00:00:00Z') + 86400000
+    compare(warning.color, view.mutedInk)
+    verify(warning.text.indexOf('expired ' + expiry + ' · old, read ' + oldReading.slice(0, 10)) > 0)
+    view.rows = []
+    tryVerify(function() { return agentCards().length === 2 && view.checkLayout() === 0 })
+    compare(view.sectionData.map(function(section) { return section.heading }).join(', '), 'Anthropic, OpenAI')
+    verify(!findChild(view, 'agents-empty').visible)
+  }
+  function test_api_credits_refresh_clock_while_timer_is_running() {
+    var now = Date.now()
+    var row = {pool:'claude-1', status:'ok', reading:{
+      remaining_cents:1000, total_cents:2000, expires_at:'2099-12-31',
+      observed_at:new Date(now - 60000).toISOString()
+    }}
+    view.apiCredits = [row]
+    verify(findChild(agentCard('API credits'), 'agents-api-credit').text.includes('$10.00'))
+
+    view.geminiClock = now - 40000
+    view.apiCredits = [{pool:row.pool, status:'ok', reading:Object.assign({}, row.reading, {
+      remaining_cents:1500, observed_at:new Date(now).toISOString()
+    })}]
+    verify(view.geminiClock >= now)
+    verify(findChild(agentCard('API credits'), 'agents-api-credit').text.includes('$15.00'))
+
+    view.apiCredits = [{pool:row.pool, status:'ok', reading:Object.assign({}, row.reading, {
+      observed_at:new Date(now + 60000).toISOString()
+    })}]
+    compare(findChild(agentCard('API credits'), 'agents-api-credit').text, 'API 1 · unavailable')
   }
   function test_gemini_team_premium_shows_help_without_meters() {
     var now = Date.now()

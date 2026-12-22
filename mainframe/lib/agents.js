@@ -547,7 +547,68 @@ function apiBilling(item) {
   return /(^|[^a-z0-9])api([^a-z0-9]|$)/i.test([item.collectorProvider, item.provider, item.id].join(' ')) ||
     /^(?:api|pay.per.token)\b/i.test(String(item.tierLabel || ''));
 }
-function sections(items) {
+var apiCreditPools = ['claude-1', 'claude-2', 'openai-1'];
+var apiCreditProviders = ['anthropic', 'anthropic', 'openai'];
+var apiCreditLabels = ['API 1', 'API 2', 'API'];
+function apiCreditTime(value, allowDate, roundUp) {
+  if (typeof value !== 'string' || value.slice(0, 4) === '0000') return NaN;
+  var dateOnly = allowDate && /^\d{4}-\d{2}-\d{2}$/.test(value) && value.length === 10;
+  var stamp = dateOnly ? value + 'T00:00:00Z' : value;
+  if (resetPrecision(stamp) < 0) return NaN;
+  // Date-only grants remain valid through the end of their UTC expiry date.
+  var fraction = /\.(\d{4,9})/.exec(stamp);
+  var milliseconds = Date.parse((fraction ? stamp.replace(fraction[0], fraction[0].slice(0, 4)) : stamp).toUpperCase());
+  if (dateOnly) return milliseconds + dayMs;
+  return roundUp && fraction && /[1-9]/.test(fraction[1].slice(3)) ? milliseconds + 1 : milliseconds;
+}
+function normalizeApiCredits(value, now) {
+  if (!Array.isArray(value) || value.length > apiCreditPools.length) return [];
+  var rows = {};
+  value.forEach(function(row) {
+    if (!row || typeof row !== 'object' || Array.isArray(row) || apiCreditPools.indexOf(row.pool) < 0 || rows[row.pool]) return;
+    rows[row.pool] = null;
+    if (['ok', 'sign_in_needed', 'unavailable'].indexOf(row.status) < 0) return;
+    var clean = {pool:row.pool, status:row.status};
+    if (Object.prototype.hasOwnProperty.call(row, 'reading')) {
+      var r = row.reading;
+      if (!r || typeof r !== 'object' || Array.isArray(r) || !Number.isInteger(r.remaining_cents) || !Number.isInteger(r.total_cents) ||
+          r.remaining_cents < 0 || r.remaining_cents > r.total_cents || r.total_cents < 1 || r.total_cents > 100000000 ||
+          !isFinite(apiCreditTime(r.expires_at, true)) || !(apiCreditTime(r.observed_at, false, true) <= now)) return;
+      clean.reading = {remaining_cents:r.remaining_cents, total_cents:r.total_cents,
+        expires_at:r.expires_at, observed_at:r.observed_at};
+    } else if (row.status === 'ok') return;
+    rows[row.pool] = clean;
+  });
+  return apiCreditPools.filter(function(pool) { return pool in rows; }).map(function(pool) { return rows[pool] || unavailableCredit(pool); });
+}
+function unavailableCredit(pool) { return {pool:pool, status:'unavailable'}; }
+function apiCreditsAfterRead(result, now) {
+  if (result && result.status === 'ok' && Array.isArray(result.api_credits)) {
+    var rows = normalizeApiCredits(result.api_credits, now);
+    if (rows.length || !result.api_credits.length) return rows;
+  }
+  if (result && result.status === 'missing' && !Object.prototype.hasOwnProperty.call(result, 'api_credits')) return [];
+  return apiCreditPools.map(unavailableCredit);
+}
+function apiCreditLine(row, now) {
+  var parts = [apiCreditLabels[apiCreditPools.indexOf(row.pool)]];
+  var reading = row.reading, warned = false;
+  var observed = reading ? apiCreditTime(reading.observed_at, false, true) : NaN;
+  var status = reading && !(observed <= now) ? 'unavailable' : row.status;
+  var muted = status !== 'ok';
+  if (reading && observed <= now) {
+    var expiry = apiCreditTime(reading.expires_at, true, true), expired = expiry <= now;
+    var readAt = apiCreditTime(reading.observed_at, false), old = now - readAt > dayMs;
+    warned = !expired && reading.remaining_cents > 5000 && expiry - now <= 7 * dayMs;
+    muted = muted || old || expired;
+    parts.push('$' + (reading.remaining_cents / 100).toFixed(2) + ' / $' + (reading.total_cents / 100).toFixed(2));
+    parts.push((expired ? 'expired ' : warned ? 'expires soon ' : 'expires ') + reading.expires_at.slice(0, 10));
+    if (old) parts.push('old, read ' + new Date(readAt).toISOString().slice(0, 10));
+  }
+  if (status !== 'ok') parts.push(status === 'sign_in_needed' ? 'sign-in needed' : 'unavailable');
+  return {text:parts.join(' · '), tone:warned ? 'warning' : muted ? 'muted' : 'normal'};
+}
+function sections(items, apiCredits) {
   var labels = [['anthropic','Anthropic'],['openai','OpenAI'],['xai','xAI'],['google','Google'],['other','Other']];
   function rank(card) {
     if (apiBilling(card)) return 2;
@@ -555,10 +616,14 @@ function sections(items) {
   }
   return labels.map(function(pair) {
     var cards = items.filter(function(item) { return providerGroup(item) === pair[0]; });
+    var credits = (apiCredits || []).filter(function(row) {
+      return apiCreditProviders[apiCreditPools.indexOf(row.pool)] === pair[0];
+    });
+    if (!cards.length && credits.length) cards.push({kind:'api-credits', name:'API credits'});
     cards.sort(function(a,b) {
       return rank(a) - rank(b) || a.name.localeCompare(b.name, undefined, {sensitivity:'base'});
     });
-    return {key:pair[0], heading:pair[1], cards:cards, ranks:cards.map(rank)};
+    return {key:pair[0], heading:pair[1], cards:cards, ranks:cards.map(rank), credits:credits};
   }).filter(function(section) { return section.cards.length > 0; });
 }
 // Place sections in horizontal bands, then pack cards within their columns.
@@ -627,5 +692,5 @@ function pack(blocks, width, options) {
   return {columns:columns, columnWidth:columnWidth, height:bottom, blocks:result};
 }
 function sorted(items) { return items.slice().sort(function(a,b) { return a.name.localeCompare(b.name, undefined, {sensitivity:'base'}); }); }
-var api = {percent:percent, reportPercent:reportPercent, meterAppearance:meterAppearance, visible:visible, sharedStatsName:sharedStatsName, parse:parse, sorted:sorted, age:age, reset:reset, units:units, activity:activity, safeHelp:safeHelp, category:category, displayName:displayName, sameLimit:sameLimit, fold:fold, sections:sections, pack:pack, geminiSummary:geminiSummary, geminiTokens:geminiTokens};
+var api = {percent:percent, reportPercent:reportPercent, meterAppearance:meterAppearance, visible:visible, sharedStatsName:sharedStatsName, parse:parse, sorted:sorted, age:age, reset:reset, units:units, activity:activity, safeHelp:safeHelp, category:category, displayName:displayName, sameLimit:sameLimit, fold:fold, sections:sections, pack:pack, geminiSummary:geminiSummary, geminiTokens:geminiTokens, normalizeApiCredits:normalizeApiCredits, apiCreditsAfterRead:apiCreditsAfterRead, apiCreditLine:apiCreditLine};
 if (typeof module !== 'undefined' && module.exports) module.exports = api;

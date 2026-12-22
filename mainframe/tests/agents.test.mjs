@@ -7,13 +7,178 @@ const require = createRequire(import.meta.url);
 const A = require('../lib/agents.js');
 const H = require('../lib/hosts.js');
 const now = Date.parse('2026-11-01T12:00:00Z');
+const creditReading = {remaining_cents:5001, total_cents:9000, expires_at:'2026-11-07', observed_at:'2026-10-31T12:00:00Z'};
+const unavailableCredits = ['claude-1','claude-2','openai-1'].map(pool => ({pool, status:'unavailable'}));
+
+test('API credit validation is bounded, independent and allowlisted', () => {
+  const clean = {pool:'claude-1', status:'ok', reading:creditReading};
+  const missing = {pool:'openai-1', status:'sign_in_needed'};
+  const valid = [missing, {...clean, reading:{...creditReading, extra:'ignored'}}, {pool:'claude-2', status:'unknown'}];
+  assert.deepEqual(A.normalizeApiCredits(valid, now), [clean, unavailableCredits[1], missing]);
+  assert.deepEqual(A.normalizeApiCredits([clean, missing, clean], now), [clean, missing]);
+  assert.deepEqual(A.normalizeApiCredits([...valid, missing], now), []);
+  for (const reading of [null, {...creditReading, expires_at:'2026-02-29'}, {...creditReading, expires_at:'2026-11-07T10:00:00'},
+    {...creditReading, observed_at:'2026-11-01T13:00:00.001+01:00'}, {...creditReading, observed_at:'2026-11-01T12:00:00.000000001Z'},
+    {...creditReading, remaining_cents:9001}, {...creditReading, remaining_cents:'0'}, {...creditReading, total_cents:100000001}]) {
+    assert.deepEqual(A.normalizeApiCredits([{...clean, reading}, missing], now), [unavailableCredits[0], missing]);
+  }
+  assert.deepEqual(A.normalizeApiCredits([{pool:'claude-1', status:'ok'}, missing], now), [unavailableCredits[0], missing]);
+  const zero = {...clean, reading:{...creditReading, observed_at:'2026-11-01T13:00+01:00', remaining_cents:0}};
+  assert.deepEqual(A.normalizeApiCredits([zero], now), [zero]);
+});
+
+test('API credit lines retain dates and warnings across freshness and status changes', () => {
+  const row = {pool:'claude-1', status:'ok', reading:creditReading};
+  const shown = 'API 1 · $50.01 / $90.00 · expires soon 2026-11-07';
+  assert.deepEqual(A.apiCreditLine(row, now), {text:shown, tone:'warning'});
+  assert.deepEqual(A.apiCreditLine({...row, status:'sign_in_needed'}, now + 1),
+    {text:shown + ' · old, read 2026-10-31 · sign-in needed', tone:'warning'});
+  const expiry = Date.parse('2026-11-08T00:00:00Z');
+  assert.equal(A.apiCreditLine(row, expiry - 1).tone, 'warning');
+  assert.match(A.apiCreditLine(row, expiry).text, /expired 2026-11-07 · old, read 2026-10-31$/);
+  const offset = {...row, reading:{...creditReading, observed_at:'2026-10-31T00:30:00+02:00'}};
+  assert.match(A.apiCreditLine(offset, now).text, / · old, read 2026-10-30$/);
+  const overWeek = {...row, reading:{...creditReading, expires_at:'2026-11-08T13:00:00+01:00'}};
+  assert.equal(A.apiCreditLine(overWeek, now - 1).tone, 'normal');
+  assert.equal(A.apiCreditLine(overWeek, now).tone, 'warning');
+  assert.equal(A.apiCreditLine({...row, reading:{...creditReading, remaining_cents:5000}}, now).tone, 'normal');
+  assert.deepEqual(A.apiCreditLine({pool:'openai-1', status:'unavailable'}, now), {text:'API · unavailable', tone:'muted'});
+  assert.deepEqual(A.apiCreditLine(row, Date.parse(creditReading.observed_at) - 1), {text:'API 1 · unavailable', tone:'muted'});
+});
+
+test('API credit refresh shows fresh and old readings from the current cache', () => {
+  const row = {pool:'claude-1', status:'ok', reading:creditReading};
+  const old = {...row, pool:'claude-2', status:'unavailable',
+    reading:{...creditReading, observed_at:'2026-10-30T12:00:00Z'}};
+  const rows = A.apiCreditsAfterRead({status:'ok', api_credits:[row, old]}, now);
+  assert.deepEqual(rows, [row, old]);
+  assert.match(A.apiCreditLine(rows[0], now).text, /\$50\.01/);
+  assert.match(A.apiCreditLine(rows[1], now).text, /old, read 2026-10-30 · unavailable/);
+});
+
+test('API credit refresh clears amounts for unavailable and malformed responses', () => {
+  const row = {pool:'claude-1', status:'ok', reading:creditReading};
+  for (const result of [null, [], {}, {status:'unavailable'}, {status:'unknown'}, {status:'ok'},
+    {status:'ok', api_credits:[null]}, {status:'unavailable', api_credits:[row]}, {status:'missing', api_credits:[row]}]) {
+    assert.deepEqual(A.apiCreditsAfterRead(result, now), unavailableCredits);
+  }
+  for (const result of [{status:'ok', api_credits:[]}, {status:'missing'}]) {
+    assert.deepEqual(A.apiCreditsAfterRead(result, now), []);
+  }
+});
+
+test('API credit refresh clears malformed pools while preserving other current readings', () => {
+  const row = {pool:'claude-1', status:'ok', reading:creditReading};
+  const good = {...row, pool:'openai-1'};
+  const future = {...row, reading:{...creditReading, observed_at:'2026-11-01T12:00:00.001Z'}};
+  for (const bad of [future, {pool:row.pool, status:'ok'}, unavailableCredits[0]]) {
+    assert.deepEqual(A.apiCreditsAfterRead({status:'ok', api_credits:[bad, good]}, now), [unavailableCredits[0], good]);
+  }
+});
+
+test('API credit refresh ignores requests during a read and handles reader exit and launch failure', () => {
+  const source = readFileSync(new URL('../shell.qml', import.meta.url), 'utf8');
+  const helpers = ['refreshApiCredits', 'finishApiCredits'].map(name =>
+    source.match(new RegExp(`^  function ${name}\\([^\\n]*\\n[\\s\\S]*?^  \\}`, 'm'))[0]);
+  helpers.push(source.match(/^  function forceAgentRefresh\([^\n]+/m)[0]);
+  const visibility = source.match(/^  onAgentsVisibleChanged: (\{[\s\S]*?^  \})/m)[1];
+  const reader = source.split('id: apiCreditsReader\n')[1];
+  const runningChanged = reader.match(/^    onRunningChanged: (\{[\s\S]*?^    \})/m)[1];
+  const process = {running:false, inFlight:false, childStarted:false};
+  const context = {agentsVisible:true, quitting:false, apiCreditRows:[],
+    apiCreditsReader:process, refreshAgents() {}, agentRefresh:{running:false}, Date:{now:() => now}, Agents:A};
+  context.shell = context;
+  vm.createContext(context);
+  vm.runInContext(helpers.join('\n') + '\nfunction visibilityChanged() ' + visibility + `
+    function readerRunningChanged() {
+      const {running, inFlight, childStarted} = apiCreditsReader;
+      ${runningChanged}
+    }`, context);
+  context.visibilityChanged();
+  assert.equal(context.apiCreditsReader.running, true);
+  context.forceAgentRefresh();
+  context.agentsVisible = false; context.visibilityChanged();
+  context.agentsVisible = true; context.visibilityChanged();
+  const row = {pool:'claude-1', status:'ok', reading:creditReading};
+  const output = JSON.stringify({status:'ok', api_credits:[row]});
+  context.finishApiCredits(0, output);
+  assert.deepEqual(context.apiCreditRows, [row]);
+  process.running = false;
+  context.finishApiCredits(0, JSON.stringify({status:'missing'}));
+  assert.deepEqual(context.apiCreditRows, [row], 'the ignored requests started no second read');
+
+  // Like a QML var property, every assignment of an array is a change signal.
+  let rows = [], changes = 0;
+  Object.defineProperty(context, 'apiCreditRows', {configurable:true, enumerable:true,
+    get:() => rows, set(value) { rows = value; changes++; }});
+  const changed = {...row, reading:{...creditReading, remaining_cents:creditReading.remaining_cents - 1}};
+  for (const [reading, expected] of [[row, 1], [row, 1], [changed, 2]]) {
+    context.refreshApiCredits();
+    context.apiCreditsReader.running = false;
+    context.finishApiCredits(0, JSON.stringify({status:'ok', api_credits:[reading]}));
+    assert.equal(changes, expected);
+    assert.deepEqual(context.apiCreditRows, [reading]);
+  }
+
+  const other = {...row, pool:'openai-1'};
+  for (const [code, response, cleared] of [
+    [0, JSON.stringify({status:'missing'}), []],
+    [0, JSON.stringify({status:'ok', api_credits:[]}), []],
+    [0, JSON.stringify({status:'unavailable'}), unavailableCredits],
+    [0, 'not json', unavailableCredits],
+    [0, JSON.stringify({status:'missing', api_credits:[row]}), unavailableCredits],
+    [0, JSON.stringify({status:'ok', api_credits:[{pool:row.pool, status:'ok'}, other]}), [unavailableCredits[0], other]],
+    [0, JSON.stringify({status:'ok', api_credits:[{...row, status:'unavailable'}, other]}), [{...row, status:'unavailable'}, other]],
+    [124, output, unavailableCredits],
+  ]) {
+    context.refreshApiCredits();
+    context.apiCreditsReader.running = false;
+    context.finishApiCredits(code, response);
+    assert.deepEqual(JSON.parse(JSON.stringify(context.apiCreditRows)), cleared);
+    context.refreshApiCredits();
+    context.apiCreditsReader.running = false;
+    context.finishApiCredits(0, output);
+    assert.deepEqual(context.apiCreditRows, [row]);
+  }
+
+  context.refreshApiCredits();
+  process.running = false; // Quickshell can report false while the launch is pending.
+  context.forceAgentRefresh();
+  assert.equal(process.running, false);
+  context.readerRunningChanged();
+  assert.deepEqual(JSON.parse(JSON.stringify(context.apiCreditRows)), unavailableCredits);
+  assert.equal(process.inFlight, false);
+  context.refreshApiCredits();
+  assert.equal(process.inFlight, true);
+  process.childStarted = true;
+  process.running = false;
+  context.readerRunningChanged();
+  assert.equal(process.inFlight, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(context.apiCreditRows)), unavailableCredits);
+  context.finishApiCredits(0, output);
+  context.readerRunningChanged();
+  assert.deepEqual(context.apiCreditRows, [row]);
+
+  context.refreshApiCredits();
+  process.running = false;
+  context.finishApiCredits(124, output);
+  assert.deepEqual(context.apiCreditRows, unavailableCredits);
+  context.quitting = true;
+  context.forceAgentRefresh();
+  context.finishApiCredits(0, output);
+  assert.equal(context.apiCreditsReader.running, false);
+  assert.deepEqual(context.apiCreditRows, unavailableCredits);
+  assert.match(source, /command: \["timeout", "--signal=TERM", "--kill-after=1s", "3s", "python3",/);
+  assert.match(source, /interval: 60000; repeat: true\s+running: shell.agentsVisible && !shell.quitting\s+onTriggered: shell.refreshApiCredits\(\)/);
+});
+
 test('account activity refresh uses a minute clock and clears hidden status', () => {
   const shell = readFileSync(new URL('../shell.qml', import.meta.url), 'utf8');
   const block = shell.match(/readonly property var fleetAccountActivity: \{([\s\S]*?)\n  \}/)[1];
   assert.doesNotMatch(block, /\btabs\b/);
   for (const dependency of ['fleetAccountClock', 'localUsage', 'remoteUsage', 'agentRows', 'fleet.hosts']) assert.ok(block.includes(dependency));
   assert.match(shell, /interval: 60000; repeat: true; running: !shell\.quitting; onTriggered: shell\.fleetAccountClock = Date\.now\(\)/);
-  assert.match(shell, /onAgentsVisibleChanged: \{ if \(agentsVisible\) agentStatus = ""; else \{ agentStatus = ""/);
+  assert.match(shell, /onAgentsVisibleChanged: \{\s+agentStatus = ""\s+if \(agentsVisible\) refreshApiCredits\(\)/);
   assert.match(shell, /onExited: function\(code, status\) \{ if \(shell\.agentsVisible && !shell\.quitting\)/);
   assert.match(block, /AccountActivity\.entriesFor\(fleet && fleet\.localName, localUsage, fleet && fleet\.hosts, remoteUsage, fleet && fleet\.sessions, usageCache, now\)/);
 });

@@ -107,6 +107,7 @@ ShellRoot {
   property bool pruneUsageNeeded: false
   property var remoteSlots: []
   property var agentRows: []
+  property var apiCreditRows: []
   property string agentStatus: ""
   property bool agentRefreshPending: false
   property bool agentRefreshForce: false
@@ -114,9 +115,31 @@ ShellRoot {
   property bool agentRefreshPendingBackground: false
   readonly property bool agentsVisible: page === "overview" && overviewView === "agents"
   readonly property bool storageLocal: page === "overview" || selectedIndex === 0
-  onAgentsVisibleChanged: { if (agentsVisible) agentStatus = ""; else { agentStatus = ""; if (agentRefresh.running && !agentRefreshBackground) agentRefresh.signal(15) } }
+  onAgentsVisibleChanged: {
+    agentStatus = ""
+    if (agentsVisible) refreshApiCredits()
+    else if (agentRefresh.running && !agentRefreshBackground) agentRefresh.signal(15)
+  }
   readonly property var overviewRows: { var dependency = tabs, details = hostDetailRevision; return Hosts.overviewRows(fleet, localView, remoteBuckets, activationErrors) }
   function loadAgents() { if (agentsVisible && !agentReader.running) agentReader.running = true }
+  function refreshApiCredits() {
+    if (!agentsVisible || quitting || apiCreditsReader.inFlight) return
+    apiCreditsReader.childStarted = false
+    apiCreditsReader.inFlight = true
+    apiCreditsReader.running = true
+  }
+  function finishApiCredits(code, text) {
+    if (!apiCreditsReader.inFlight) return
+    apiCreditsReader.inFlight = false
+    if (quitting) return
+    var result = null
+    if (code === 0) {
+      try { result = JSON.parse(text) } catch (err) {}
+    }
+    var rows = Agents.apiCreditsAfterRead(result, Date.now())
+    if (JSON.stringify(rows) !== JSON.stringify(apiCreditRows)) apiCreditRows = rows
+  }
+  function forceAgentRefresh() { refreshApiCredits(); refreshAgents(true) }
   function displayTabIndex() { return page === "overview" ? 0 : selectedIndex + 1 }
   function setOverviewView(value) {
     value = Navigation.view(value)
@@ -1258,6 +1281,7 @@ ShellRoot {
     try { shutdownFallback.start(); fallbackReady = true }
     catch (err) { console.warn("mainframe shutdown timer:", err) }
     try { if (agentRefresh.running) agentRefresh.signal(15) } catch (err) { console.warn("mainframe agents cleanup:", err) }
+    try { if (apiCreditsReader.running) apiCreditsReader.signal(15) } catch (err) { console.warn("mainframe API credits cleanup:", err) }
     try { closeStorage() } catch (err) { console.warn("mainframe storage cleanup:", err) }
     try { watchdog.stop() } catch (err) { console.warn("mainframe watchdog stop:", err) }
     try { themeTimer.stop() } catch (err) { console.warn("mainframe theme timer stop:", err) }
@@ -1578,6 +1602,24 @@ ShellRoot {
     id: agentRefresh
     onExited: function(code, status) { if (shell.agentsVisible && !shell.quitting) { shell.agentStatus = code === 0 ? "" : "Usage update failed"; shell.loadAgents() } if (shell.agentRefreshPending && !shell.quitting) { var force = shell.agentRefreshForce && shell.agentsVisible, background = shell.agentRefreshPendingBackground && !force; shell.agentRefreshPending = false; shell.agentRefreshForce = false; shell.agentRefreshPendingBackground = false; Qt.callLater(function() { shell.refreshAgents(force, background) }) } }
   }
+  Process {
+    id: apiCreditsReader
+    // A launch request can be pending while running is still false.
+    property bool inFlight: false
+    property bool childStarted: false
+    command: ["timeout", "--signal=TERM", "--kill-after=1s", "3s", "python3", Quickshell.shellDir + "/api_credits.py"]
+    stdout: StdioCollector {}
+    onStarted: childStarted = true
+    onRunningChanged: {
+      if (!running && !childStarted && inFlight) shell.finishApiCredits(-1, "")
+    }
+    onExited: function(code, status) { shell.finishApiCredits(code, stdout.text) }
+  }
+  Timer {
+    interval: 60000; repeat: true
+    running: shell.agentsVisible && !shell.quitting
+    onTriggered: shell.refreshApiCredits()
+  }
   Timer { interval: 600000; repeat: true; running: !shell.quitting; onTriggered: shell.refreshAgents(false, true) }
   Process {
     id: configReader
@@ -1834,7 +1876,7 @@ ShellRoot {
       autoRepeat: false
       context: Qt.WindowShortcut
       enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused()
-      onActivated: { if (!shell.settingsOpen) { if (shell.agentsVisible) shell.refreshAgents(true); else shell.retryCollector() } }
+      onActivated: { if (!shell.settingsOpen) { if (shell.agentsVisible) shell.forceAgentRefresh(); else shell.retryCollector() } }
     }
     Shortcut { sequences: shell.appExiting ? [] : ["Ctrl+,"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.helpOpen; onActivated: shell.settingsOpen = !shell.settingsOpen }
     Shortcut { sequences: shell.appExiting ? [] : [","]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: shell.settingsOpen = true }
@@ -2235,6 +2277,7 @@ ShellRoot {
         valueData: shell.fleetUsageValue
         accountActivity: shell.fleetAccountActivity
         jevData: shell.fleetJev
+        apiCredits: shell.apiCreditRows
         fleetLiveAgents: shell.fleetLiveAgents
         ink: shell.themeFg; mutedInk: shell.themeLabel; accent: shell.themeAccent
         warning: Metrics.qtColor(shell.themeColors.yellow || "#e0c36a")
@@ -2242,7 +2285,7 @@ ShellRoot {
         cardColor: shell.themeCard; borderColor: shell.themeBorder; track: shell.themeTrack
         busy: agentRefresh.running
         status: shell.agentStatus
-        onRefresh: shell.refreshAgents(true)
+        onRefresh: shell.forceAgentRefresh()
       }
 
       GridLayout {

@@ -79,6 +79,14 @@ Settings offers Classic (the default) and Cyberpunk. Cyberpunk uses the active t
 - **Pulsing status dots:** pulse status indicators.
 - **Boot sequence:** short, skippable opening sequence.
 
+## API credits
+
+Agents reads the display cache at `~/.cache/mainframe/api-credits-display.json`. The cache must be a regular file owned by the login user with mode `0600` or `0400`. The `~/.cache` and `~/.cache/mainframe` directories must also belong to that user and must disallow group and other writes. The file and both directories must be free of symlinks. The credit reader requires Python 3.11 or later.
+
+To show the same balances on another computer, copy the file there with the same owner and mode rules, replaced atomically.
+
+Agents checks the file on opening, every minute while visible and on manual refresh. It displays only readings from the current valid cache and marks readings older than 24 hours as old, with the UTC date of the reading. A missing cache or an empty list (`[]`) hides the API credit rows. A failed read clears the amounts and marks the credits unavailable.
+
 ## Checks
 
 ```sh
