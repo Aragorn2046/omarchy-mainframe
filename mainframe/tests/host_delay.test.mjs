@@ -1,12 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
 
 const require = createRequire(import.meta.url);
 const H = require("../lib/hosts.js");
 const Live = require("../lib/live_agents.js");
 const Usage = require("../lib/usage_value.js");
 const Jev = require("../lib/jev.js");
+const Activity = require("../lib/account_activity.js");
 
 const START = 1000000;
 const HOST = { name: "Host A", ssh: "host-a" };
@@ -206,4 +208,108 @@ test("a clock that moved back does not hide a silent host or delay its retry", (
   fail(normal.fleet, START + 1000);
   H.tick(normal.fleet, START + 1000);
   assert.equal(normal.session.retryAt, START + 1000 + H.RETRY_MS);
+});
+
+test("a late machine keeps its amount in the value row, next to the age", () => {
+  const { fleet, session } = open();
+  const day = Usage.localDay(new Date(START));
+  const usage = { days: { [day]: { "codex/model": { input: 1000000 } } }, scanned_at: new Date(START).toISOString() };
+  const prices = { codex: { models: { model: { input: 1, cached_input: 1, output: 1 } } } };
+  const report = { "host-a": { generation: session.generation, usage } };
+  const value = (now) => Usage.calculate(Usage.entriesFor(null, fleet.hosts, H.reachSessions(fleet, now), report, {}, now), prices, now);
+  assert.equal(value(START + 1000).hosts[1].note, undefined);
+  const late = value(START + 125000);
+  assert.equal(late.hosts[1].note, "Slow answer · last seen 2 min ago");
+  assert.equal(late.hosts[1].totals.today, 1);
+  assert.equal(late.totals.today, 1);
+});
+
+test("account activity marks a silent or failed machine as incomplete, with the age", () => {
+  const { fleet, session } = open();
+  const usage = { accounts: { "1970-01-01T00": { "codex:id:0123456789abcdef": { input: 5 } } } };
+  const report = { "host-a": { generation: session.generation, usage } };
+  const cache = { "host-a": { at: START, usage } };
+  const scope = (now, cached) => Activity.build(Activity.entriesFor("here", { accounts: {} }, fleet.hosts, report, H.reachSessions(fleet, now), cached, now), [], now).scope;
+  assert.equal(scope(START + 1000, {}).partial, false);
+  assert.equal(session.phase, "connected");
+  for (const cached of [{}, cache]) {
+    const silent = scope(START + 125000, cached);
+    assert.equal(silent.partial, true);
+    assert.deepEqual(silent.partialHosts, ["Host A (Slow answer · last seen 2 min ago)"]);
+  }
+  fail(fleet, START + 130000);
+  assert.deepEqual(scope(START + 190000, cache).partialHosts, ["Host A (Slow answer · last seen 3 min ago)"]);
+  fail(fleet, START + 200000); fail(fleet, START + 240000);
+  assert.deepEqual(scope(START + 240000, cache).partialHosts, ["Host A (Unreachable · last seen 4 min ago)"]);
+});
+
+test("a late machine without Jev stays out of the Jev count", () => {
+  const { fleet, session } = open();
+  const day = new Date(START).toISOString().slice(0, 10);
+  const local = { v: 1, present: true, status: "ok", scanned_at: START / 1000, day_utc: day, month_utc: day.slice(0, 7),
+    complete: true, monthly_cap_usd: 10, cap_source: "config", month_to_date_usd: 5,
+    today: { decisions: 3, provider_calls: 2, cached: 1, denied: 0, cost_usd: 0.1 },
+    days: Array.from({ length: 7 }, (_, i) => ({ date: new Date(START - (6 - i) * 86400000).toISOString().slice(0, 10), decisions: i })), error: null };
+  const report = { "host-a": { generation: session.generation, at: START, jev: { v: 1, present: false, status: "absent" } } };
+  const build = (now, live, last) => Jev.build(Jev.entriesFor("here", local, fleet.hosts, live, { sessions: H.reachSessions(fleet, now), last }), now, true, false);
+  const check = (shown) => {
+    assert.equal(shown.scope, "ALL MACHINES");
+    assert.equal(shown.counted, 1);
+    assert.equal(shown.hosts[1].state, "absent");
+    assert.deepEqual(shown.markers, []);
+  };
+  check(build(START + 1000, report, {}));
+  check(build(START + 125000, report, {}));
+  fail(fleet, START + 130000);
+  check(build(START + 130000, {}, report));
+});
+
+test("refused login words from a remote program are one missed round", () => {
+  for (const code of [1, 126]) {
+    const { fleet } = open();
+    fail(fleet, START + 1000, "sh: collect.py: Permission denied", code);
+    assert.equal(row(fleet, START + 1000).statusText, "Slow answer · last seen under 1 min ago");
+    fail(fleet, START + 40000, "sh: collect.py: Permission denied", code);
+    fail(fleet, START + 80000, "sh: collect.py: Permission denied", code);
+    assert.equal(row(fleet, START + 180000).status, "unreachable");
+  }
+});
+
+test("a clock that moved back keeps the age of a dead machine", () => {
+  const hour = 3600000, late = START + hour, back = late - 1800000;
+  const other = { name: "Host B", ssh: "host-b" };
+  const steps = {
+    tick: (fleet) => H.tick(fleet, back),
+    exit: (fleet) => H.noteExit(fleet, "host-a", fleet.sessions["host-a"].generation, 255, TIMEOUT, back),
+    sample: (fleet) => H.noteSample(fleet, "host-b", fleet.sessions["host-b"].generation, {}, back),
+  };
+  for (const [name, step] of Object.entries(steps)) {
+    const { fleet, session } = open();
+    H.applyConfig(fleet, { hosts: [HOST, other] }, START);
+    H.setOverview(fleet, true, START);
+    fail(fleet, START + 1000); fail(fleet, START + 40000); fail(fleet, START + 80000);
+    H.tick(fleet, late);
+    assert.equal(row(fleet, late).statusText, "Unreachable · last seen 60 min ago");
+    step(fleet);
+    assert.equal(row(fleet, back).statusText, "Unreachable · last seen 60 min ago", name);
+    H.tick(fleet, back + 60000);
+    assert.equal(row(fleet, back + 60000).statusText, "Unreachable · last seen 61 min ago", name);
+    // A good reading on the new clock is fresh and stays fresh.
+    H.noteSample(fleet, "host-a", session.generation, {}, back + 61000);
+    H.tick(fleet, back + 62000);
+    assert.equal(row(fleet, back + 62000).status, "connected", name);
+  }
+});
+
+test("the slow answer line shows only on the page of its machine", () => {
+  const source = readFileSync(new URL("../shell.qml", import.meta.url), "utf8");
+  const label = source.match(/visible: shell\.(\w+)\n\s*text: shell\.staleNote \|\| "stale"/)[1];
+  const rule = source.match(new RegExp(`readonly property bool ${label}: (.+)`));
+  const shown = new Function("stale", "page", "selectedIndex", `return ${rule ? rule[1] : label}`);
+  assert.equal(shown(true, "overview", 1), false);
+  assert.equal(shown(true, "machine", 1), true);
+  assert.equal(shown(false, "machine", 1), false);
+  // The local "stale" line stays as it was.
+  assert.equal(shown(true, "overview", 0), true);
+  assert.match(source, new RegExp(`visible: shell\\.themeMissing \\|\\| shell\\.${label}\\n`));
 });

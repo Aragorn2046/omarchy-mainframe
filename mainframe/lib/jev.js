@@ -127,7 +127,9 @@ function build(entries, now, everPresent, everAbsent) {
     if ((validRecord(live) && live.present) || (everPresent !== false && validRecord(last) && last.present)) result.present = true;
     var record = connected ? live : last;
     var valid = validRecord(record), state;
-    if (!connected) state = entry.slow ? 'slow answer' : 'offline';
+    // A late machine that reported no Jev still has none, so it stays out of the count.
+    if (!connected && entry.note && valid && !record.present) state = 'absent';
+    else if (!connected) state = entry.slow ? 'slow answer' : 'offline';
     else if (record === null || record === undefined) state = nonnegative(entry.connectedAt) && clock - entry.connectedAt >= 90000 ? 'absent' : 'waiting';
     else if (!valid) state = 'invalid';
     else if (!record.present) state = 'absent';

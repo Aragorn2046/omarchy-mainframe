@@ -44,6 +44,8 @@ ShellRoot {
   property bool appExiting: false
   property bool stale: false
   property string staleNote: ""
+  // The age of a remote machine has no name in it, so it stays on that machine's page.
+  readonly property bool staleShown: stale && (page === "machine" || selectedIndex === 0)
   property bool restarting: false
   property int samples: 0
   // starts/exits pair a child with its onExited. A late exit from an older
@@ -249,7 +251,7 @@ ShellRoot {
   readonly property var fleetAccountActivity: {
     var dependency = fleetAccountClock, hostStatus = fleetSummaryRevision
     var now = Math.max(fleetAccountClock, Date.now())
-    var entries = AccountActivity.entriesFor(fleet && fleet.localName, localUsage, fleet && fleet.hosts, remoteUsage, fleet && fleet.sessions, usageCache, now)
+    var entries = AccountActivity.entriesFor(fleet && fleet.localName, localUsage, fleet && fleet.hosts, remoteUsage, Hosts.reachSessions(fleet, Date.now()), usageCache, now)
     return AccountActivity.build(entries, shell.agentRows, now)
   }
   property var remoteBuckets: ({})
@@ -2158,7 +2160,7 @@ ShellRoot {
 
       RowLayout {
         Layout.fillWidth: true
-        visible: shell.themeMissing || shell.stale
+        visible: shell.themeMissing || shell.staleShown
         spacing: 14
 
         Text {
@@ -2170,7 +2172,7 @@ ShellRoot {
           font.pixelSize: shell.pxLabel
         }
         Text {
-          visible: shell.stale
+          visible: shell.staleShown
           text: shell.staleNote || "stale"
           textFormat: Text.PlainText
           color: shell.sensorColor

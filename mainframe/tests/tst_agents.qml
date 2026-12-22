@@ -802,6 +802,17 @@ TestCase {
     compare(view.valueData.excluded, 0)
     compare(view.valueData.partial, false)
   }
+  function test_late_machine_shows_amount_and_age() {
+    var now = new Date(), day = UsageValue.localDay(now)
+    var days = {}; days[day] = {'codex/model':{input:1000000}}
+    var usage = {scanned_at:now.toISOString(), days:days}, note = 'Slow answer · last seen 2 min ago'
+    var entries = UsageValue.entriesFor({scanned_at:now.toISOString(),days:{}}, [{name:'Host A',ssh:'a'}],
+      {a:{phase:'connected',generation:1,reach:'delayed',reachText:note}}, {a:{generation:1,usage:usage}}, {}, now.getTime())
+    view.valueData = UsageValue.calculate(entries, {codex:{models:{model:{input:1,cached_input:1,output:1}}}}, now)
+    var repeater = findChild(view, 'agents-value-repeater')
+    tryCompare(repeater, 'count', 4)
+    compare(repeater.itemAt(3).text, 'Host A  ' + note + ' · $1.00  /  $1.00  /  $1.00')
+  }
   function test_provider_sections_share_space() {
     testCase.width = 1750
     var rows = []

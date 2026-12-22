@@ -431,7 +431,7 @@ Item {
                 required property int index
                 readonly property var modelData: root.valueRows[index] || ({name:'', totals:{}})
                 Layout.fillWidth: true; textFormat: Text.PlainText; color: root.ink; font.family: 'monospace'; font.pixelSize: 11; elide: Text.ElideRight
-                text: (modelData.name || modelData.host || '') + '  ' + (modelData.status && modelData.status !== 'ready' ? modelData.status : UsageValue.money((modelData.totals || {}).today) + '  /  ' + UsageValue.money((modelData.totals || {}).seven) + '  /  ' + UsageValue.money((modelData.totals || {}).thirty))
+                text: (modelData.name || modelData.host || '') + '  ' + (modelData.status && modelData.status !== 'ready' && !modelData.note ? modelData.status : (modelData.note ? modelData.note + ' · ' : '') + UsageValue.money((modelData.totals || {}).today) + '  /  ' + UsageValue.money((modelData.totals || {}).seven) + '  /  ' + UsageValue.money((modelData.totals || {}).thirty))
               }
             }
             Text { textFormat: Text.PlainText; visible: root.valueData.excluded > 0; text: root.valueData.excluded + (root.valueData.excluded === 1 ? ' machine not included' : ' machines not included'); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10 }

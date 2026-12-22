@@ -392,14 +392,26 @@ function cycle(fleet, direction, now) {
   return selectIndex(fleet, next, now);
 }
 
+// A clock that moves back takes every last reading back by the same step, so
+// the known age stays and a dead machine never looks younger.
+function followClock(fleet, now) {
+  var step = (fleet.clock || 0) - now;
+  fleet.clock = now;
+  if (!(step > 0)) return;
+  Object.keys(fleet.sessions || {}).forEach(function(ssh) {
+    var session = fleet.sessions[ssh];
+    if (session.lastGood) session.lastGood -= step;
+  });
+}
+
 function tick(fleet, now) {
+  followClock(fleet, now);
   var hosts = fleet.hosts || [];
   var i;
   for (i = 0; i < hosts.length; i++) {
     var session = fleet.sessions[hosts[i].ssh];
     if (!session) continue;
-    // A clock that moved back leaves these in the future, which hides a silent host.
-    if (session.lastGood > now) session.lastGood = now;
+    // A clock that moved back leaves these in the future, which delays the retry.
     if (session.since > now) session.since = now;
     if (session.retryAt > now + (isPending(hosts[i], session) ? PENDING_RETRY_MS : RETRY_MS)) session.retryAt = now;
     var selected = fleet.overview || (fleet.activeSelected !== false && fleet.selected === i + 1);
@@ -444,6 +456,7 @@ function parseSampleLine(line) {
 }
 
 function noteSample(fleet, ssh, generation, sample, now) {
+  followClock(fleet, now);
   var session = fleet.sessions && fleet.sessions[ssh];
   if (!session) return false;
   if (Number(generation) !== Number(session.generation)) return false;
@@ -477,6 +490,7 @@ function noteSample(fleet, ssh, generation, sample, now) {
 }
 
 function noteExit(fleet, ssh, generation, code, line, now) {
+  followClock(fleet, now);
   var session = fleet.sessions && fleet.sessions[ssh];
   if (!session) return fleet;
   if (!(fleet.hosts || []).some(function(host) { return host.ssh === ssh; })) return fleet;
@@ -487,8 +501,9 @@ function noteExit(fleet, ssh, generation, code, line, now) {
   if (clean) session.lastError = clean;
   var failure = classifyFailure(session.samples, code, clean);
   // After a good reading only ssh itself turning us away is an error at once.
-  // Any other end, a clean exit included, is one missed round.
-  session.refused = Number(code) !== 0 && /host key verification|permission denied/i.test(clean);
+  // ssh exits with 255. Any other end, the same words from a remote program
+  // included, is one missed round.
+  session.refused = Number(code) === 255 && /host key verification|permission denied/i.test(clean);
   var selected = false;
   var host = selectedHost(fleet);
   if (fleet.overview || (fleet.activeSelected !== false && host && host.ssh === ssh)) selected = true;

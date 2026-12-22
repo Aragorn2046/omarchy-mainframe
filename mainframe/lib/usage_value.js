@@ -83,6 +83,8 @@ function calculate(hosts, prices, now) {
     var offline = row.status === 'offline';
     row.status = entry.historyOnly ? 'history' : (offline ? (entry.note || 'offline') : (entry.cached ? (entry.note || 'cached') : 'ready'));
     if (entry.cached && !entry.historyOnly) { result.partial = true; result.stale = true; }
+    // The total counts a late machine, so its row shows the amount next to the age.
+    if (entry.cached && entry.note) row.note = entry.note;
     var scanned = Date.parse(entry.usage.scanned_at);
     if (!entry.historyOnly && (offline || entry.usage.stale === true || !isFinite(scanned) || date.getTime() - scanned > 45 * 60000)) result.stale = true;
     if (!entry.historyOnly && entry.usage.partial) result.partial = true;
