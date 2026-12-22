@@ -565,8 +565,9 @@ function normalizeApiCredits(value, now) {
   if (!Array.isArray(value) || value.length > apiCreditPools.length) return [];
   var rows = {};
   value.forEach(function(row) {
-    if (!row || typeof row !== 'object' || Array.isArray(row) || apiCreditPools.indexOf(row.pool) < 0 || rows[row.pool] ||
-        ['ok', 'sign_in_needed', 'unavailable'].indexOf(row.status) < 0) return;
+    if (!row || typeof row !== 'object' || Array.isArray(row) || apiCreditPools.indexOf(row.pool) < 0 || rows[row.pool]) return;
+    rows[row.pool] = null;
+    if (['ok', 'sign_in_needed', 'unavailable'].indexOf(row.status) < 0) return;
     var clean = {pool:row.pool, status:row.status};
     if (Object.prototype.hasOwnProperty.call(row, 'reading')) {
       var r = row.reading;
@@ -578,26 +579,41 @@ function normalizeApiCredits(value, now) {
     } else if (row.status === 'ok') return;
     rows[row.pool] = clean;
   });
-  return apiCreditPools.filter(function(pool) { return !!rows[pool]; }).map(function(pool) { return rows[pool]; });
+  return apiCreditPools.filter(function(pool) { return pool in rows; }).map(function(pool) { return rows[pool] || unavailableCredit(pool); });
 }
+function unavailableCredit(pool) { return {pool:pool, status:'unavailable'}; }
 function apiCreditsAfterRead(previous, result, now) {
-  var source = result ? result.source : previous.source;
-  if (result && result.status === 'ok' && Array.isArray(result.api_credits))
-    return {source:source, rows:normalizeApiCredits(result.api_credits, now)};
+  var source = result && result.source;
+  if (source !== 'local' && !(typeof source === 'string' && source.length === 68 && /^ssh:[0-9a-f]{64}$/.test(source)))
+    return {source:null, rows:apiCreditPools.map(unavailableCredit)};
   var last = source === previous.source ? normalizeApiCredits(previous.rows, now) : [];
-  if (!last.length && result && result.status === 'unavailable')
-    last = apiCreditPools.map(function(pool) { return {pool:pool}; });
-  var unavailable = last.map(function(row) {
-    var failed = {pool:row.pool, status:'unavailable'};
-    if (row.reading) failed.reading = row.reading;
-    return failed;
-  });
-  return {source:source, rows:unavailable};
+  if (result.status === 'ok' && Array.isArray(result.api_credits)) {
+    var rows = normalizeApiCredits(result.api_credits, now);
+    if (rows.length || !result.api_credits.length) {
+      rows.forEach(function(row) {
+        if (row.status !== 'unavailable' || row.reading) return;
+        var prior = last.find(function(candidate) { return candidate.pool === row.pool; });
+        if (prior && prior.reading) row.reading = prior.reading;
+      });
+      return {source:source, rows:rows};
+    }
+  } else if (!Object.prototype.hasOwnProperty.call(result, 'api_credits')) {
+    if (result.status === 'missing') return {source:source, rows:[]};
+    if (result.status === 'unavailable') {
+      return {source:source, rows:last.length ? last.map(function(row) {
+        return Object.assign(row, {status:'unavailable'});
+      }) : apiCreditPools.map(unavailableCredit)};
+    }
+  }
+  return {source:null, rows:apiCreditPools.map(unavailableCredit)};
 }
 function apiCreditLine(row, now) {
   var parts = [apiCreditLabels[apiCreditPools.indexOf(row.pool)]];
-  var reading = row.reading, warned = false, muted = row.status !== 'ok';
-  if (reading) {
+  var reading = row.reading, warned = false;
+  var observed = reading ? apiCreditTime(reading.observed_at, false, true) : NaN;
+  var status = reading && !(observed <= now) ? 'unavailable' : row.status;
+  var muted = status !== 'ok';
+  if (reading && observed <= now) {
     var expiry = apiCreditTime(reading.expires_at, true, true), expired = expiry <= now;
     var old = now - apiCreditTime(reading.observed_at, false) > dayMs;
     warned = !expired && reading.remaining_cents > 5000 && expiry - now <= 7 * dayMs;
@@ -606,7 +622,7 @@ function apiCreditLine(row, now) {
     parts.push((expired ? 'expired ' : warned ? 'expires soon ' : 'expires ') + reading.expires_at.slice(0, 10));
     if (old) parts.push('old');
   }
-  if (row.status !== 'ok') parts.push(row.status === 'sign_in_needed' ? 'sign-in needed' : 'unavailable');
+  if (status !== 'ok') parts.push(status === 'sign_in_needed' ? 'sign-in needed' : 'unavailable');
   return {text:parts.join(' · '), tone:warned ? 'warning' : muted ? 'muted' : 'normal'};
 }
 function sections(items, apiCredits) {

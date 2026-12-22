@@ -4,12 +4,14 @@ from contextlib import ExitStack
 import datetime
 import hashlib
 import inspect
+import ipaddress
 import json
 import os
 from pathlib import Path
 import re
 import selectors
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -72,8 +74,7 @@ def parse_time(value, allow_date=False):
             pass
 
 
-def project(raw, now):
-    data = json.loads(raw.decode('utf-8'))
+def project(data, now):
     if not isinstance(data, list) or len(data) > len(POOLS):
         raise ValueError('Invalid API credit projection')
     rows = {}
@@ -81,7 +82,10 @@ def project(raw, now):
         if not isinstance(row, dict):
             continue
         pool, status = row.get('pool'), row.get('status')
-        if pool not in POOLS or pool in rows or status not in STATES:
+        if pool not in POOLS or rows.get(pool):
+            continue
+        rows[pool] = None
+        if status not in STATES:
             continue
         clean = {'pool': pool, 'status': status}
         if 'reading' in row:
@@ -100,7 +104,32 @@ def project(raw, now):
         elif status == 'ok':
             continue
         rows[pool] = clean
-    return [rows[pool] for pool in POOLS if pool in rows]
+    if data and not rows:
+        raise ValueError('No recognized API credit pools')
+    return [rows[pool] or {'pool': pool, 'status': 'unavailable'} for pool in POOLS if pool in rows]
+
+
+def cache_snapshot(source):
+    try:
+        raw = read_local_cache()
+    except FileNotFoundError:
+        return {'source': source, 'status': 'missing'}
+    except OSError:
+        return {'source': source, 'status': 'unavailable'}
+    rows = project(json.loads(raw.decode('utf-8')), datetime.datetime.now(datetime.timezone.utc))
+    return {'source': source, 'status': 'ok', 'api_credits': rows}
+
+
+def remote_source():
+    # sshd supplies the server address and port for this session, including through a proxy.
+    connection = os.environ.get('SSH_CONNECTION', '')
+    if len(connection) > 256:
+        raise ValueError('Invalid SSH connection')
+    _, _, address, port = connection.split()
+    if not port.isascii() or not port.isdecimal() or not 1 <= int(port) <= 65535:
+        raise ValueError('Invalid SSH port')
+    endpoint = [str(ipaddress.ip_address(address)), int(port), socket.gethostname(), os.geteuid(), str(Path.home())]
+    return 'ssh:' + hashlib.sha256(json.dumps(endpoint).encode('utf-8')).hexdigest()
 
 
 def configured_host():
@@ -146,13 +175,14 @@ def ssh_argv(host):
 def remote_reader():
     # Send the fixed reader on stdin. The remote command has no interpolated arguments.
     source = '''from contextlib import ExitStack
-import datetime, json, os, re, stat
+import datetime, hashlib, ipaddress, json, os, re, socket, stat
 from pathlib import Path
 '''
     for key in ('CACHE_NAME', 'MAX_BYTES', 'POOLS', 'STATES', 'DATE', 'ISO_TIME'):
         source += f'{key} = {globals()[key]!r}\n'
-    source += '\n'.join(inspect.getsource(fn) for fn in (read_regular, read_local_cache, parse_time, project))
-    source += '\nprint(json.dumps(project(read_local_cache(), datetime.datetime.now(datetime.timezone.utc))))\n'
+    source += '\n'.join(inspect.getsource(fn) for fn in
+                        (read_regular, read_local_cache, parse_time, project, cache_snapshot, remote_source))
+    source += '\nprint(json.dumps(cache_snapshot(remote_source())))\n'
     return source.encode('utf-8')
 
 
@@ -160,51 +190,66 @@ def read_remote_cache(host):
     with os.fdopen(os.memfd_create('mainframe-api-credits', os.MFD_CLOEXEC), 'w+b') as source:
         source.write(remote_reader())
         source.seek(0)
-        with subprocess.Popen(ssh_argv(host), stdin=source, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, start_new_session=True) as proc:
-            deadline = time.monotonic() + SSH_TIMEOUT
-            output = bytearray()
+        proc = subprocess.Popen(ssh_argv(host), stdin=source, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
+    deadline = time.monotonic() + SSH_TIMEOUT
+    output = bytearray()
+    complete = False
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(proc.stdout, selectors.EVENT_READ)
+            while len(output) <= MAX_BYTES:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not selector.select(remaining):
+                    raise ValueError('API credit source timed out')
+                chunk = os.read(proc.stdout.fileno(), MAX_BYTES + 1 - len(output))
+                if not chunk:
+                    break
+                output.extend(chunk)
+            else:
+                raise ValueError('API credit response exceeds size limit')
+        while (remaining := deadline - time.monotonic()) > 0:
+            # Keep the group ID reserved until cleanup, even if the SSH leader exited.
+            exit_info = os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            if exit_info is not None:
+                if exit_info.si_code == os.CLD_EXITED and exit_info.si_status == 0:
+                    proc.wait()
+                    complete = True
+                    return output
+                break
+            time.sleep(min(0.01, remaining))
+    finally:
+        proc.stdout.close()
+        if not complete:
             try:
-                with selectors.DefaultSelector() as selector:
-                    selector.register(proc.stdout, selectors.EVENT_READ)
-                    while len(output) <= MAX_BYTES:
-                        remaining = deadline - time.monotonic()
-                        if remaining <= 0 or not selector.select(remaining):
-                            break
-                        chunk = os.read(proc.stdout.fileno(), MAX_BYTES + 1 - len(output))
-                        if not chunk:
-                            if proc.wait(timeout=max(0, deadline - time.monotonic())) == 0:
-                                return output
-                            break
-                        output.extend(chunk)
-            finally:
-                if proc.poll() is None:
-                    try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                proc.wait(timeout=0.1)
+            except subprocess.TimeoutExpired:
+                pass
     raise ValueError('API credit source unavailable')
 
 
 def snapshot():
-    source = 'invalid'
     try:
         host = configured_host()
         if host is None:
-            source = 'local'
-            try:
-                raw = read_local_cache()
-            except FileNotFoundError:
-                return {'source': source, 'status': 'missing'}
-        else:
-            # Keep readings scoped to the same configured endpoint across retries.
-            endpoint = [host.get(key) for key in ('ssh', 'port', 'user', 'identity')]
-            source = 'ssh:' + hashlib.sha256(json.dumps(endpoint).encode('utf-8')).hexdigest()
-            raw = read_remote_cache(host)
-        rows = project(raw, datetime.datetime.now(datetime.timezone.utc))
-        return {'source': source, 'status': 'ok', 'api_credits': rows}
+            return cache_snapshot('local')
+        result = json.loads(read_remote_cache(host).decode('utf-8'))
+        source = result.get('source') if isinstance(result, dict) else None
+        if not isinstance(source, str) or not re.fullmatch(r'ssh:[0-9a-f]{64}', source):
+            raise ValueError('Invalid API credit source')
+        status = result.get('status')
+        if status == 'ok':
+            rows = project(result.get('api_credits'), datetime.datetime.now(datetime.timezone.utc))
+            return {'source': source, 'status': status, 'api_credits': rows}
+        if status in ('missing', 'unavailable') and 'api_credits' not in result:
+            return {'source': source, 'status': status}
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
-        return {'source': source, 'status': 'unavailable'}
+        pass
+    return {'source': 'invalid', 'status': 'unavailable'}
 
 
 if __name__ == '__main__':

@@ -108,6 +108,7 @@ ShellRoot {
   property var remoteSlots: []
   property var agentRows: []
   property var apiCreditsSnapshot: ({source:null, rows:[]})
+  property bool apiCreditsPending: false
   property string agentStatus: ""
   property bool agentRefreshPending: false
   property bool agentRefreshForce: false
@@ -115,10 +116,36 @@ ShellRoot {
   property bool agentRefreshPendingBackground: false
   readonly property bool agentsVisible: page === "overview" && overviewView === "agents"
   readonly property bool storageLocal: page === "overview" || selectedIndex === 0
-  onAgentsVisibleChanged: { if (agentsVisible) agentStatus = ""; else { agentStatus = ""; if (agentRefresh.running && !agentRefreshBackground) agentRefresh.signal(15) } }
+  onAgentsVisibleChanged: {
+    agentStatus = ""
+    if (agentsVisible) refreshApiCredits()
+    else if (agentRefresh.running && !agentRefreshBackground) agentRefresh.signal(15)
+  }
   readonly property var overviewRows: { var dependency = tabs, details = hostDetailRevision; return Hosts.overviewRows(fleet, localView, remoteBuckets, activationErrors) }
   function loadAgents() { if (agentsVisible && !agentReader.running) agentReader.running = true }
-  function refreshApiCredits() { if (agentsVisible && !quitting && !apiCreditsReader.running) apiCreditsReader.running = true }
+  function refreshApiCredits() {
+    if (!agentsVisible || quitting) return
+    if (apiCreditsReader.running) {
+      apiCreditsPending = true
+      return
+    }
+    apiCreditsPending = false
+    apiCreditsReader.running = true
+  }
+  function finishApiCredits(code, text) {
+    if (quitting) return
+    if (apiCreditsPending) {
+      Qt.callLater(function() {
+        if (shell.apiCreditsPending && !apiCreditsReader.running) shell.refreshApiCredits()
+      })
+      return
+    }
+    var result = null
+    if (code === 0) {
+      try { result = JSON.parse(text) } catch (err) {}
+    }
+    apiCreditsSnapshot = Agents.apiCreditsAfterRead(apiCreditsSnapshot, result, Date.now())
+  }
   function forceAgentRefresh() { refreshApiCredits(); refreshAgents(true) }
   function displayTabIndex() { return page === "overview" ? 0 : selectedIndex + 1 }
   function setOverviewView(value) {
@@ -1584,18 +1611,12 @@ ShellRoot {
   }
   Process {
     id: apiCreditsReader
-    command: ["python3", Quickshell.shellDir + "/api_credits.py"]
-    stdout: StdioCollector {
-      onStreamFinished: {
-        if (shell.quitting) return
-        var result = null
-        try { result = JSON.parse(text) } catch (err) {}
-        shell.apiCreditsSnapshot = Agents.apiCreditsAfterRead(shell.apiCreditsSnapshot, result, Date.now())
-      }
-    }
+    command: ["timeout", "--signal=TERM", "--kill-after=1s", "12s", "python3", Quickshell.shellDir + "/api_credits.py"]
+    stdout: StdioCollector {}
+    onExited: function(code, status) { shell.finishApiCredits(code, stdout.text) }
   }
   Timer {
-    interval: 60000; repeat: true; triggeredOnStart: true
+    interval: 60000; repeat: true
     running: shell.agentsVisible && !shell.quitting
     onTriggered: shell.refreshApiCredits()
   }
