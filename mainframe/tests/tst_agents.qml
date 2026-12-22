@@ -840,6 +840,57 @@ TestCase {
     testCase.width = 350
     tryVerify(function() { return view.packed.columns === 1 && card.width === view.flick.width && view.checkLayout() === 0 })
   }
+  function test_value_card_marks_minimum_and_missing_prices() {
+    var totals = findChild(view, 'agents-value-totals-repeater')
+    var note = findChild(view, 'agents-value-at-least')
+    var card = findChild(view, 'agents-value-card')
+    function amount(i) { return findChild(totals.itemAt(i), 'agents-value-total') }
+    function missing(i) { return findChild(totals.itemAt(i), 'agents-value-missing') }
+    compare(totals.count, 3)
+    // Data without the new fields keeps the plain text.
+    compare(amount(0).text, '$0.00')
+    compare(note.visible, false)
+    for (var i = 0; i < 3; i++) compare(missing(i).visible, false)
+    var plainHeight = card.height
+
+    var value = valueData(1234, [{host:'host', totals:{today:1234,seven:0,thirty:0}}])
+    value.atLeast = {today:true, seven:false, thirty:false}
+    value.missing = {today:['alpha','beta','gamma'], seven:['alpha'], thirty:[]}
+    view.valueData = value
+    compare(amount(0).text, 'at least $1,234')
+    compare(amount(1).text, '$0.00')
+    compare(note.visible, true)
+    compare(note.text, 'At least: long prompts and OpenAI cache writes cost more, and the token data does not show them.')
+    compare(note.color, view.mutedInk)
+    compare(missing(0).text, 'price missing for alpha, beta and 1 more')
+    compare(missing(0).color, view.warning)
+    compare(missing(1).text, 'price missing for alpha')
+    compare(missing(1).visible, true)
+    compare(missing(2).visible, false)
+    var rows = findChild(view, 'agents-value-repeater')
+    compare(rows.itemAt(0).text, 'Claude  $1,234  /  $0.00  /  $0.00')
+    compare(rows.itemAt(2).text, 'host  $1,234  /  $0.00  /  $0.00')
+    tryVerify(function() { return card.height > plainHeight && missing(0).y >= amount(0).y + amount(0).height })
+    compare(amount(0).mapToItem(card, 0, 0).y, amount(2).mapToItem(card, 0, 0).y)
+
+    testCase.width = 350
+    value = valueData(1234, [])
+    value.partial = true; value.stale = true
+    value.atLeast = {today:true, seven:true, thirty:true}
+    var name = 'a-model-with-a-very-long-name-20261201'
+    value.missing = {today:[name], seven:[name], thirty:[name]}
+    view.valueData = value
+    tryVerify(function() {
+      for (var j = 0; j < 3; j++) {
+        var column = totals.itemAt(j)
+        if (column.mapToItem(card, column.width, 0).x > card.width + 0.01 || missing(j).width > column.width + 0.01 || amount(j).width > column.width + 0.01) return false
+      }
+      return true
+    })
+    view.valueData = valueData(0, [])
+    compare(note.visible, false)
+    compare(missing(0).visible, false)
+  }
   function test_refresh_preserves_value_rows() {
     view.valueData = valueData(1, [])
     var repeater = findChild(view, "agents-value-repeater")

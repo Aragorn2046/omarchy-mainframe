@@ -15,6 +15,10 @@ function money(value) {
   parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   return '$' + parts.join('.');
 }
+function missingText(models) {
+  if (!models || !models.length) return '';
+  return 'price missing for ' + models.slice(0, 2).join(', ') + (models.length > 2 ? ' and ' + (models.length - 2) + ' more' : '');
+}
 function hasDays(usage) {
   return !!(usage && typeof usage === 'object' && usage.days && typeof usage.days === 'object' && !Array.isArray(usage.days) && Object.keys(usage.days).length);
 }
@@ -64,8 +68,9 @@ function calculate(hosts, prices, now) {
   var today = localDay(date), sevenDate = new Date(date), thirtyDate = new Date(date);
   sevenDate.setDate(sevenDate.getDate() - 6); thirtyDate.setDate(thirtyDate.getDate() - 29);
   var seven = localDay(sevenDate), thirty = localDay(thirtyDate);
-  var result = {totals:zero(), providers:{claude:zero(), codex:zero()}, hosts:[], partial:false, stale:false, unpriced:[], unpricedTokens:{}, excluded:0};
-  var unknown = {};
+  var result = {totals:zero(), providers:{claude:zero(), codex:zero()}, hosts:[], partial:false, stale:false, unpriced:[], unpricedTokens:{}, excluded:0,
+    atLeast:{today:false, seven:false, thirty:false}, missing:{today:[], seven:[], thirty:[]}};
+  var unknown = {}, periodTokens = zero(), missingTokens = {today:Object.create(null), seven:Object.create(null), thirty:Object.create(null)};
   (hosts || []).forEach(function(entry) {
     if (entry.pending === true) return;
     var row = {host: entry.host || 'this machine', status: entry.status || '', totals:zero()};
@@ -94,13 +99,20 @@ function calculate(hosts, prices, now) {
         var fields = provider === 'claude' ? ['input','output','cache_read','cache_write_5m','cache_write_1h'] : ['input','cached_input','output'];
         function n(k) { return Math.max(0, Number(tokens[k]) || 0); }
         if (!fields.some(function(k) { return n(k) > 0; })) return;
+        // Codex input already contains the cached input.
+        var count = n('input') + n('output');
+        if (provider === 'claude') count += n('cache_read') + n('cache_write_5m') + n('cache_write_1h');
+        var periods = ['thirty'];
+        if (day >= seven) periods.push('seven');
+        if (day === today) periods.push('today');
+        periods.forEach(function(period) { periodTokens[period] += count; });
         if (!rate || fields.some(function(k) { return typeof rate[k] !== 'number' || !isFinite(rate[k]) || rate[k] < 0; })) {
           unknown[key] = true;
-          var count = Math.max(0, Number(tokens.input) || 0) + Math.max(0, Number(tokens.output) || 0);
-          if (provider === 'claude') count += Math.max(0, Number(tokens.cache_read) || 0) + Math.max(0, Number(tokens.cache_write_5m) || 0) + Math.max(0, Number(tokens.cache_write_1h) || 0);
+          periods.forEach(function(period) { missingTokens[period][model] = (missingTokens[period][model] || 0) + count; });
           result.unpricedTokens[key] = (result.unpricedTokens[key] || 0) + count;
           if (!entry.historyOnly) result.partial = true; return;
         }
+        if (rate.at_least === true) periods.forEach(function(period) { result.atLeast[period] = true; });
         var cost = provider === 'claude' ? n('input')*rate.input + n('output')*rate.output + n('cache_read')*rate.cache_read + n('cache_write_5m')*rate.cache_write_5m + n('cache_write_1h')*rate.cache_write_1h : Math.max(0,n('input')-n('cached_input'))*rate.input + n('cached_input')*rate.cached_input + n('output')*rate.output;
         cost /= 1000000;
         [result.totals, result.providers[provider], row.totals].forEach(function(total) {
@@ -110,6 +122,12 @@ function calculate(hosts, prices, now) {
       });
     });
     if (entry.historyOnly) row.status = 'history · ' + money(row.totals.today) + '  /  ' + money(row.totals.seven) + '  /  ' + money(row.totals.thirty);
+  });
+  Object.keys(missingTokens).forEach(function(period) {
+    var counts = missingTokens[period], names = Object.keys(counts);
+    var sum = names.reduce(function(total, name) { return total + counts[name]; }, 0);
+    // More than 5% of all tokens, in whole numbers so that exactly 5% stays out.
+    if (sum * 20 > periodTokens[period]) result.missing[period] = names.sort(function(a, b) { return counts[b] - counts[a] || a.localeCompare(b); });
   });
   result.unpriced = Object.keys(unknown).sort(function(a, b) { return result.unpricedTokens[b] - result.unpricedTokens[a] || a.localeCompare(b); });
   if (result.unpriced.length > 12) {
@@ -122,4 +140,4 @@ function calculate(hosts, prices, now) {
   }
   return result;
 }
-if (typeof module !== 'undefined') module.exports = {calculate:calculate, entriesFor:entriesFor, priceFor:priceFor, money:money, localDay:localDay, hasDays:hasDays, sameContent:sameContent, preferredUsage:preferredUsage};
+if (typeof module !== 'undefined') module.exports = {calculate:calculate, entriesFor:entriesFor, priceFor:priceFor, money:money, missingText:missingText, localDay:localDay, hasDays:hasDays, sameContent:sameContent, preferredUsage:preferredUsage};

@@ -159,8 +159,9 @@ def validate(kind, data):
             if not isinstance(models, dict): raise ValueError('Invalid price models')
             fields = ('input', 'output', 'cache_read', 'cache_write_5m', 'cache_write_1h') if provider == 'claude' else ('input', 'cached_input', 'output')
             for model, rates in models.items():
-                if not isinstance(model, str) or not model or not isinstance(rates, dict) or not rates or any(k not in fields for k in rates): raise ValueError('Invalid model price')
-                if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0 for v in rates.values()): raise ValueError('Invalid price rate')
+                if not isinstance(model, str) or not model or not isinstance(rates, dict) or not rates or any(k not in fields + ('at_least',) for k in rates): raise ValueError('Invalid model price')
+                if not isinstance(rates.get('at_least', False), bool): raise ValueError('Invalid price marker')
+                if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0 for k, v in rates.items() if k != 'at_least'): raise ValueError('Invalid price rate')
     elif kind == 'settings':
         if 'localAgentCap' in data and (type(data['localAgentCap']) is not int or not 0 <= data['localAgentCap'] <= 999): raise ValueError('Invalid local agent cap')
         if data.get('overviewView', 'systems') not in ('systems', 'storage', 'agents') or not isinstance(data.get('showUnavailable', False), bool): raise ValueError('Invalid display settings')

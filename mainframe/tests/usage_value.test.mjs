@@ -124,3 +124,67 @@ test('unpriced models are capped by token count and the remainder is summed', ()
   assert.equal(value.unpricedTokens.other, 6);
   assert.equal(Object.values(value.unpricedTokens).reduce((a, b) => a + b, 0), 120);
 });
+
+test('bundled prices cover current models, also with a date or context suffix', () => {
+  const actual = require('../prices.json');
+  const claude = (input,output,cache_read,cache_write_5m,cache_write_1h) => ({input,output,cache_read,cache_write_5m,cache_write_1h});
+  const codex = (input,output,cached_input) => ({input,cached_input,output,at_least:true});
+  const expected = {
+    claude:{'claude-opus-5-6':claude(4,20,0.2,5,8), 'claude-sonnet-5-6':claude(2,10,0.1,2.5,4), 'claude-fable-5-2':claude(8,40,0.2,10,16),
+      'claude-opus-4-8':claude(5,25,0.5,6.25,10), 'claude-sonnet-5':claude(2,10,0.2,2.5,4)},
+    codex:{'gpt-6.2-sol':codex(2,10,0.1), 'gpt-6.3-astra':codex(8,40,0.4), 'gpt-6.2-astra':codex(8,40,0.4), 'gpt-6-sol':codex(2,10,0.2)}
+  };
+  for (const provider of Object.keys(expected)) {
+    assert.equal(actual[provider].as_of, '2026-12-22');
+    for (const [model, rate] of Object.entries(expected[provider]))
+      for (const suffix of ['', '-20261201', '[1m]', '-20261201[1m]'])
+        assert.deepEqual(U.priceFor(actual, provider, model + suffix), rate, model + suffix);
+  }
+});
+test('only models with uncertain surcharges carry the at-least marker', () => {
+  const actual = require('../prices.json');
+  for (const provider of ['claude','codex'])
+    for (const [model, rate] of Object.entries(actual[provider].models))
+      assert.equal(rate.at_least, model.startsWith('gpt-6') || model === 'claude-haiku-5-5' ? true : undefined, model);
+});
+const periodNow = new Date('2026-11-30T12:00:00Z');
+const periodDays = {today:'2026-11-30', seven:'2026-11-25', thirty:'2026-11-05'};
+const periodFlags = {today:[true,true,true], seven:[false,true,true], thirty:[false,false,true]};
+const markedPrices = {claude:prices.claude, codex:{models:{c:prices.codex.models.c, marked:{input:1,cached_input:1,output:1,at_least:true}}}};
+test('atLeast is set per period and only by marked models with tokens', () => {
+  const run = (day, models, extra) => U.calculate([{usage:{days:{[day]:models}}, ...extra}], markedPrices, periodNow).atLeast;
+  for (const [period, day] of Object.entries(periodDays)) {
+    const [today, seven, thirty] = periodFlags[period];
+    assert.deepEqual(run(day, {'codex/marked':{input:1}}), {today,seven,thirty});
+    assert.deepEqual(run(day, {'codex/marked':{input:1}}, {historyOnly:true,cached:true}), {today,seven,thirty});
+  }
+  const none = {today:false,seven:false,thirty:false};
+  assert.deepEqual(run(periodDays.today, {'codex/marked':{input:0}, 'codex/c':{input:5}, 'codex/unknown':{input:5}}), none);
+  assert.deepEqual(run('2026-10-01', {'codex/marked':{input:1}}), none);
+});
+test('missing names models above five percent of the tokens per period', () => {
+  const run = (day, models, extra) => U.calculate([{usage:{days:{[day]:models}}, ...extra}], prices, periodNow).missing;
+  for (const [period, day] of Object.entries(periodDays)) {
+    assert.deepEqual(run(day, {'claude/m':{input:95}, 'claude/new':{input:5}}), {today:[],seven:[],thirty:[]});
+    const [today, seven, thirty] = periodFlags[period].map(on => on ? ['new'] : []);
+    for (const extra of [{}, {historyOnly:true,cached:true}])
+      assert.deepEqual(run(day, {'claude/m':{input:949}, 'claude/new':{input:51}}, extra), {today,seven,thirty});
+  }
+  const mixed = U.calculate([{usage:{days:{
+    [periodDays.today]:{'claude/new':{input:10}}, [periodDays.seven]:{'claude/m':{input:90}}, [periodDays.thirty]:{'claude/m':{input:900}}
+  }}}], prices, periodNow).missing;
+  assert.deepEqual(mixed, {today:['new'],seven:['new'],thirty:[]});
+});
+test('missing counts every Claude field and never counts Codex cached input twice', () => {
+  const run = models => U.calculate([{usage:{days:{[periodDays.today]:models}}}], prices, periodNow).missing.today;
+  assert.deepEqual(run({'codex/c':{input:95,cached_input:95}, 'codex/new':{input:5,cached_input:5}}), []);
+  assert.deepEqual(run({'codex/c':{input:94,cached_input:94}, 'codex/new':{input:5,cached_input:5}}), ['new']);
+  assert.deepEqual(run({'claude/m':{input:19,output:19,cache_read:19,cache_write_5m:19,cache_write_1h:19}, 'claude/new':{cache_read:5}}), []);
+  assert.deepEqual(run({'claude/m':{input:10}, 'claude/a':{input:1}, 'codex/b':{input:3}, 'claude/c':{input:2}}), ['b','c','a']);
+});
+test('missing price text shows two names and the remaining count', () => {
+  assert.equal(U.missingText(['a']), 'price missing for a');
+  assert.equal(U.missingText(['a','b']), 'price missing for a, b');
+  assert.equal(U.missingText(['a','b','c']), 'price missing for a, b and 1 more');
+  assert.equal(U.missingText([]), ''); assert.equal(U.missingText(undefined), '');
+});
