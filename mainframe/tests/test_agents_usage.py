@@ -43,6 +43,44 @@ class UsageFilesTest(unittest.TestCase):
             self.assertEqual(row['paidAllowance']['state'], 'off')
             self.assertEqual(row['limits'][0]['percent'], 10)
 
+    def test_only_a_real_account_file_owns_its_card(self):
+        old, new = '2026-12-15T12:00:00Z', '2026-12-15T12:00:05Z'
+        def record(ident='acct-a', updated=old, **extra):
+            return {'id': ident, 'provider': 'codex', 'name': ident, 'dir': '/fixture/a', 'updatedAt': updated, **extra}
+        own, other = {'acct-a.json': record()}, {'acct-b.json': record('acct-b', dir='/fixture/b')}
+        parent = {'parent.json': record('parent', dir='/fixture/p', automaticAccounts=[record(), record('acct-c', dir='/fixture/c')])}
+        # name: (Mainframe files, Omarchy files, expected (file, id, updatedAt, account) rows)
+        cases = {
+            'own newest': ({'acct-a.json': record(updated=new)}, {'codex.json': record('codex')},
+                           [('acct-a.json', 'acct-a', new, 'acct-a')]),
+            'Omarchy newest': ({**own, **other}, {'codex.json': record('codex', new)},
+                               [('acct-b.json', 'acct-b', old, 'acct-b'), ('codex.json', 'acct-a', new, 'acct-a')]),
+            'own absent': ({}, {'acct-a.json': record()}, [('acct-a.json', 'acct-a', old, None)]),
+            # The same id and provider always merge, so an unmerged record has another provider.
+            'unmerged': (own, {'acct-a.json': record(updated=new, provider='claude', dir='/fixture/z')},
+                         [('acct-a.json', 'acct-a', old, 'acct-a'), ('acct-a.json', 'acct-a', new, None)]),
+            'automatic': (parent, {}, [('acct-a.json', 'acct-a', old, None), ('acct-c.json', 'acct-c', old, None),
+                                       ('parent.json', 'parent', old, 'parent')]),
+            'automatic and own': ({**parent, **own}, {'codex.json': record(updated=new)},
+                                  [('acct-a.json', 'acct-a', old, 'acct-a'), ('acct-c.json', 'acct-c', old, None),
+                                   ('codex.json', 'acct-a', new, None), ('parent.json', 'parent', old, 'parent')]),
+            'other file name': ({'acct-x.json': record()}, {}, [('acct-x.json', 'acct-a', old, None)]),
+            'other file name, merged': ({'acct-x.json': record()}, {'acct-a.json': record(updated=new)},
+                                        [('acct-a.json', 'acct-a', new, None)]),
+            'claimed inside': ({}, {'acct-a.json': record(account='acct-a')}, [('acct-a.json', 'acct-a', old, None)]),
+        }
+        for name, (mainframe, omarchy, expected) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                for folder, files in (('cache/mainframe/agents', mainframe), ('state/omarchy/agents/usage', omarchy)):
+                    (root / folder).mkdir(parents=True)
+                    for file, data in files.items():
+                        (root / folder / file).write_text(json.dumps(data))
+                env = dict(os.environ, XDG_STATE_HOME=str(root / 'state'), XDG_CACHE_HOME=str(root / 'cache'))
+                result = json.loads(subprocess.check_output([sys.executable, str(SCRIPT)], env=env))
+                rows = [(item['file'], json.loads(item['raw']), item.get('account')) for item in result]
+                self.assertEqual(sorted(((file, raw['id'], raw['updatedAt'], account) for file, raw, account in rows), key=str), expected)
+
     def test_paid_cache_cannot_displace_a_newer_plan_after_login_switch(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

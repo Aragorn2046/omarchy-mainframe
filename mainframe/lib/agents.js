@@ -234,7 +234,7 @@ function paidAllowance(d, now) {
   return {text:text + (stale ? ' · Last known' : ''), fraction:fraction, critical:critical && !stale,
     muted:stale || state === 'off' || state === 'none', reset:isFinite(resetAt) ? 'Reset ' + new Date(resetAt).toLocaleString() : ''};
 }
-function parse(text, filename, now) {
+function parse(text, filename, now, account) {
   var legacyFile = legacyGeminiId(String(filename || '').replace(/\.json$/i, ''));
   var d; try { d = JSON.parse(text); if (!d || typeof d !== 'object' || Array.isArray(d)) throw 0; }
   catch (e) { return { name: safeHelp(filename) || 'Agent', legacyGemini:legacyFile, unavailable: true, broken: true, age: '', stale: false, limits: [], models: [], activity: [] }; }
@@ -294,8 +294,9 @@ function parse(text, filename, now) {
     accountKeys:Array.isArray(d.accountKeys) ? d.accountKeys.filter(function(key) { return typeof key === 'string' && /^(claude|codex):(id|email|dir):[0-9a-f]{16}$/.test(key); }).slice(0, 8) : [],
     accountKeysStatus:['ok', 'no-identity', 'identity-too-large', 'identity-unreadable'].indexOf(d.accountKeysStatus) >= 0 ? d.accountKeysStatus : '',
     category:category(d), showLocalStats:!canonicalGemini && (d.hasLocalStats !== false || !!hasToday || !!reportedStats),
-    // Unredacted ID for matching settings only; never display it.
-    usageId:typeof d.id === 'string' && /^[a-z0-9-]{1,64}$/.test(d.id) ? d.id : '',
+    // Unredacted ID for matching settings only; never display it. The owner comes
+    // from agents_usage.py, never from the record itself.
+    usageId:typeof account === 'string' && /^[a-z0-9-]{1,64}$/.test(account) ? account : '',
     id:safeHelp(d.id), provider:safeHelp(d.provider), dir:safeHelp(d.dir), updatedAt:d.updatedAt || '', unavailable:unavailable && !paid,
     name:canonicalGemini ? 'Gemini Team Premium' : displayName(d) || safeHelp(d.id) || safeHelp(filename) || 'Agent',
     rawName:safeHelp(d.name), tier:safeHelp(d.tierLabel), broken:false, age:updated.text, stale:updated.stale,

@@ -1592,7 +1592,7 @@ ShellRoot {
       onStreamFinished: {
         try {
           var files = JSON.parse(text), rows = [], now = Date.now()
-          for (var i = 0; i < files.length; i++) rows.push(Agents.parse(files[i].raw, files[i].file, now))
+          for (var i = 0; i < files.length; i++) rows.push(Agents.parse(files[i].raw, files[i].file, now, files[i].account))
           shell.agentRows = Agents.sorted(Agents.visible(rows, shell.settingsData.settings.showUnavailable === true))
         } catch (e) { shell.agentStatus = "Can't read agent usage" }
       }
