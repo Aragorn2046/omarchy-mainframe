@@ -108,7 +108,6 @@ ShellRoot {
   property var remoteSlots: []
   property var agentRows: []
   property var apiCreditRows: []
-  property bool apiCreditsPending: false
   property string agentStatus: ""
   property bool agentRefreshPending: false
   property bool agentRefreshForce: false
@@ -124,12 +123,7 @@ ShellRoot {
   readonly property var overviewRows: { var dependency = tabs, details = hostDetailRevision; return Hosts.overviewRows(fleet, localView, remoteBuckets, activationErrors) }
   function loadAgents() { if (agentsVisible && !agentReader.running) agentReader.running = true }
   function refreshApiCredits() {
-    if (!agentsVisible || quitting) return
-    if (apiCreditsReader.inFlight) {
-      apiCreditsPending = true
-      return
-    }
-    apiCreditsPending = false
+    if (!agentsVisible || quitting || apiCreditsReader.inFlight) return
     apiCreditsReader.childStarted = false
     apiCreditsReader.inFlight = true
     apiCreditsReader.running = true
@@ -143,14 +137,6 @@ ShellRoot {
       try { result = JSON.parse(text) } catch (err) {}
     }
     var rows = Agents.apiCreditsAfterRead(result, Date.now())
-    if (apiCreditsPending) {
-      // Apply clearing and status changes before the follow-up, discarding superseded amounts.
-      rows = rows.filter(function(row) { return row.status !== "ok" })
-        .map(function(row) { return {pool:row.pool, status:row.status} })
-      Qt.callLater(function() {
-        if (shell.apiCreditsPending && !apiCreditsReader.inFlight) shell.refreshApiCredits()
-      })
-    }
     if (JSON.stringify(rows) !== JSON.stringify(apiCreditRows)) apiCreditRows = rows
   }
   function forceAgentRefresh() { refreshApiCredits(); refreshAgents(true) }
@@ -1621,7 +1607,7 @@ ShellRoot {
     // A launch request can be pending while running is still false.
     property bool inFlight: false
     property bool childStarted: false
-    command: ["timeout", "--signal=TERM", "--kill-after=1s", "12s", "python3", Quickshell.shellDir + "/api_credits.py"]
+    command: ["timeout", "--signal=TERM", "--kill-after=1s", "3s", "python3", Quickshell.shellDir + "/api_credits.py"]
     stdout: StdioCollector {}
     onStarted: childStarted = true
     onRunningChanged: {

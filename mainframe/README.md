@@ -81,9 +81,11 @@ Settings offers Classic (the default) and Cyberpunk. Cyberpunk uses the active t
 
 ## API credits
 
-Agents reads the display cache at `~/.cache/mainframe/api-credits-display.json` by default. The cache must be a regular file owned by the login user with mode `0600` or `0400`. The `~/.cache` and `~/.cache/mainframe` directories must also belong to that user and must disallow group and other writes. The file and both directories must be free of symlinks. The credit reader requires Python 3.11 or later.
+Agents reads the display cache at `~/.cache/mainframe/api-credits-display.json`. The cache must be a regular file owned by the login user with mode `0600` or `0400`. The `~/.cache` and `~/.cache/mainframe` directories must also belong to that user and must disallow group and other writes. The file and both directories must be free of symlinks. The credit reader requires Python 3.11 or later.
 
-To read the cache from an existing Mainframe SSH host, set `"apiCreditsHost": "credit-source"` in `$XDG_CONFIG_HOME/mainframe/settings.json` (default `~/.config/mainframe/settings.json`). Use the exact `ssh` value from `hosts.json`. The host needs Python 3.11 or later, non-interactive SSH login and a saved host key. Reading from an SSH host needs OpenSSH 8.7 or later on the reading computer. Agents checks the source on opening, every minute while visible and on manual refresh. It displays only readings from the current valid cache and marks readings older than 24 hours as old, with the UTC date of the reading. A missing or empty cache hides the API credit rows. A failed read clears the amounts and marks the credits unavailable.
+To show the same balances on another computer, copy the file there with the same owner and mode rules, replaced atomically.
+
+Agents checks the file on opening, every minute while visible and on manual refresh. It displays only readings from the current valid cache and marks readings older than 24 hours as old, with the UTC date of the reading. A missing or empty cache hides the API credit rows. A failed read clears the amounts and marks the credits unavailable.
 
 ## Checks
 

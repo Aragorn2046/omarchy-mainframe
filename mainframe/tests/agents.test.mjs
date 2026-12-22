@@ -76,7 +76,7 @@ test('API credit refresh clears malformed pools while preserving other current r
   }
 });
 
-test('API credit refresh coalesces requests and handles reader exit and launch failure', () => {
+test('API credit refresh ignores requests during a read and handles reader exit and launch failure', () => {
   const source = readFileSync(new URL('../shell.qml', import.meta.url), 'utf8');
   const helpers = ['refreshApiCredits', 'finishApiCredits'].map(name =>
     source.match(new RegExp(`^  function ${name}\\([^\\n]*\\n[\\s\\S]*?^  \\}`, 'm'))[0]);
@@ -84,11 +84,9 @@ test('API credit refresh coalesces requests and handles reader exit and launch f
   const visibility = source.match(/^  onAgentsVisibleChanged: (\{[\s\S]*?^  \})/m)[1];
   const reader = source.split('id: apiCreditsReader\n')[1];
   const runningChanged = reader.match(/^    onRunningChanged: (\{[\s\S]*?^    \})/m)[1];
-  const later = [];
   const process = {running:false, inFlight:false, childStarted:false};
-  const context = {agentsVisible:true, quitting:false, apiCreditsPending:false, apiCreditRows:[],
-    apiCreditsReader:process, refreshAgents() {}, agentRefresh:{running:false}, Date:{now:() => now},
-    Qt:{callLater(fn) { later.push(fn); }}, Agents:A};
+  const context = {agentsVisible:true, quitting:false, apiCreditRows:[],
+    apiCreditsReader:process, refreshAgents() {}, agentRefresh:{running:false}, Date:{now:() => now}, Agents:A};
   context.shell = context;
   vm.createContext(context);
   vm.runInContext(helpers.join('\n') + '\nfunction visibilityChanged() ' + visibility + `
@@ -99,22 +97,15 @@ test('API credit refresh coalesces requests and handles reader exit and launch f
   context.visibilityChanged();
   assert.equal(context.apiCreditsReader.running, true);
   context.forceAgentRefresh();
-  context.forceAgentRefresh();
   context.agentsVisible = false; context.visibilityChanged();
   context.agentsVisible = true; context.visibilityChanged();
-  assert.equal(context.apiCreditsPending, true);
   const row = {pool:'claude-1', status:'ok', reading:creditReading};
   const output = JSON.stringify({status:'ok', api_credits:[row]});
   context.finishApiCredits(0, output);
-  assert.deepEqual(Array.from(context.apiCreditRows), []);
-  assert.equal(later.length, 1);
-  context.apiCreditsReader.running = false;
-  later.shift()();
-  assert.equal(context.apiCreditsReader.running, true);
-  assert.equal(context.apiCreditsPending, false);
-  context.apiCreditsReader.running = false;
-  context.finishApiCredits(0, output);
   assert.deepEqual(context.apiCreditRows, [row]);
+  process.running = false;
+  context.finishApiCredits(0, JSON.stringify({status:'missing'}));
+  assert.deepEqual(context.apiCreditRows, [row], 'the ignored requests started no second read');
 
   // Like a QML var property, every assignment of an array is a change signal.
   let rows = [], changes = 0;
@@ -136,21 +127,15 @@ test('API credit refresh coalesces requests and handles reader exit and launch f
     [0, JSON.stringify({status:'unavailable'}), unavailableCredits],
     [0, 'not json', unavailableCredits],
     [0, JSON.stringify({status:'missing', api_credits:[row]}), unavailableCredits],
-    [0, JSON.stringify({status:'ok', api_credits:[{pool:row.pool, status:'ok'}, other]}), [unavailableCredits[0]]],
-    [0, JSON.stringify({status:'ok', api_credits:[{...row, status:'unavailable'}, other]}), [unavailableCredits[0]]],
+    [0, JSON.stringify({status:'ok', api_credits:[{pool:row.pool, status:'ok'}, other]}), [unavailableCredits[0], other]],
+    [0, JSON.stringify({status:'ok', api_credits:[{...row, status:'unavailable'}, other]}), [{...row, status:'unavailable'}, other]],
     [124, output, unavailableCredits],
   ]) {
     context.refreshApiCredits();
-    context.forceAgentRefresh();
-    context.forceAgentRefresh();
     context.apiCreditsReader.running = false;
     context.finishApiCredits(code, response);
     assert.deepEqual(JSON.parse(JSON.stringify(context.apiCreditRows)), cleared);
-    assert.equal(context.apiCreditsReader.running, false);
-    assert.equal(later.length, 1);
-    later.shift()();
-    assert.equal(context.apiCreditsReader.running, true);
-    assert.equal(context.apiCreditsPending, false);
+    context.refreshApiCredits();
     context.apiCreditsReader.running = false;
     context.finishApiCredits(0, output);
     assert.deepEqual(context.apiCreditRows, [row]);
@@ -159,15 +144,12 @@ test('API credit refresh coalesces requests and handles reader exit and launch f
   context.refreshApiCredits();
   process.running = false; // Quickshell can report false while the launch is pending.
   context.forceAgentRefresh();
-  context.forceAgentRefresh();
-  assert.equal(context.apiCreditsPending, true);
+  assert.equal(process.running, false);
   context.readerRunningChanged();
   assert.deepEqual(JSON.parse(JSON.stringify(context.apiCreditRows)), unavailableCredits);
   assert.equal(process.inFlight, false);
-  assert.equal(later.length, 1);
-  later.shift()();
+  context.refreshApiCredits();
   assert.equal(process.inFlight, true);
-  assert.equal(context.apiCreditsPending, false);
   process.childStarted = true;
   process.running = false;
   context.readerRunningChanged();
@@ -176,7 +158,6 @@ test('API credit refresh coalesces requests and handles reader exit and launch f
   context.finishApiCredits(0, output);
   context.readerRunningChanged();
   assert.deepEqual(context.apiCreditRows, [row]);
-  assert.equal(later.length, 0);
 
   context.refreshApiCredits();
   process.running = false;
@@ -187,7 +168,7 @@ test('API credit refresh coalesces requests and handles reader exit and launch f
   context.finishApiCredits(0, output);
   assert.equal(context.apiCreditsReader.running, false);
   assert.deepEqual(context.apiCreditRows, unavailableCredits);
-  assert.match(source, /command: \["timeout", "--signal=TERM", "--kill-after=1s", "12s", "python3",/);
+  assert.match(source, /command: \["timeout", "--signal=TERM", "--kill-after=1s", "3s", "python3",/);
   assert.match(source, /interval: 60000; repeat: true\s+running: shell.agentsVisible && !shell.quitting\s+onTriggered: shell.refreshApiCredits\(\)/);
 });
 

@@ -2,54 +2,29 @@
 """Read Mainframe's optional API credit display cache."""
 from contextlib import ExitStack
 import datetime
-import inspect
 import json
 import os
 from pathlib import Path
 import re
-import selectors
-import signal
 import stat
-import subprocess
-import time
-
-from config_manager import CONFIG, read_state, valid_activations, validate_host
 
 
 CACHE_NAME = 'api-credits-display.json'
 MAX_BYTES = 4096
-CONFIG_MAX_BYTES = 256 * 1024
-SSH_TIMEOUT = 8
 POOLS = ('claude-1', 'claude-2', 'openai-1')
 STATES = ('ok', 'sign_in_needed', 'unavailable')
 DATE = r'[0-9]{4}-[0-9]{2}-[0-9]{2}'
 ISO_TIME = DATE + (r'[Tt][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,9})?)?'
                    r'(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])')
-SSH_ALIAS = re.compile(r'(?:[A-Za-z0-9._][A-Za-z0-9._-]*@)?[A-Za-z0-9][A-Za-z0-9_.-]*')
-
-stop_requested = False
 
 
-def request_stop(_signum, _frame):
-    global stop_requested
-    stop_requested = True
-
-
-def check_stop():
-    if stop_requested:
-        raise SystemExit(128 + signal.SIGTERM)
-
-
-def read_regular(path, limit, directory=None):
-    flags = os.O_RDONLY | os.O_NONBLOCK
-    if directory is not None:
-        flags |= os.O_NOFOLLOW
-    fd = os.open(path, flags, dir_fd=directory)
+def read_regular(path, limit, directory):
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory)
     with os.fdopen(fd, 'rb') as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
             raise ValueError('Invalid file')
-        if directory is not None and (info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) not in (0o400, 0o600)):
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) not in (0o400, 0o600):
             raise ValueError('Invalid cache permissions')
         raw = stream.read(limit + 1)
     if len(raw) > limit:
@@ -123,7 +98,7 @@ def project(data, now):
     return [rows[pool] or {'pool': pool, 'status': 'unavailable'} for pool in POOLS if pool in rows]
 
 
-def cache_snapshot():
+def snapshot():
     try:
         raw = read_local_cache()
         if raw is None:
@@ -136,133 +111,5 @@ def cache_snapshot():
     return {'status': 'ok', 'api_credits': rows}
 
 
-def configured_host():
-    try:
-        settings = json.loads(read_regular(CONFIG / 'settings.json', CONFIG_MAX_BYTES))
-    except FileNotFoundError:
-        return None
-    if not isinstance(settings, dict):
-        raise ValueError('Invalid settings')
-    alias = settings.get('apiCreditsHost')
-    if alias is None:
-        return None
-    if not isinstance(alias, str) or len(alias) > 64 or not SSH_ALIAS.fullmatch(alias):
-        raise ValueError('Invalid API credit host')
-    config = json.loads(read_regular(CONFIG / 'hosts.json', CONFIG_MAX_BYTES))
-    if not isinstance(config, dict) or not isinstance(config.get('hosts'), list):
-        raise ValueError('Invalid hosts configuration')
-    matches = [host for host in config['hosts'] if isinstance(host, dict) and host.get('ssh') == alias]
-    if len(matches) != 1:
-        raise ValueError('Expected one configured API credit host')
-    host = matches[0]
-    validate_host(host, set())
-    if host.get('os') == 'windows' or (host.get('pending') and alias not in
-            valid_activations(read_state('activated-hosts.json'), [host])):
-        raise ValueError('API credit host is not active')
-    return host
-
-
-def ssh_argv(host):
-    argv = ['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3',
-            '-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no', '-o', 'ClearAllForwardings=yes',
-            '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', '-o', 'PermitLocalCommand=no',
-            '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'RemoteCommand=none',
-            '-o', 'StdinNull=no', '-o', 'ForkAfterAuthentication=no', '-o', 'SessionType=default',
-            '-o', 'Tunnel=no', '-o', 'AddKeysToAgent=no']
-    if 'port' in host:
-        argv.extend(('-p', str(int(host['port']))))
-    if 'user' in host:
-        argv.extend(('-l', host['user']))
-    if 'identity' in host:
-        argv.extend(('-i', host['identity'], '-o', 'IdentitiesOnly=yes'))
-    return argv + ['--', host['ssh'], 'python3', '-I', '-']
-
-
-def remote_reader():
-    # Send the fixed reader on stdin. The remote command has no interpolated arguments.
-    source = '''from contextlib import ExitStack
-import datetime, json, os, re, stat
-from pathlib import Path
-'''
-    for key in ('CACHE_NAME', 'MAX_BYTES', 'POOLS', 'STATES', 'DATE', 'ISO_TIME'):
-        source += f'{key} = {globals()[key]!r}\n'
-    source += '\n'.join(inspect.getsource(fn) for fn in
-                        (read_regular, read_local_cache, parse_time, project, cache_snapshot))
-    source += '\nprint(json.dumps(cache_snapshot()))\n'
-    return source.encode('utf-8')
-
-
-def read_remote_cache(host):
-    proc = None
-    try:
-        with os.fdopen(os.memfd_create('mainframe-api-credits', os.MFD_CLOEXEC), 'w+b') as source:
-            source.write(remote_reader())
-            source.seek(0)
-            argv = ssh_argv(host)
-            check_stop()
-            proc = subprocess.Popen(argv, stdin=source, stdout=subprocess.PIPE,
-                                    stderr=subprocess.DEVNULL, start_new_session=True)
-            check_stop()
-        deadline = time.monotonic() + SSH_TIMEOUT
-        output = bytearray()
-        with selectors.DefaultSelector() as selector:
-            selector.register(proc.stdout, selectors.EVENT_READ)
-            while len(output) <= MAX_BYTES:
-                check_stop()
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise ValueError('API credit source timed out')
-                if not selector.select(min(0.1, remaining)):
-                    continue
-                chunk = os.read(proc.stdout.fileno(), MAX_BYTES + 1 - len(output))
-                if not chunk:
-                    break
-                output.extend(chunk)
-            else:
-                raise ValueError('API credit response exceeds size limit')
-        while (remaining := deadline - time.monotonic()) > 0:
-            check_stop()
-            # Keep the group ID reserved until cleanup, even if the SSH leader exited.
-            exit_info = os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-            if exit_info is not None:
-                if exit_info.si_code == os.CLD_EXITED and exit_info.si_status == 0:
-                    return output
-                break
-            time.sleep(min(0.01, remaining))
-    finally:
-        if proc is not None:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.stdout.close()
-            try:
-                proc.wait(timeout=0.1)
-            except subprocess.TimeoutExpired:
-                pass
-    raise ValueError('API credit source unavailable')
-
-
-def snapshot():
-    try:
-        host = configured_host()
-        if host is None:
-            return cache_snapshot()
-        result = json.loads(read_remote_cache(host).decode('utf-8'))
-        if isinstance(result, dict):
-            status = result.get('status')
-            if status == 'ok':
-                rows = project(result.get('api_credits'), datetime.datetime.now(datetime.timezone.utc))
-                return {'status': status, 'api_credits': rows}
-            if status == 'missing' and 'api_credits' not in result:
-                return {'status': status}
-    except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
-        pass
-    return {'status': 'unavailable'}
-
-
 if __name__ == '__main__':
-    signal.signal(signal.SIGTERM, request_stop)
-    result = snapshot()
-    check_stop()
-    print(json.dumps(result))
+    print(json.dumps(snapshot()))
