@@ -598,12 +598,12 @@ function apiCreditLine(row, now) {
   var muted = status !== 'ok';
   if (reading && observed <= now) {
     var expiry = apiCreditTime(reading.expires_at, true, true), expired = expiry <= now;
-    var old = now - apiCreditTime(reading.observed_at, false) > dayMs;
+    var readAt = apiCreditTime(reading.observed_at, false), old = now - readAt > dayMs;
     warned = !expired && reading.remaining_cents > 5000 && expiry - now <= 7 * dayMs;
     muted = muted || old || expired;
     parts.push('$' + (reading.remaining_cents / 100).toFixed(2) + ' / $' + (reading.total_cents / 100).toFixed(2));
     parts.push((expired ? 'expired ' : warned ? 'expires soon ' : 'expires ') + reading.expires_at.slice(0, 10));
-    if (old) parts.push('old');
+    if (old) parts.push('old, read ' + new Date(readAt).toISOString().slice(0, 10));
   }
   if (status !== 'ok') parts.push(status === 'sign_in_needed' ? 'sign-in needed' : 'unavailable');
   return {text:parts.join(' · '), tone:warned ? 'warning' : muted ? 'muted' : 'normal'};

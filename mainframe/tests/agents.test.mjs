@@ -32,10 +32,12 @@ test('API credit lines retain dates and warnings across freshness and status cha
   const shown = 'API 1 · $50.01 / $90.00 · expires soon 2026-11-07';
   assert.deepEqual(A.apiCreditLine(row, now), {text:shown, tone:'warning'});
   assert.deepEqual(A.apiCreditLine({...row, status:'sign_in_needed'}, now + 1),
-    {text:shown + ' · old · sign-in needed', tone:'warning'});
+    {text:shown + ' · old, read 2026-10-31 · sign-in needed', tone:'warning'});
   const expiry = Date.parse('2026-11-08T00:00:00Z');
   assert.equal(A.apiCreditLine(row, expiry - 1).tone, 'warning');
-  assert.match(A.apiCreditLine(row, expiry).text, /expired 2026-11-07 · old/);
+  assert.match(A.apiCreditLine(row, expiry).text, /expired 2026-11-07 · old, read 2026-10-31$/);
+  const offset = {...row, reading:{...creditReading, observed_at:'2026-10-31T00:30:00+02:00'}};
+  assert.match(A.apiCreditLine(offset, now).text, / · old, read 2026-10-30$/);
   const overWeek = {...row, reading:{...creditReading, expires_at:'2026-11-08T13:00:00+01:00'}};
   assert.equal(A.apiCreditLine(overWeek, now - 1).tone, 'normal');
   assert.equal(A.apiCreditLine(overWeek, now).tone, 'warning');
@@ -51,7 +53,7 @@ test('API credit refresh shows fresh and old readings from the current cache', (
   const rows = A.apiCreditsAfterRead({status:'ok', api_credits:[row, old]}, now);
   assert.deepEqual(rows, [row, old]);
   assert.match(A.apiCreditLine(rows[0], now).text, /\$50\.01/);
-  assert.match(A.apiCreditLine(rows[1], now).text, /old · unavailable/);
+  assert.match(A.apiCreditLine(rows[1], now).text, /old, read 2026-10-30 · unavailable/);
 });
 
 test('API credit refresh clears amounts for unavailable and malformed responses', () => {

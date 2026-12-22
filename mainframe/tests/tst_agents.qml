@@ -98,7 +98,7 @@ TestCase {
     var warning = credits.itemAt(0)
     compare(warning.color, view.warning)
     compare(warning.textFormat, Text.PlainText)
-    verify(warning.text.indexOf('expires soon ' + expiry + ' · old') > 0)
+    verify(warning.text.indexOf('expires soon ' + expiry + ' · old, read ' + oldReading.slice(0, 10)) > 0)
     tryVerify(function() { return warning.lineCount > 1 })
     compare(credits.itemAt(1).text, 'API 2 · unavailable')
     compare(findChild(fallback, 'agents-api-credits-repeater').itemAt(0).text, 'API · sign-in needed')
@@ -106,7 +106,7 @@ TestCase {
 
     view.geminiClock = Date.parse(expiry + 'T00:00:00Z') + 86400000
     compare(warning.color, view.mutedInk)
-    verify(warning.text.indexOf('expired ' + expiry + ' · old') > 0)
+    verify(warning.text.indexOf('expired ' + expiry + ' · old, read ' + oldReading.slice(0, 10)) > 0)
     view.rows = []
     tryVerify(function() { return agentCards().length === 2 && view.checkLayout() === 0 })
     compare(view.sectionData.map(function(section) { return section.heading }).join(', '), 'Anthropic, OpenAI')
