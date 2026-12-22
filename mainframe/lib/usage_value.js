@@ -2,10 +2,13 @@
 function localDay(date) {
   return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');
 }
+function normalizedModel(model) {
+  return model.replace(/\[[^\]]+\]$/, '').replace(/-\d{8}$/, '');
+}
 function priceFor(table, provider, model) {
   var models = table && table[provider] && table[provider].models || {};
   if (Object.prototype.hasOwnProperty.call(models, model)) return models[model];
-  var normalized = model.replace(/\[[^\]]+\]$/, '').replace(/-\d{8}$/, '');
+  var normalized = normalizedModel(model);
   return Object.prototype.hasOwnProperty.call(models, normalized) ? models[normalized] : null;
 }
 function zero() { return {today: 0, seven: 0, thirty: 0}; }
@@ -108,7 +111,8 @@ function calculate(hosts, prices, now) {
         periods.forEach(function(period) { periodTokens[period] += count; });
         if (!rate || fields.some(function(k) { return typeof rate[k] !== 'number' || !isFinite(rate[k]) || rate[k] < 0; })) {
           unknown[key] = true;
-          periods.forEach(function(period) { missingTokens[period][model] = (missingTokens[period][model] || 0) + count; });
+          var name = normalizedModel(model);
+          periods.forEach(function(period) { missingTokens[period][name] = (missingTokens[period][name] || 0) + count; });
           result.unpricedTokens[key] = (result.unpricedTokens[key] || 0) + count;
           if (!entry.historyOnly) result.partial = true; return;
         }

@@ -34,12 +34,6 @@ test('dated Haiku 4.5 resolves to the published rates', () => {
   assert.deepEqual(U.priceFor(actualPrices,'claude','claude-haiku-4-5-20251001'),
     {input:1,output:5,cache_read:0.1,cache_write_5m:1.25,cache_write_1h:2});
 });
-test('bundled Claude cache read prices', () => {
-  const models = require('../prices.json').claude.models;
-  assert.equal(models['claude-sonnet-5-5'].cache_read,0.1);
-  assert.equal(models['claude-opus-5-5'].cache_read,0.2);
-  assert.equal(models['claude-fable-5-1'].cache_read,0.25);
-});
 test('stale hosts remain counted and are flagged', () => {
   const now = new Date('2026-11-03T12:00:00Z');
   const hour = '2026-11-03T11:00';
@@ -125,27 +119,47 @@ test('unpriced models are capped by token count and the remainder is summed', ()
   assert.equal(Object.values(value.unpricedTokens).reduce((a, b) => a + b, 0), 120);
 });
 
-test('bundled prices cover current models, also with a date or context suffix', () => {
+test('every bundled price is exact, also with a date or context suffix', () => {
   const actual = require('../prices.json');
-  const claude = (input,output,cache_read,cache_write_5m,cache_write_1h) => ({input,output,cache_read,cache_write_5m,cache_write_1h});
-  const codex = (input,output,cached_input) => ({input,cached_input,output,at_least:true});
+  const fields = {claude:['input','output','cache_read','cache_write_5m','cache_write_1h'], codex:['input','cached_input','output']};
+  // Rates in the order of the fields above; a final true is the at-least marker.
   const expected = {
-    claude:{'claude-opus-5-6':claude(4,20,0.2,5,8), 'claude-sonnet-5-6':claude(2,10,0.1,2.5,4), 'claude-fable-5-2':claude(8,40,0.2,10,16),
-      'claude-opus-4-8':claude(5,25,0.5,6.25,10), 'claude-sonnet-5':claude(2,10,0.2,2.5,4)},
-    codex:{'gpt-6.2-sol':codex(2,10,0.1), 'gpt-6.3-astra':codex(8,40,0.4), 'gpt-6.2-astra':codex(8,40,0.4), 'gpt-6-sol':codex(2,10,0.2)}
+    claude:{
+      'claude-fable-5-2':[8,40,0.2,10,16],
+      'claude-fable-5-1':[10,50,0.25,12.5,20],
+      'claude-opus-5-6':[4,20,0.2,5,8],
+      'claude-opus-5-5':[4,20,0.2,5,8],
+      'claude-opus-5':[5,25,0.5,6.25,10],
+      'claude-opus-4-8':[5,25,0.5,6.25,10],
+      'claude-sonnet-5-6':[2,10,0.1,2.5,4],
+      'claude-sonnet-5-5':[2,10,0.1,2.5,4],
+      'claude-sonnet-5':[2,10,0.2,2.5,4],
+      'claude-haiku-5-5':[0.1,0.5,0.01,0.125,0.2,true],
+      'claude-haiku-4-5':[1,5,0.1,1.25,2]
+    },
+    codex:{
+      'gpt-6.3-astra':[8,0.4,40,true],
+      'gpt-6.2-astra':[8,0.4,40,true],
+      'gpt-6.2-sol':[2,0.1,10,true],
+      'gpt-6.1-sol':[2,0.1,10,true],
+      'gpt-6.1-terra':[1,0.05,5,true],
+      'gpt-6-sol':[2,0.2,10,true],
+      'gpt-6-luna':[0.1,0.01,0.5,true],
+      'gpt-5.6-sol':[5,0.5,30,true],
+      'gpt-5.6-terra':[2,0.2,12,true],
+      'gpt-5.6-luna':[0.2,0.02,1.2,true],
+      'gpt-5.5':[5,0.5,30,true]
+    }
   };
   for (const provider of Object.keys(expected)) {
     assert.equal(actual[provider].as_of, '2026-12-22');
-    for (const [model, rate] of Object.entries(expected[provider]))
+    assert.deepEqual(Object.keys(actual[provider].models).sort(), Object.keys(expected[provider]).sort());
+    for (const [model, values] of Object.entries(expected[provider])) {
+      const rate = Object.fromEntries([...fields[provider], 'at_least'].slice(0, values.length).map((field, i) => [field, values[i]]));
       for (const suffix of ['', '-20261201', '[1m]', '-20261201[1m]'])
         assert.deepEqual(U.priceFor(actual, provider, model + suffix), rate, model + suffix);
+    }
   }
-});
-test('only models with uncertain surcharges carry the at-least marker', () => {
-  const actual = require('../prices.json');
-  for (const provider of ['claude','codex'])
-    for (const [model, rate] of Object.entries(actual[provider].models))
-      assert.equal(rate.at_least, model.startsWith('gpt-6') || model === 'claude-haiku-5-5' ? true : undefined, model);
 });
 const periodNow = new Date('2026-11-30T12:00:00Z');
 const periodDays = {today:'2026-11-30', seven:'2026-11-25', thirty:'2026-11-05'};
@@ -181,6 +195,13 @@ test('missing counts every Claude field and never counts Codex cached input twic
   assert.deepEqual(run({'codex/c':{input:94,cached_input:94}, 'codex/new':{input:5,cached_input:5}}), ['new']);
   assert.deepEqual(run({'claude/m':{input:19,output:19,cache_read:19,cache_write_5m:19,cache_write_1h:19}, 'claude/new':{cache_read:5}}), []);
   assert.deepEqual(run({'claude/m':{input:10}, 'claude/a':{input:1}, 'codex/b':{input:3}, 'claude/c':{input:2}}), ['b','c','a']);
+});
+test('missing joins date and context variants while unpriced keeps them apart', () => {
+  const models = {'claude/foo':{input:1}, 'claude/foo[1m]':{input:2}, 'claude/foo-20261201':{input:3}, 'claude/bar':{input:5}, 'claude/m':{input:100}};
+  const v = U.calculate([{usage:{days:{[periodDays.today]:models}}}], prices, periodNow);
+  // The sum of 6 puts foo before bar; no single variant would.
+  assert.deepEqual(v.missing, {today:['foo','bar'],seven:['foo','bar'],thirty:['foo','bar']});
+  assert.deepEqual(v.unpriced, ['claude/bar','claude/foo-20261201','claude/foo[1m]','claude/foo']);
 });
 test('missing price text shows two names and the remaining count', () => {
   assert.equal(U.missingText(['a']), 'price missing for a');
