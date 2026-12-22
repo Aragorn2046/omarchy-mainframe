@@ -7,6 +7,56 @@ const require = createRequire(import.meta.url);
 const A = require('../lib/agents.js');
 const H = require('../lib/hosts.js');
 const now = Date.parse('2026-11-01T12:00:00Z');
+const creditReading = {remaining_cents:5001, total_cents:9000, expires_at:'2026-11-07', observed_at:'2026-10-31T12:00:00Z'};
+
+test('API credit validation is bounded, independent and allowlisted', () => {
+  const clean = {pool:'claude-1', status:'ok', reading:creditReading};
+  const missing = {pool:'openai-1', status:'sign_in_needed'};
+  const valid = [missing, {...clean, reading:{...creditReading, extra:'ignored'}}, {pool:'claude-2', status:'unknown'}];
+  assert.deepEqual(A.normalizeApiCredits(valid, now), [clean, missing]);
+  assert.deepEqual(A.normalizeApiCredits([clean, missing, clean], now), [clean, missing]);
+  assert.deepEqual(A.normalizeApiCredits([...valid, missing], now), []);
+  for (const reading of [null, {...creditReading, expires_at:'2026-02-29'}, {...creditReading, expires_at:'2026-11-07T10:00:00'},
+    {...creditReading, observed_at:'2026-11-01T13:00:00.001+01:00'}, {...creditReading, observed_at:'2026-11-01T12:00:00.000000001Z'},
+    {...creditReading, remaining_cents:9001}, {...creditReading, remaining_cents:'0'}, {...creditReading, total_cents:100000001}]) {
+    assert.deepEqual(A.normalizeApiCredits([{...clean, reading}, missing], now), [missing]);
+  }
+  assert.deepEqual(A.normalizeApiCredits([{pool:'claude-1', status:'ok'}, missing], now), [missing]);
+  const zero = {...clean, reading:{...creditReading, observed_at:'2026-11-01T13:00+01:00', remaining_cents:0}};
+  assert.deepEqual(A.normalizeApiCredits([zero], now), [zero]);
+});
+
+test('API credit lines retain dates and warnings across freshness and status changes', () => {
+  const row = {pool:'claude-1', status:'ok', reading:creditReading};
+  const shown = 'API 1 · $50.01 / $90.00 · expires soon 2026-11-07';
+  assert.deepEqual(A.apiCreditLine(row, now), {text:shown, tone:'warning'});
+  assert.deepEqual(A.apiCreditLine({...row, status:'sign_in_needed'}, now + 1),
+    {text:shown + ' · old · sign-in needed', tone:'warning'});
+  const expiry = Date.parse('2026-11-08T00:00:00Z');
+  assert.equal(A.apiCreditLine(row, expiry - 1).tone, 'warning');
+  assert.match(A.apiCreditLine(row, expiry).text, /expired 2026-11-07 · old/);
+  const overWeek = {...row, reading:{...creditReading, expires_at:'2026-11-08T13:00:00+01:00'}};
+  assert.equal(A.apiCreditLine(overWeek, now - 1).tone, 'normal');
+  assert.equal(A.apiCreditLine(overWeek, now).tone, 'warning');
+  assert.equal(A.apiCreditLine({...row, reading:{...creditReading, remaining_cents:5000}}, now).tone, 'normal');
+  assert.deepEqual(A.apiCreditLine({pool:'openai-1', status:'unavailable'}, now), {text:'API · unavailable', tone:'muted'});
+});
+
+test('API credit refresh keeps the last reading across failures of the same source', () => {
+  const row = {pool:'claude-1', status:'ok', reading:creditReading};
+  const local = {source:'local', status:'missing'};
+  const peer = {source:'ssh:peer', status:'unavailable'};
+  let state = A.apiCreditsAfterRead({source:null, rows:[]}, local, now);
+  assert.deepEqual(state.rows, []);
+  state = A.apiCreditsAfterRead(state, {...peer, status:'ok', api_credits:[row]}, now);
+  assert.deepEqual(state.rows, [row]);
+  state = A.apiCreditsAfterRead(state, peer, now + 86400000);
+  assert.deepEqual(state.rows, [{...row, status:'unavailable'}]);
+  assert.match(A.apiCreditLine(state.rows[0], now + 86400000).text, /old · unavailable/);
+  assert.deepEqual(A.apiCreditsAfterRead(state, {...peer, source:'ssh:new'}, now).rows,
+    ['claude-1','claude-2','openai-1'].map(pool => ({pool, status:'unavailable'})));
+  assert.deepEqual(A.apiCreditsAfterRead(state, local, now).rows, []);
+});
 test('account activity refresh uses a minute clock and clears hidden status', () => {
   const shell = readFileSync(new URL('../shell.qml', import.meta.url), 'utf8');
   const block = shell.match(/readonly property var fleetAccountActivity: \{([\s\S]*?)\n  \}/)[1];

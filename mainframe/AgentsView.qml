@@ -11,6 +11,7 @@ Item {
   property alias flick: scrollView
   property var rows: []
   property var jevData: null
+  property var apiCredits: []
   property var fleetLiveAgents: ({total:0, reporting:0, hostsTotal:0, hosts:[], accounts:[]})
   function liveAge(seconds) { if (seconds == null) return '—'; var m = Math.floor(seconds / 60), h = Math.floor(m / 60); return h ? h + 'h ' + (m % 60) + 'm' : m ? m + 'm' : Math.floor(seconds) + 's' }
   function liveMemory(bytes) { return bytes == null ? '—' : (bytes / 1048576).toFixed(0) + ' MB' }
@@ -25,12 +26,14 @@ Item {
       limits:[{label:'Month to date · ' + (jevData.scope || '0 OF 0 MACHINES'), percent:jevData.percent, level:jevData.level, reset:reset}], activity:[], models:[]}
   }
   readonly property var displayRows: Agents.fold(rows)
-  readonly property var sectionData: Agents.sections(displayRows.concat(jevRow ? [jevRow] : []))
+  readonly property var creditRows: Agents.normalizeApiCredits(apiCredits, Date.now())
+  readonly property var sectionData: Agents.sections(displayRows.concat(jevRow ? [jevRow] : []), creditRows)
   property double geminiClock: Date.now()
   onVisibleChanged: if (visible) geminiClock = Date.now()
   Timer {
     interval: 60000 - root.geminiClock % 60000; repeat: true
-    running: root.visible && root.displayRows.some(function(row) { return !!row.geminiPlan })
+    running: root.visible && (root.creditRows.some(function(row) { return !!row.reading }) ||
+      root.displayRows.some(function(row) { return !!row.geminiPlan }))
     onRunningChanged: if (running) root.geminiClock = Date.now()
     onTriggered: root.geminiClock = Date.now()
   }
@@ -111,7 +114,7 @@ Item {
       Text { textFormat: Text.PlainText; text: root.status; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 12 }
 
     }
-    Text { objectName: 'agents-empty'; textFormat: Text.PlainText; visible: root.displayRows.length === 0 && !root.jevRow; text: 'No agent usage reports yet.'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 13 }
+    Text { objectName: 'agents-empty'; textFormat: Text.PlainText; visible: root.sectionData.length === 0; text: 'No agent usage reports yet.'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 13 }
     Flickable {
       id: scrollView
       Layout.fillWidth: true; Layout.fillHeight: true; clip: true
@@ -227,7 +230,7 @@ Item {
                     }
                     Text { textFormat: Text.PlainText; visible: !!card.modelData.broken; text: "Can't read this report"; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 12 }
                     Text {
-                      objectName: 'agents-report-age'; textFormat: Text.PlainText; visible: !card.modelData.broken
+                      objectName: 'agents-report-age'; textFormat: Text.PlainText; visible: !card.modelData.broken && card.modelData.kind !== 'api-credits'
                       Layout.fillWidth: !!card.gemini; wrapMode: card.gemini ? Text.Wrap : Text.NoWrap
                       text: card.gemini ? card.gemini.age + (card.gemini.stale ? ' · stale' : '') + (card.gemini.partial ? ' · partial' : '') : card.modelData.age || ''
                       color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11
@@ -266,6 +269,18 @@ Item {
                       Text { objectName: 'agents-paid-allowance'; textFormat: Text.PlainText; text: paidRow.paid ? paidRow.paid.text : ''; color: !paidRow.paid || paidRow.paid.muted ? root.mutedInk : paidRow.paid.critical ? root.critical : root.ink; font.family: 'monospace'; font.pixelSize: 11; Layout.fillWidth: true; wrapMode: Text.Wrap }
                       Meter { objectName: 'agents-paid-meter'; visible: !!paidRow.paid && paidRow.paid.fraction !== null; fraction: paidRow.paid && paidRow.paid.fraction !== null ? paidRow.paid.fraction : 0; cyberStyle: root.cyberStyle; Layout.fillWidth: true; implicitHeight: 6; fill: !paidRow.paid || paidRow.paid.muted ? root.mutedInk : paidRow.paid.critical ? root.critical : root.accent; track: root.track; critical: !!paidRow.paid && paidRow.paid.critical; warningInk: root.ink }
                       Text { objectName: 'agents-paid-reset'; visible: text !== ''; textFormat: Text.PlainText; text: paidRow.paid ? paidRow.paid.reset : ''; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; Layout.fillWidth: true; wrapMode: Text.Wrap }
+                    }
+                    Repeater {
+                      objectName: 'agents-api-credits-repeater'
+                      model: card.index === 0 ? (section.modelData.credits || []) : []
+                      delegate: Text {
+                        required property var modelData
+                        readonly property var line: Agents.apiCreditLine(modelData, root.geminiClock)
+                        objectName: 'agents-api-credit'; textFormat: Text.PlainText; text: line.text
+                        color: line.tone === 'warning' ? root.warning : line.tone === 'muted' ? root.mutedInk : root.ink
+                        Layout.fillWidth: true; Layout.minimumWidth: 0; wrapMode: Text.Wrap
+                        font.family: 'monospace'; font.pixelSize: 11
+                      }
                     }
                     Text { objectName: 'agents-meter-reports'; textFormat: Text.PlainText; visible: !!(card.modelData.alsoReportedAs && card.modelData.alsoReportedAs.length); Layout.fillWidth: true; text: 'Same meter also reported by ' + root.reportText(card.modelData.alsoReportedAs); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
                     Text { objectName: 'agents-meter-folded'; textFormat: Text.PlainText; visible: !!card.modelData.meterFoldedInto; Layout.fillWidth: true; text: (card.modelData.meterFoldedLabels || []).join(', ') + ': same meter as ' + (card.modelData.meterFoldedInto || '') + ' (shown there)'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }

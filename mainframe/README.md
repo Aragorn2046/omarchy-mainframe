@@ -79,6 +79,12 @@ Settings offers Classic (the default) and Cyberpunk. Cyberpunk uses the active t
 - **Pulsing status dots:** pulse status indicators.
 - **Boot sequence:** short, skippable opening sequence.
 
+## API credits
+
+Agents reads the display cache at `~/.cache/mainframe/api-credits-display.json` by default. The cache belongs to the login user and needs mode `0600` or `0400`.
+
+To read the cache from an existing Mainframe SSH host, set `"apiCreditsHost": "credit-source"` in `$XDG_CONFIG_HOME/mainframe/settings.json` (default `~/.config/mainframe/settings.json`). Use the exact `ssh` value from `hosts.json`. The host needs Python 3, non-interactive SSH login and a saved host key. Agents checks the source on opening, every minute while visible and on manual refresh. A failed connection keeps the latest reading from that source for the open session and marks it unavailable.
+
 ## Checks
 
 ```sh
