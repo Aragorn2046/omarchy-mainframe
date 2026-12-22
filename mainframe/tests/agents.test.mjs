@@ -405,6 +405,30 @@ test('known model names stay readable and every other model text keeps the filte
   assert.equal(A.safeHelp('gemini-3.8-flash-high'), '[redacted]');
 });
 
+test('a model row hides each short text that the filter hides', () => {
+  const show = name => A.parse(JSON.stringify({id:'x', modelUsage:{[name]:{inputTokens:1}}}), 'x', now).models[0].name;
+  const families = ['claude', 'gpt', 'gemini', 'grok', 'codex', 'o3'];
+  const prefixes = ['sk', 'pk', 'hf', 'ghp', 'gho', 'xai', 'aiza', 'eyj'];
+  const texts = families.flatMap(family => prefixes.flatMap(prefix =>
+    ['abc', 'abcdefgh', 'abcdefghijkl'].map(tail => family + '-' + prefix + '-' + tail)));
+  texts.push('gpt-6.sk-abc', 'gpt-aizaabcd', 'gpt-eyjabcd', 'gpt-6.eyjabcd');
+  let short = 0;
+  for (const text of texts) {
+    const filtered = A.safeHelp(text);
+    if (text.length < 20 && filtered !== text) short++;
+    // Long texts with a credential prefix go through the filter too.
+    assert.equal(show(text), filtered, text);
+  }
+  assert.ok(short >= 40, String(short));
+  for (const text of ['gemini-sk-abc', 'claude-sk-abcdefgh', 'gpt-pk-abcdefgh', 'grok-xai-abcdefgh', 'claude-hf-abcdefgh', 'gpt-ghp-abcdefgh'])
+    assert.match(show(text), /\[redacted\]/, text);
+  // A long part that mixes letters and digits is not a model word. A date or a word is.
+  for (const text of ['gemini-flash-a1b2c3d4e5f6', 'gpt-large-preview-abcdefg1', 'claude-large-1.2.3.4a5b'])
+    assert.equal(show(text), '[redacted]', text);
+  for (const text of ['claude-haiku-5-5-20260101', 'gemini-large-abcdefgh-high', 'gpt-large-preview-abcdef1', 'gpt-task-desk-large-high'])
+    assert.equal(show(text), text);
+});
+
 test('fails closed when targeted redaction leaves a credential pattern', () => {
   for (const secret of [
     'key_abcdefgh', 'token-abcdefgh', 'sk_abcdefgh', 'pk-abcdefgh',
@@ -734,6 +758,17 @@ test('Agents view keeps one canonical Gemini card and leaves source records and 
 test('the Gemini plan card keeps its name next to another card named Gemini', () => {
   const other = A.parse('{"id":"gemini-api-plan","name":"Gemini","provider":"gemini","todayTotalTokens":42}', 'gemini.json', fleetNow);
   assert.deepEqual(A.fold([fleetCard(), other]).map(card => card.name).sort(), ['Gemini', 'Gemini (gemini-api-plan)']);
+});
+
+test('a card with the same ID and name gets its ID as a suffix only next to the plan card', () => {
+  const twin = {id:'Gemini-Twin', name:'Gemini', limits:[]};
+  const same = {id:'gemini', name:'Gemini', limits:[]};
+  const names = cards => A.fold(cards).map(card => card.name).sort();
+  // A synthetic plan name: foldGemini merges the ID "gemini" before the suffix step.
+  assert.deepEqual(names([{...fleetCard(), name:'Grok'}, {id:'grok', name:'Grok', limits:[]}]), ['Grok', 'Grok (grok)']);
+  assert.deepEqual(names([{id:'grok', name:'Grok', limits:[]}, {id:'other-grok', name:'Grok', limits:[]}]), ['Grok', 'Grok (other-grok)']);
+  assert.deepEqual(names([fleetCard(), twin]), ['Gemini', 'Gemini (Gemini-Twin)']);
+  assert.deepEqual(names([fleetCard(), same]), ['Gemini']);
 });
 
 test('shared stats links to the Gemini plan by its configured name show the card name', () => {

@@ -55,10 +55,12 @@ function safeHelp(text) {
   if (/\bBearer\s+\S+|\b(?:ghp|github_pat|hf|sk|pk|key|token)[_-][A-Za-z0-9_-]{8,}|\b[A-Za-z0-9_-]{24,}\b|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|[?&](?:token|key|password|secret|credential|auth)=|\b(?:bearer|token|api[_ -]?key|secret|password)\s*[:=]\s*\S+|\b(?:sk|pk|key|token)[_-][A-Za-z0-9_-]{8,}|\b[a-z][a-z0-9+.-]*:\/\/[^\s/@]+@|\b[^\s/:@]+:[^\s/@]+@|\b(?:hf_|pk_|sk-|xai-|ghp_|gho_|github_pat_|AIza|eyJ)[A-Za-z0-9+\/_=.-]*|[A-Za-z0-9+\/_=.-]{20,}/i.test(text)) return '[redacted]';
   return text.slice(0, 200);
 }
-// safeHelp hides long model names. Keep a known family with short lower-case parts;
-// a longer part, a secret word or a UUID start can be a secret, so that text goes through the filter.
+// safeHelp hides long model names. Remove only that length rule, for a known family with short lower-case parts.
+// A secret word, a UUID start, a credential prefix or a long part that mixes letters and digits keeps the filter.
 function modelName(text) {
   if (typeof text !== 'string' || /key|token|secret|password|credential|auth|[0-9a-f]{8}-[0-9a-f]{4}-/i.test(text)) return safeHelp(text);
+  if (/\b(?:(?:sk|pk|hf|ghp|gho|xai)\b|aiza|eyj)/i.test(text)) return safeHelp(text);
+  if (text.split('-').some(function(part) { return part.length >= 8 && /[a-z]/i.test(part) && /[0-9]/.test(part); })) return safeHelp(text);
   return text.length <= 64 && /^(?:claude|gpt|gemini|grok|codex|o\d)(?:-[a-z0-9.]{1,12})+$/.test(text) ? text : safeHelp(text);
 }
 function activity(days, now) {
@@ -513,8 +515,9 @@ function fold(items) {
     var name = String(entry.card.name || '');
     var duplicates = kept.filter(function(other) { return String(other.card.name || '').toLowerCase() === name.toLowerCase(); });
     entry.name = name;
-    // The plan card keeps its plain name; the other card gets its ID as a suffix.
-    if (duplicates.length > 1 && !entry.card.geminiPlan && entry.card.id && String(entry.card.id).toLowerCase() !== name.toLowerCase()) entry.name += ' (' + entry.card.id + ')';
+    var besidePlan = duplicates.some(function(other) { return other.card.geminiPlan; });
+    // The plan card keeps its plain name; each other card gets its ID as a suffix, also when the ID is the same as the name.
+    if (duplicates.length > 1 && !entry.card.geminiPlan && entry.card.id && (besidePlan || String(entry.card.id).toLowerCase() !== name.toLowerCase())) entry.name += ' (' + entry.card.id + ')';
   });
   return kept.map(function(entry) {
     var card = entry.card, primary = entry.primary, result = card;
