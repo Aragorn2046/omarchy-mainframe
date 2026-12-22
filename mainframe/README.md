@@ -87,6 +87,8 @@ To show the same balances on another computer, copy the file there with the same
 
 Agents checks the file on opening, every minute while visible and on manual refresh. It displays only readings from the current valid cache and marks readings older than 24 hours as old, with the UTC date of the reading. A missing cache or an empty list (`[]`) hides the API credit rows. A failed read clears the amounts and marks the credits unavailable.
 
+The `apiCreditAccounts` setting in `settings.json` is the only way to put a balance on an account card. It maps the pools `claude-1`, `claude-2` and `openai-1` to usage card `id` values, for example `{"apiCreditAccounts": {"claude-1": "acct-a", "claude-2": "acct-b"}}`. An `id` has 1 to 64 lowercase letters, digits or hyphens; other entries are ignored. A balance appears on an account card only if that card comes from Mainframe's own account record: the file `<id>.json` in `~/.cache/mainframe/agents` (or `$XDG_CACHE_HOME/mainframe/agents`), with the mapped `id` and the balance's provider. The card keeps its balance when newer data from Omarchy's usage records is merged into it. Other cards, such as unmerged Omarchy records or automatically found accounts, never own a balance, even if they show the same `id`. Every other balance, including one without a mapping, appears on the provider's separate "API credits" card.
+
 ## Checks
 
 ```sh

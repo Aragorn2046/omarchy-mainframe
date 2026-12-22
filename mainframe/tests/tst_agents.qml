@@ -23,6 +23,7 @@ TestCase {
   function init() {
     view.jevData = null
     view.apiCredits = []
+    view.apiCreditAccounts = ({})
     view.fleetLiveAgents = {total:0, reporting:0, hostsTotal:0, hosts:[], accounts:[]}
     view.cyberStyle = null
     view.expandedHosts = ({})
@@ -35,6 +36,7 @@ TestCase {
     view.geminiClock = Date.now()
     view.jevData = null
     view.apiCredits = []
+    view.apiCreditAccounts = ({})
     view.fleetLiveAgents = {total:0, reporting:0, hostsTotal:0, hosts:[], accounts:[]}
     testCase.width = 900
     view.rows = []
@@ -79,10 +81,11 @@ TestCase {
     var expiry = new Date(now + 3 * 86400000).toISOString().slice(0, 10)
     testCase.width = 220
     view.rows = [
-      {name:'Alpha', provider:'claude', limits:[{label:'Weekly', percent:35}],
+      {id:'acct-a', usageId:'acct-a', name:'Alpha', provider:'claude', limits:[{label:'Weekly', percent:35}],
        paidAllowance:{text:'Paid allowance', fraction:null, critical:false, muted:false, reset:''}},
       {name:'Beta', provider:'anthropic', limits:[]}
     ]
+    view.apiCreditAccounts = {'claude-1':'acct-a', 'claude-2':'acct-a'}
     view.apiCredits = [
       {pool:'openai-1', status:'sign_in_needed'},
       {pool:'claude-1', status:'ok', reading:{remaining_cents:5101, total_cents:9200, expires_at:expiry, observed_at:oldReading}},
@@ -111,6 +114,33 @@ TestCase {
     tryVerify(function() { return agentCards().length === 2 && view.checkLayout() === 0 })
     compare(view.sectionData.map(function(section) { return section.heading }).join(', '), 'Anthropic, OpenAI')
     verify(!findChild(view, 'agents-empty').visible)
+  }
+  function creditTexts(name) {
+    var card = agentCard(name), texts = []
+    if (!card) return 'no card'
+    var credits = findChild(card, 'agents-api-credits-repeater')
+    for (var i = 0; i < credits.count; i++) texts.push(credits.itemAt(i).text)
+    return texts.join(', ')
+  }
+  function test_api_credits_follow_their_account_data() {
+    var one = 'API 1 · unavailable', two = 'API 2 · unavailable', both = one + ', ' + two
+    var mapped = {'claude-1':'acct-b', 'claude-2':'acct-a'}
+    return [
+      {tag:'both mapped', ids:['acct-a', 'acct-b'], mapping:mapped, a:two, b:one, separate:'no card'},
+      {tag:'one mapped card hidden', ids:['acct-a'], mapping:mapped, a:two, b:'no card', separate:one},
+      {tag:'two accounts without mapping', ids:['acct-a', 'acct-b'], mapping:{}, a:'', b:'', separate:both},
+      {tag:'one account without mapping', ids:['acct-a'], mapping:{}, a:'', b:'no card', separate:both},
+      {tag:'bad mapping values', ids:['acct-a', 'acct-b'], mapping:{'claude-1':5, 'claude-2':null}, a:'', b:'', separate:both}
+    ]
+  }
+  function test_api_credits_follow_their_account(data) {
+    view.rows = data.ids.map(function(id) { return {id:id, usageId:id, name:id, provider:'claude', limits:[]} })
+    view.apiCredits = [{pool:'claude-1', status:'unavailable'}, {pool:'claude-2', status:'unavailable'}]
+    view.apiCreditAccounts = data.mapping
+    tryVerify(function() { return view.checkLayout() === 0 })
+    compare(creditTexts('acct-a'), data.a)
+    compare(creditTexts('acct-b'), data.b)
+    compare(creditTexts('API credits'), data.separate)
   }
   function test_api_credits_refresh_clock_while_timer_is_running() {
     var now = Date.now()

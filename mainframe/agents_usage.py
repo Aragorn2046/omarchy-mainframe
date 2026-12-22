@@ -178,7 +178,14 @@ for item in records:
             item['raw'] = ''
             parsed.append(None)
             continue
-        record = item.pop('_child') if '_child' in item else json.loads(item['raw'])
+        automatic = '_child' in item
+        record = item.pop('_child') if automatic else json.loads(item['raw'])
+        # Only Mainframe's own file <id>.json owns that account. File names are
+        # unique, so no two records can have the same owner.
+        if item.get('mainframe') and not automatic and isinstance(record, dict):
+            ident = record.get('id')
+            if isinstance(ident, str) and item['file'] == ident + '.json':
+                item['account'] = ident
         if item.get('mainframe') and isinstance(record, dict) and isinstance(record.get('automaticAccounts'), list):
             for child in record['automaticAccounts'][:32]:
                 key = child.get('id') if isinstance(child, dict) else None
@@ -390,6 +397,9 @@ for group in groups.values():
         if owned:
             winner = max(owned, key=plan_freshness)
     item = records[winner].copy()
+    # A Mainframe record is always first in its group, and the only one there.
+    if 'account' in records[group[0]]:
+        item['account'] = records[group[0]]['account']
     raw = parsed[winner].copy() if isinstance(parsed[winner], dict) else None
     configured = [i for i in group if records[i].get('mainframe') and identities[i] is not None]
     if configured and not item.get('mainframe'):

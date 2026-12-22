@@ -12,6 +12,7 @@ Item {
   property var rows: []
   property var jevData: null
   property var apiCredits: []
+  property var apiCreditAccounts: ({})
   property var fleetLiveAgents: ({total:0, reporting:0, hostsTotal:0, hosts:[], accounts:[]})
   function liveAge(seconds) { if (seconds == null) return '—'; var m = Math.floor(seconds / 60), h = Math.floor(m / 60); return h ? h + 'h ' + (m % 60) + 'm' : m ? m + 'm' : Math.floor(seconds) + 's' }
   function liveMemory(bytes) { return bytes == null ? '—' : (bytes / 1048576).toFixed(0) + ' MB' }
@@ -27,7 +28,7 @@ Item {
   }
   readonly property var displayRows: Agents.fold(rows)
   readonly property var creditRows: Agents.normalizeApiCredits(apiCredits, Date.now())
-  readonly property var sectionData: Agents.sections(displayRows.concat(jevRow ? [jevRow] : []), creditRows)
+  readonly property var sectionData: Agents.sections(displayRows.concat(jevRow ? [jevRow] : []), creditRows, apiCreditAccounts)
   property double geminiClock: Date.now()
   onVisibleChanged: if (visible) geminiClock = Date.now()
   onApiCreditsChanged: geminiClock = Date.now()
@@ -273,7 +274,7 @@ Item {
                     }
                     Repeater {
                       objectName: 'agents-api-credits-repeater'
-                      model: card.index === 0 ? (section.modelData.credits || []) : []
+                      model: (section.modelData.credits || [])[card.index] || []
                       delegate: Text {
                         required property var modelData
                         readonly property var line: Agents.apiCreditLine(modelData, root.geminiClock)

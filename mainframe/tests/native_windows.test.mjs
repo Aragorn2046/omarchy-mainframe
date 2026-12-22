@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {readFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 const require = createRequire(import.meta.url);
 const H = require('../lib/hosts.js');
 const M = require('../lib/metrics.js');
@@ -43,7 +44,7 @@ test('JavaScript and Python skip the same invalid host entries', () => {
   const input = JSON.stringify({hosts:entries});
   const result = spawnSync('python3', ['-c',
     'import importlib.util,json,sys; s=importlib.util.spec_from_file_location("cfg",sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); p,raw,n=m.parsed_hosts(json.loads(sys.argv[2])); print(json.dumps({"aliases":[h["ssh"] for h in p["hosts"]],"dropped":n}))',
-    new URL('../config_manager.py', import.meta.url).pathname, input], {encoding:'utf8',timeout:5000,stdio:['ignore','pipe','pipe']});
+    fileURLToPath(new URL('../config_manager.py', import.meta.url)), input], {encoding:'utf8',timeout:5000,stdio:['ignore','pipe','pipe']});
   assert.equal(result.status, 0, result.stderr);
   const python = JSON.parse(result.stdout), js = H.parseHosts(input);
   assert.deepEqual(python.aliases, js.hosts.map(item => item.ssh));

@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 const require = createRequire(import.meta.url);
 const A = require('../lib/agents.js');
@@ -44,6 +48,121 @@ test('API credit lines retain dates and warnings across freshness and status cha
   assert.equal(A.apiCreditLine({...row, reading:{...creditReading, remaining_cents:5000}}, now).tone, 'normal');
   assert.deepEqual(A.apiCreditLine({pool:'openai-1', status:'unavailable'}, now), {text:'API · unavailable', tone:'muted'});
   assert.deepEqual(A.apiCreditLine(row, Date.parse(creditReading.observed_at) - 1), {text:'API 1 · unavailable', tone:'muted'});
+});
+
+function creditPlacement(ids, mapping) {
+  const cards = ids.map(id => A.parse(JSON.stringify({id, name:id, provider:'claude'}), id + '.json', now, id));
+  const rows = ['claude-1', 'claude-2'].map(pool => ({pool, status:'unavailable'}));
+  const [section] = A.sections(cards, rows, mapping);
+  assert.equal(section.credits.length, section.cards.length);
+  return section.cards.map((card, index) => [card.usageId || card.kind, section.credits[index].map(row => row.pool)]);
+}
+
+test('API credits are placed only on their own account card', () => {
+  const mapped = {'claude-1':'acct-b', 'claude-2':'acct-a'};
+  const separate = ['api-credits', ['claude-1', 'claude-2']];
+  assert.deepEqual(creditPlacement(['acct-a', 'acct-b'], mapped), [['acct-a', ['claude-2']], ['acct-b', ['claude-1']]]);
+  assert.deepEqual(creditPlacement(['acct-a'], mapped), [['acct-a', ['claude-2']], ['api-credits', ['claude-1']]]);
+  assert.deepEqual(creditPlacement(['acct-a', 'acct-c'], mapped),
+    [['acct-a', ['claude-2']], ['acct-c', []], ['api-credits', ['claude-1']]]);
+  assert.deepEqual(creditPlacement(['acct-a', 'acct-b']), [['acct-a', []], ['acct-b', []], separate]);
+  assert.deepEqual(creditPlacement(['acct-a']), [['acct-a', []], separate]);
+  assert.deepEqual(creditPlacement([], mapped), [separate]);
+  for (const bad of [null, [], {'claude-1':5, 'claude-2':null}, {'claude-1':'', other:'acct-a'}])
+    assert.deepEqual(creditPlacement(['acct-a', 'acct-b'], bad), [['acct-a', []], ['acct-b', []], separate]);
+  const long = 'acct-with-a-long-identifier-1';
+  assert.deepEqual(creditPlacement([long, 'acct-a'], {'claude-1':long, 'claude-2':'acct-a'}),
+    [[long, ['claude-1']], ['acct-a', ['claude-2']]], 'display redaction does not break the match');
+});
+
+test('API credits go on the separate card when two cards have the mapped id', () => {
+  assert.deepEqual(creditPlacement(['acct-a', 'acct-a', 'acct-b'], {'claude-1':'acct-a', 'claude-2':'acct-b'}),
+    [['acct-a', []], ['acct-a', []], ['acct-b', ['claude-2']], ['api-credits', ['claude-1']]]);
+});
+
+test('API credits do not move to the remaining card when an account disappears', () => {
+  const mapping = {'claude-1':'acct-a'};
+  assert.deepEqual(creditPlacement(['acct-a', 'acct-b'], mapping),
+    [['acct-a', ['claude-1']], ['acct-b', []], ['api-credits', ['claude-2']]]);
+  assert.deepEqual(creditPlacement(['acct-a'], mapping), [['acct-a', ['claude-1']], ['api-credits', ['claude-2']]]);
+  assert.deepEqual(creditPlacement(['acct-b'], mapping), [['acct-b', []], ['api-credits', ['claude-1', 'claude-2']]]);
+});
+
+test('only a real string id can own an API credit balance', () => {
+  const rows = [{pool:'claude-1', status:'unavailable'}];
+  for (const [id, mapped] of [[['acct-a'], 'acct-a'], [{toString:() => 'acct-a'}, 'acct-a'], [5, '5']]) {
+    const card = A.parse(JSON.stringify({id:mapped, name:'Bad id', provider:'claude'}), mapped + '.json', now, id);
+    assert.equal(card.usageId, '');
+    for (const candidate of [card, {...card, id:mapped}]) {
+      const [section] = A.sections([candidate], rows, {'claude-1':mapped});
+      assert.deepEqual(section.cards.map((item, index) => [item.name, section.credits[index].length]), [['Bad id', 0], ['API credits', 1]]);
+    }
+  }
+});
+
+test('only the record with an owner from the reader owns an API credit balance', () => {
+  const rows = [{pool:'claude-1', status:'unavailable'}];
+  const card = (name, account, file = 'acct-a.json') => A.parse(JSON.stringify({id:'acct-a', name, provider:'claude'}), file, now, account);
+  const owner = cards => {
+    const [section] = A.sections(A.fold(A.visible(cards, true)), rows, {'claude-1':'acct-a'});
+    return section.cards.filter((_, index) => section.credits[index].length).map(item => item.rawName || item.name);
+  };
+  const real = card('Real', 'acct-a'), outside = card('Outside');
+  assert.equal(real.usageId, 'acct-a');
+  assert.deepEqual(owner([real, outside]), ['Real']);
+  assert.deepEqual(owner([outside, real]), ['Real']);
+  assert.deepEqual(owner([outside]), ['API credits']);
+  // The Omarchy file name of a merged record does not matter.
+  assert.deepEqual(owner([card('Merged', 'acct-a', 'claude.json')]), ['Merged']);
+  for (const account of [undefined, null, true, '', 'ACCT-A', 'acct-a.json', 'acct-a\n', 'a'.repeat(65)]) {
+    const other = card('Other', account);
+    assert.equal(other.usageId, '');
+    assert.deepEqual(owner([other]), ['API credits']);
+  }
+  const shell = readFileSync(new URL('../shell.qml', import.meta.url), 'utf8');
+  assert.match(shell, /Agents\.parse\(files\[i\]\.raw, files\[i\]\.file, now, files\[i\]\.account\)/);
+});
+
+test('folding never gives a card the API credit balance of another id', () => {
+  const rows = [{pool:'openai-1', status:'unavailable'}];
+  const make = (id, own, percents) => A.parse(JSON.stringify({id, name:'OpenAI ' + (own ? 'own' : 'other'), provider:'openai',
+    updatedAt:new Date(now).toISOString(), limitsFetchedAt:now, hasLocalStats:false,
+    limits:percents.map((percent, index) => ({label:'Limit ' + index, percent, resetsAt:'2026-11-03T10:20:30.123Z'}))}), id + '.json', now, own ? id : undefined);
+  for (const [otherId, otherOwn] of [['acct-a', false], ['acct-b', false], ['acct-b', true]])
+    for (const ownWins of [true, false]) {
+      const own = make('acct-a', true, ownWins ? [31.527, 12.345] : [31.527]);
+      const other = make(otherId, otherOwn, ownWins ? [31.527] : [31.527, 12.345]);
+      for (const order of [[own, other], [other, own]]) {
+        const cards = A.fold(order);
+        assert.equal(cards.length, 1, 'the two rows fold into one card');
+        assert.equal(cards[0].usageId, (ownWins ? own : other).usageId);
+        const [section] = A.sections(cards, rows, {'openai-1':'acct-a'});
+        const holder = section.cards[section.credits.findIndex(list => list.length)];
+        assert.equal(holder.usageId || holder.kind, ownWins ? 'acct-a' : 'api-credits');
+      }
+    }
+});
+
+test('bad API credit mappings are ignored without blocking other settings', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mainframe-credits-'));
+  try {
+    mkdirSync(join(root, 'mainframe'));
+    const read = apiCreditAccounts => {
+      writeFileSync(join(root, 'mainframe', 'settings.json'), JSON.stringify({overviewView:'agents', apiCreditAccounts}));
+      const run = spawnSync('python3', [fileURLToPath(new URL('../config_manager.py', import.meta.url)), 'read'],
+        {encoding:'utf8', env:{...process.env, XDG_CONFIG_HOME:root, XDG_CACHE_HOME:root, XDG_STATE_HOME:join(root, 'state')}});
+      assert.equal(run.status, 0, run.stderr);
+      const data = JSON.parse(run.stdout);
+      assert.deepEqual(data.errors, {});
+      assert.equal(data.settings.overviewView, 'agents');
+      return data.settings.apiCreditAccounts;
+    };
+    const longest = 'a'.repeat(64);
+    assert.deepEqual(read({'claude-1':'acct-a', 'claude-2':longest, other:'acct-b'}), {'claude-1':'acct-a', 'claude-2':longest});
+    for (const bad of ['', 'a'.repeat(65), 'Acct', 'acct_a', 'acct-a\n', 5, null, ['acct-a']])
+      assert.deepEqual(read({'claude-1':bad, 'openai-1':'acct-c'}), {'openai-1':'acct-c'});
+    for (const bad of [null, [], 'acct-a', 5]) assert.deepEqual(read(bad), {});
+  } finally { rmSync(root, {recursive:true, force:true}); }
 });
 
 test('API credit refresh shows fresh and old readings from the current cache', () => {

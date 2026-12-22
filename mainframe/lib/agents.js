@@ -234,7 +234,7 @@ function paidAllowance(d, now) {
   return {text:text + (stale ? ' · Last known' : ''), fraction:fraction, critical:critical && !stale,
     muted:stale || state === 'off' || state === 'none', reset:isFinite(resetAt) ? 'Reset ' + new Date(resetAt).toLocaleString() : ''};
 }
-function parse(text, filename, now) {
+function parse(text, filename, now, account) {
   var legacyFile = legacyGeminiId(String(filename || '').replace(/\.json$/i, ''));
   var d; try { d = JSON.parse(text); if (!d || typeof d !== 'object' || Array.isArray(d)) throw 0; }
   catch (e) { return { name: safeHelp(filename) || 'Agent', legacyGemini:legacyFile, unavailable: true, broken: true, age: '', stale: false, limits: [], models: [], activity: [] }; }
@@ -294,6 +294,9 @@ function parse(text, filename, now) {
     accountKeys:Array.isArray(d.accountKeys) ? d.accountKeys.filter(function(key) { return typeof key === 'string' && /^(claude|codex):(id|email|dir):[0-9a-f]{16}$/.test(key); }).slice(0, 8) : [],
     accountKeysStatus:['ok', 'no-identity', 'identity-too-large', 'identity-unreadable'].indexOf(d.accountKeysStatus) >= 0 ? d.accountKeysStatus : '',
     category:category(d), showLocalStats:!canonicalGemini && (d.hasLocalStats !== false || !!hasToday || !!reportedStats),
+    // Unredacted ID for matching settings only; never display it. The owner comes
+    // from agents_usage.py, never from the record itself.
+    usageId:typeof account === 'string' && /^[a-z0-9-]{1,64}$/.test(account) ? account : '',
     id:safeHelp(d.id), provider:safeHelp(d.provider), dir:safeHelp(d.dir), updatedAt:d.updatedAt || '', unavailable:unavailable && !paid,
     name:canonicalGemini ? 'Gemini Team Premium' : displayName(d) || safeHelp(d.id) || safeHelp(filename) || 'Agent',
     rawName:safeHelp(d.name), tier:safeHelp(d.tierLabel), broken:false, age:updated.text, stale:updated.stale,
@@ -608,10 +611,10 @@ function apiCreditLine(row, now) {
   if (status !== 'ok') parts.push(status === 'sign_in_needed' ? 'sign-in needed' : 'unavailable');
   return {text:parts.join(' · '), tone:warned ? 'warning' : muted ? 'muted' : 'normal'};
 }
-function sections(items, apiCredits) {
+function sections(items, apiCredits, creditAccounts) {
   var labels = [['anthropic','Anthropic'],['openai','OpenAI'],['xai','xAI'],['google','Google'],['other','Other']];
   function rank(card) {
-    if (apiBilling(card)) return 2;
+    if (card.kind === 'api-credits' || apiBilling(card)) return 2;
     return card.paidAllowance && !(card.limits || []).length ? 1 : 0;
   }
   return labels.map(function(pair) {
@@ -619,11 +622,19 @@ function sections(items, apiCredits) {
     var credits = (apiCredits || []).filter(function(row) {
       return apiCreditProviders[apiCreditPools.indexOf(row.pool)] === pair[0];
     });
-    if (!cards.length && credits.length) cards.push({kind:'api-credits', name:'API credits'});
+    var separate = {kind:'api-credits', name:'API credits'};
+    var owners = credits.map(function(row) {
+      var id = (creditAccounts || {})[row.pool];
+      // Only a mapping with exactly one matching card names the owner of a balance.
+      var matches = typeof id === 'string' && id ? cards.filter(function(card) { return card.usageId === id; }) : [];
+      return matches.length === 1 ? matches[0] : separate;
+    });
+    if (owners.indexOf(separate) >= 0) cards.push(separate);
     cards.sort(function(a,b) {
       return rank(a) - rank(b) || a.name.localeCompare(b.name, undefined, {sensitivity:'base'});
     });
-    return {key:pair[0], heading:pair[1], cards:cards, ranks:cards.map(rank), credits:credits};
+    return {key:pair[0], heading:pair[1], cards:cards, ranks:cards.map(rank),
+      credits:cards.map(function(card) { return credits.filter(function(row, index) { return owners[index] === card; }); })};
   }).filter(function(section) { return section.cards.length > 0; });
 }
 // Place sections in horizontal bands, then pack cards within their columns.
