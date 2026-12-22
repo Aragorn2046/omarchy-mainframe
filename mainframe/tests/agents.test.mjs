@@ -65,13 +65,26 @@ test('API credits are placed only on their own account card', () => {
   assert.deepEqual(creditPlacement(['acct-a', 'acct-c'], mapped),
     [['acct-a', ['claude-2']], ['acct-c', []], ['api-credits', ['claude-1']]]);
   assert.deepEqual(creditPlacement(['acct-a', 'acct-b']), [['acct-a', []], ['acct-b', []], separate]);
-  assert.deepEqual(creditPlacement(['acct-a']), [['acct-a', ['claude-1', 'claude-2']]]);
+  assert.deepEqual(creditPlacement(['acct-a']), [['acct-a', []], separate]);
   assert.deepEqual(creditPlacement([], mapped), [separate]);
   for (const bad of [null, [], {'claude-1':5, 'claude-2':null}, {'claude-1':'', other:'acct-a'}])
     assert.deepEqual(creditPlacement(['acct-a', 'acct-b'], bad), [['acct-a', []], ['acct-b', []], separate]);
   const long = 'acct-with-a-long-identifier-1';
   assert.deepEqual(creditPlacement([long, 'acct-a'], {'claude-1':long, 'claude-2':'acct-a'}),
     [[long, ['claude-1']], ['acct-a', ['claude-2']]], 'display redaction does not break the match');
+});
+
+test('API credits go on the separate card when two cards have the mapped id', () => {
+  assert.deepEqual(creditPlacement(['acct-a', 'acct-a', 'acct-b'], {'claude-1':'acct-a', 'claude-2':'acct-b'}),
+    [['acct-a', []], ['acct-a', []], ['acct-b', ['claude-2']], ['api-credits', ['claude-1']]]);
+});
+
+test('API credits do not move to the remaining card when an account disappears', () => {
+  const mapping = {'claude-1':'acct-a'};
+  assert.deepEqual(creditPlacement(['acct-a', 'acct-b'], mapping),
+    [['acct-a', ['claude-1']], ['acct-b', []], ['api-credits', ['claude-2']]]);
+  assert.deepEqual(creditPlacement(['acct-a'], mapping), [['acct-a', ['claude-1']], ['api-credits', ['claude-2']]]);
+  assert.deepEqual(creditPlacement(['acct-b'], mapping), [['acct-b', []], ['api-credits', ['claude-1', 'claude-2']]]);
 });
 
 test('bad API credit mappings are ignored without blocking other settings', () => {

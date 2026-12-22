@@ -624,9 +624,9 @@ function sections(items, apiCredits, creditAccounts) {
     var separate = {kind:'api-credits', name:'API credits'};
     var owners = credits.map(function(row) {
       var id = (creditAccounts || {})[row.pool];
-      // A mapped balance never moves to another account's card.
-      if (typeof id === 'string' && id) return cards.filter(function(card) { return (card.usageId || card.id) === id; })[0] || separate;
-      return cards.length === 1 ? cards[0] : separate;
+      // Only a mapping with exactly one matching card names the owner of a balance.
+      var matches = typeof id === 'string' && id ? cards.filter(function(card) { return (card.usageId || card.id) === id; }) : [];
+      return matches.length === 1 ? matches[0] : separate;
     });
     if (owners.indexOf(separate) >= 0) cards.push(separate);
     cards.sort(function(a,b) {

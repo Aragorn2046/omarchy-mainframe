@@ -129,7 +129,7 @@ TestCase {
       {tag:'both mapped', ids:['acct-a', 'acct-b'], mapping:mapped, a:two, b:one, separate:'no card'},
       {tag:'one mapped card hidden', ids:['acct-a'], mapping:mapped, a:two, b:'no card', separate:one},
       {tag:'two accounts without mapping', ids:['acct-a', 'acct-b'], mapping:{}, a:'', b:'', separate:both},
-      {tag:'one account without mapping', ids:['acct-a'], mapping:{}, a:both, b:'no card', separate:'no card'},
+      {tag:'one account without mapping', ids:['acct-a'], mapping:{}, a:'', b:'no card', separate:both},
       {tag:'bad mapping values', ids:['acct-a', 'acct-b'], mapping:{'claude-1':5, 'claude-2':null}, a:'', b:'', separate:both}
     ]
   }
