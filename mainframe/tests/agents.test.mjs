@@ -374,6 +374,37 @@ test('redacts credentials in every displayed agent-file string', () => {
   assert.equal(A.safeHelp('x '.repeat(99) + 'token=abc'), ('x '.repeat(99) + '[redacted]').slice(0, 200));
 });
 
+test('known model names stay readable and every other model text keeps the filter', () => {
+  const names = (key, name) => A.parse(JSON.stringify({id:'x', [key]:{[name]:key === 'modelUsage' ? {inputTokens:1} : 1}}), 'x', now)
+    .models.map(model => model.name);
+  const longest = 'gemini' + '-abcdefghijk'.repeat(4) + '-abcdefghi';
+  assert.equal(longest.length, 64);
+  const readable = ['gemini-3.8-flash-high', 'gemini-4-neon-medium', 'claude-haiku-5-5-20260101', 'gpt-6.1-terra-extra-high',
+    'gemini-3.1-flash-lite-preview-09-2025', 'grok-4.7-reasoning-high', 'codex-large-preview-high', 'o9-extended-preview-high', 'gemini-abcdefghijkl-1', longest,
+    'm', 'gpt-6', 'o3', 'Custom model'];
+  const hidden = ['gemini-q7w2e9r4t1y6u3i8o5p0a2s7d4f9g1h6', 'gemini-abcdefghijklm-1', longest + 'j',
+    'gemini-3.8-flash-high token=abc', 'token=gemini-3.8-flash-high', 'sk-abc', 'sk-gemini-3.8-flash-high',
+    'eyJhbGciOiJub25l.eyJzdWIiOiJ4In0.c2lnbmF0dXJl', 'ABCDEFGHIJKLMNOPQRSTUVWX', 'abcd_efgh_ijkl_mnop_qrst',
+    'gemini-ABCDEFGH-IJKLMNOP', 'gemini-3.8--flash-high-x', 'gemini-3.8-flash-high-', 'gemini-3.8-flash-high\n',
+    'unknown-3.8-flash-high', 'o12-extended-preview-high',
+    'gpt-0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d', 'gpt-key-abcdefgh', 'gpt-key-abcdefghijkl',
+    'claude-auth-abcdefghijkl', 'gemini-token-abcdefgh', 'gpt-secret-abcdefghijkl',
+    'gpt-password-abcdefghijkl', 'gpt-credential-abcdefghijkl'];
+  for (const key of ['modelUsage', 'todayTokensByModel']) {
+    for (const name of readable) assert.deepEqual(names(key, name), [name], key);
+    for (const name of hidden) {
+      const [shown] = names(key, name);
+      assert.equal(shown, A.safeHelp(name));
+      assert.match(shown, /\[redacted\]/, name);
+    }
+  }
+  const context = vm.createContext({Qt:{include() {}}, forecast() {}});
+  vm.runInContext(readFileSync(new URL('../lib/agents.js', import.meta.url), 'utf8'), context);
+  for (const value of [undefined, null, 5, {}, ['gpt-6']]) assert.equal(context.modelName(value), '');
+  // The filter for all other texts does not change.
+  assert.equal(A.safeHelp('gemini-3.8-flash-high'), '[redacted]');
+});
+
 test('fails closed when targeted redaction leaves a credential pattern', () => {
   for (const secret of [
     'key_abcdefgh', 'token-abcdefgh', 'sk_abcdefgh', 'pk-abcdefgh',
@@ -513,8 +544,11 @@ test('Gemini Team Premium stays visible with zero current quota meters', () => {
   const fallback = card();
   assert.deepEqual(A.visible([fallback], false), [fallback]);
   assert.equal(A.sections([fallback])[0].heading, 'Google');
-  assert.equal(fallback.name, 'Gemini Team Premium');
-  assert.equal(fallback.tier, '');
+  assert.equal(fallback.name, 'Gemini');
+  assert.equal(fallback.tier, 'Team Premium');
+  assert.equal(card({tierLabel:'  '}).tier, 'Team Premium');
+  assert.equal(card({tierLabel:'Team Premium trial'}).tier, 'Team Premium trial');
+  assert.equal(card({tierLabel:'token=abc'}).tier, '[redacted]');
   assert.equal(fallback.help, help);
   assert.equal(fallback.showLocalStats, false);
   assert.equal(fallback.geminiUsage, null);
@@ -548,7 +582,8 @@ const fleetCard = (geminiUsage = fleetFixture, at = fleetNow) =>
 test('Gemini counts known Amsterdam days and leaves gaps and unknown splits blank', () => {
   const card = fleetCard();
   const usage = A.geminiSummary(card.geminiUsage, fleetNow);
-  assert.equal(card.name, 'Gemini Team Premium');
+  assert.equal(card.name, 'Gemini');
+  assert.equal(card.tier, 'Team Premium');
   assert.equal(card.providerGroup, 'google');
   assert.equal(card.unavailable, false);
   assert.equal(card.showLocalStats, false);
@@ -648,7 +683,8 @@ test('Gemini selects a usable export and the best current Team Premium readings 
   const rows = [usage, empty, valid, old, weeklySource, free, expired];
   const [card, ...rest] = A.fold(rows);
   assert.deepEqual(rest, []);
-  assert.equal(card.name, 'Gemini Team Premium');
+  assert.equal(card.name, 'Gemini');
+  assert.equal(card.tier, 'Team Premium');
   assert.equal(card.origin, usage);
   assert.equal(card.geminiUsage, usage.geminiUsage);
   assert.equal(A.geminiSummary(card.geminiUsage, at).stale, true);
@@ -693,6 +729,16 @@ test('Agents view keeps one canonical Gemini card and leaves source records and 
   assert.deepEqual(sections[1].cards, [canonical, otherGoogle]);
   assert.equal(A.geminiSummary(canonical.geminiUsage, fleetNow).today.tokens, 123);
   assert.equal(JSON.stringify(input), original);
+});
+
+test('the Gemini plan card keeps its name next to another card named Gemini', () => {
+  const other = A.parse('{"id":"gemini-api-plan","name":"Gemini","provider":"gemini","todayTotalTokens":42}', 'gemini.json', fleetNow);
+  assert.deepEqual(A.fold([fleetCard(), other]).map(card => card.name).sort(), ['Gemini', 'Gemini (gemini-api-plan)']);
+});
+
+test('shared stats links to the Gemini plan by its configured name show the card name', () => {
+  const plan = A.parse(JSON.stringify({id:'gemini-team-premium', name:'Gemini Team Premium', provider:'google', geminiUsage:fleetFixture}), 'adapter.json', fleetNow);
+  assert.equal(A.sharedStatsName({name:'Other', sharedStatsWith:'Gemini Team Premium'}, [plan]), 'Gemini');
 });
 
 test('hidden shared stats owner leaves visible card stats intact', () => {

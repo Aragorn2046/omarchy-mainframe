@@ -171,7 +171,7 @@ TestCase {
                   authHelpText:"No fresh quota readings are available. " +
                                "Google's Antigravity CLI currently omits per-user quota values and reset dates for Team Premium."}
     view.rows = Agents.visible([Agents.parse(JSON.stringify(record), 'gemini-team-premium.json', now)], false)
-    var card = agentCard(record.name)
+    var card = agentCard('Gemini')
     verify(!!card)
     var help = findChild(card, 'agents-card-help')
     verify(help.visible)
@@ -191,7 +191,7 @@ TestCase {
       .map(function(record) { return Agents.parse(JSON.stringify(record), record.id + '.json', now) })
     view.geminiClock = now
     compare(agentCards().length, 2)
-    var card = agentCard('Gemini Team Premium')
+    var card = agentCard('Gemini')
     verify(!!card)
     compare(findChild(card, 'agents-gemini-today').text, 'Today  123 tokens · 100 in · 23 out')
     compare(findChild(card, 'agents-gemini-seven').text, 'Last 7 days  173 tokens')
@@ -220,10 +220,10 @@ TestCase {
     }}
     view.rows = [Agents.parse(JSON.stringify(record), 'gemini-team-premium.json', Date.now())]
     view.geminiClock = yesterday
-    compare(findChild(agentCard('Gemini Team Premium'), 'agents-gemini-today').text, 'Today  123 tokens')
+    compare(findChild(agentCard('Gemini'), 'agents-gemini-today').text, 'Today  123 tokens')
     view.visible = false
     view.visible = true
-    compare(findChild(agentCard('Gemini Team Premium'), 'agents-gemini-today').text, 'Today  —')
+    compare(findChild(agentCard('Gemini'), 'agents-gemini-today').text, 'Today  —')
   }
   function test_legacy_gemini_displays_reported_requests_only_as_requests() {
     var now = Date.now()

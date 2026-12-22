@@ -332,7 +332,7 @@ The card shows known token counts by Amsterdam calendar day and flags partial or
 
 The reader also checks Omarchy's existing `agy.json` display file at `${XDG_STATE_HOME:-~/.local/state}/omarchy/agents/usage/agy.json` for current Team Premium quota readings. The plan card shows those readings alongside the token export when both are available. With the command account configured, Mainframe passes `--except agy` to the Omarchy updater. Other eligible providers still refresh.
 
-The configured account displays one Gemini Team Premium card. If you remove the `gemini-team-premium` entry, Agents can show one fallback Gemini card from existing `agy`, `gemini`, `gemini-shelby`, or `gemini-google` reports. Those records retain their provider quotas and local message history.
+The configured account displays one card with the name Gemini and the tier Team Premium. If you remove the `gemini-team-premium` entry, Agents can show one fallback Gemini card from existing `agy`, `gemini`, `gemini-shelby`, or `gemini-google` reports. Those records retain their provider quotas and local message history.
 
 ### Per-account usage across machines
 
