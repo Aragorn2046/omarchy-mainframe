@@ -23,7 +23,9 @@ function entriesFor(localName, localUsage, hosts, remote, sessions, cache, now) 
       return;
     }
     var selected = hasDays(cached) && !hasDays(usage) ? cached : (usage || cached || null);
-    entries.push({host:host.name, alias:host.ssh, usage:selected, local:false, cached:!!cached && selected === cached});
+    // Set while the last reading is late, also when the connection is still open.
+    var note = session && session.reachText || '';
+    entries.push({host:host.name, alias:host.ssh, usage:selected, local:false, cached:!!selected && (!!note || selected === cached), note:note});
   });
   return entries;
 }
@@ -89,7 +91,7 @@ function build(entries, cards, now) {
       if (entry.historyOnly) return;
       scope.partial = true;
       var key = typeof entry.alias === 'string' && entry.alias ? 'ssh:' + entry.alias : (entry.local ? 'local:' : 'name:') + name;
-      if (!partialAliases[key]) { partialAliases[key] = true; scope.partialHosts.push(name); }
+      if (!partialAliases[key]) { partialAliases[key] = true; scope.partialHosts.push(name + (entry.note ? ' (' + entry.note + ')' : '')); }
     }
     if (!object(usage) || !object(usage.accounts)) { if (object(usage) && (usage.partial || (object(usage.accounts_meta) && usage.accounts_meta.truncated))) markPartial(); if (!entry.historyOnly) scope.missing.push(name); return; }
     if (!entry.historyOnly) { scope.reported.push(name); if (!entry.local) remoteReported = true; }

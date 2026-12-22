@@ -426,7 +426,7 @@ test("darwin-shaped fields and the WSL badge", () => {
   H.selectIndex(fleet, 1, 10);
   const gen = fleet.sessions["host-b"].generation;
   H.noteSample(fleet, "host-b", gen, { wsl: true, kernel: "5.15.0-microsoft-standard-WSL2", os: "linux" }, 20);
-  const tabs = H.tabModel(fleet);
+  const tabs = H.tabModel(fleet, 20);
   assert.equal(tabs[1].name, "Host B");
   assert.equal(tabs[1].wsl, true);
   assert.equal(tabs[1].status, "connected");

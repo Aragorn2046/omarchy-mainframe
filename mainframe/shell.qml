@@ -43,6 +43,9 @@ ShellRoot {
   // Release shortcut grabs as Qt quits: Quickshell destroys the shell after the Qt app, which crashes grabbed Shortcuts in their destructor.
   property bool appExiting: false
   property bool stale: false
+  property string staleNote: ""
+  // The age of a remote machine has no name in it, so it stays on that machine's page.
+  readonly property bool staleShown: stale && (page === "machine" || selectedIndex === 0)
   property bool restarting: false
   property int samples: 0
   // starts/exits pair a child with its onExited. A late exit from an older
@@ -225,14 +228,14 @@ ShellRoot {
   readonly property var fleetLiveAgents: {
     var dependency = liveAgentsClock, hostStatus = tabs
     var data = settingsData || {}
-    var entries = LiveAgents.buildEntries(fleet && fleet.hosts, fleet && fleet.sessions, data.hosts && data.hosts.hosts,
+    var entries = LiveAgents.buildEntries(fleet && fleet.hosts, Hosts.reachSessions(fleet, Date.now()), data.hosts && data.hosts.hosts,
                                          data.settings, localLiveAgents, remoteLiveAgents, localSilent)
     var accountList = LiveAgents.normalizeAccounts(data.accounts && data.accounts.accounts, homeDir)
     return LiveAgents.summarize(entries, accountList, Date.now())
   }
   readonly property var fleetUsageValue: {
     var dependency = tabs, now = Math.max(fleetAccountClock, Date.now())
-    var entries = UsageValue.entriesFor(localUsage, fleet && fleet.hosts, fleet && fleet.sessions, remoteUsage, usageCache, now)
+    var entries = UsageValue.entriesFor(localUsage, fleet && fleet.hosts, Hosts.reachSessions(fleet, Date.now()), remoteUsage, usageCache, now)
     return UsageValue.calculate(entries, settingsData.prices || {}, now)
   }
   property double fleetAccountClock: Date.now()
@@ -240,7 +243,7 @@ ShellRoot {
   readonly property var fleetJev: {
     var dependency = tabs
     var entries = Jev.entriesFor(fleet && fleet.localName, localJev, fleet && fleet.hosts, remoteJev,
-      {sessions:fleet && fleet.sessions, last:remoteJevLast, localOnline:collectorUp && !localSilent, localLast:localJevLast,
+      {sessions:Hosts.reachSessions(fleet, Date.now()), last:remoteJevLast, localOnline:collectorUp && !localSilent, localLast:localJevLast,
        localConnectedAt:collectorStartedMs, localReceivedAt:localJevReceivedAt || undefined, remoteConnectedAt:remoteJevConnectedAt, remoteLive:remoteLiveAgents, localLive:localLiveAgents})
     return Jev.build(entries, liveAgentsClock, jevEverPresent, jevEverAbsent)
   }
@@ -248,7 +251,7 @@ ShellRoot {
   readonly property var fleetAccountActivity: {
     var dependency = fleetAccountClock, hostStatus = fleetSummaryRevision
     var now = Math.max(fleetAccountClock, Date.now())
-    var entries = AccountActivity.entriesFor(fleet && fleet.localName, localUsage, fleet && fleet.hosts, remoteUsage, fleet && fleet.sessions, usageCache, now)
+    var entries = AccountActivity.entriesFor(fleet && fleet.localName, localUsage, fleet && fleet.hosts, remoteUsage, Hosts.reachSessions(fleet, Date.now()), usageCache, now)
     return AccountActivity.build(entries, shell.agentRows, now)
   }
   property var remoteBuckets: ({})
@@ -810,7 +813,7 @@ ShellRoot {
     var oldBuckets = remoteBuckets || {}
     var ssh
     for (ssh in oldBuckets) {
-      if (Object.prototype.hasOwnProperty.call(oldBuckets, ssh) && keep[ssh]) buckets[ssh] = oldBuckets[ssh]
+      if (Object.prototype.hasOwnProperty.call(oldBuckets, ssh) && keep[ssh] && fleet.sessions[ssh].lastGood) buckets[ssh] = oldBuckets[ssh]
     }
     remoteBuckets = buckets
     var errs = Object.create(null)
@@ -835,6 +838,7 @@ ShellRoot {
   // Unreachable and idle are not stale data.
   function refreshShownAge(now) {
     var t = now || Date.now()
+    staleNote = ""
     if (!fleet || !(fleet.selected > 0)) {
       stale = localSilent
       sensorError = localSensorError
@@ -856,6 +860,11 @@ ShellRoot {
     if (live) {
       if (at > 0) old = (t - at) > 5000
       else if (session && session.since > 0) old = (t - session.since) > 5000
+    }
+    var reach = Hosts.reachState(session, t)
+    if (reach === "delayed" || reach === "connecting") {
+      old = true
+      staleNote = reach === "delayed" ? Hosts.reachText(session, t) : Hosts.seenText(session, t)
     }
     stale = old
     var err = ""
@@ -2062,7 +2071,7 @@ ShellRoot {
                 color: {
                   if (modelData.status === "pending") return shell.themeLabel
                   if (modelData.status === "connected") return shell.themeAccent
-                  if (modelData.status.indexOf("connecting") === 0) return Metrics.qtColor(shell.themeColors && shell.themeColors.yellow ? shell.themeColors.yellow : "#e0c36a")
+                  if (modelData.status === "delayed" || modelData.status.indexOf("connecting") === 0) return Metrics.qtColor(shell.themeColors && shell.themeColors.yellow ? shell.themeColors.yellow : "#e0c36a")
                   return shell.sensorColor
                 }
               }
@@ -2151,7 +2160,7 @@ ShellRoot {
 
       RowLayout {
         Layout.fillWidth: true
-        visible: shell.themeMissing || shell.stale
+        visible: shell.themeMissing || shell.staleShown
         spacing: 14
 
         Text {
@@ -2163,8 +2172,8 @@ ShellRoot {
           font.pixelSize: shell.pxLabel
         }
         Text {
-          visible: shell.stale
-          text: "stale"
+          visible: shell.staleShown
+          text: shell.staleNote || "stale"
           textFormat: Text.PlainText
           color: shell.sensorColor
           font.family: "monospace"

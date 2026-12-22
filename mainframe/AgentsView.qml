@@ -174,7 +174,7 @@ Item {
                 }
               }
             }
-            Text { objectName: 'agents-live-not-reporting'; Layout.fillWidth: true; visible: root.missingHosts.length > 0; textFormat: Text.PlainText; text: 'Not reporting: ' + root.missingHosts.map(function(host) { return root.unbreakable(host.host) }).join(' · '); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
+            Text { objectName: 'agents-live-not-reporting'; Layout.fillWidth: true; visible: root.missingHosts.length > 0; textFormat: Text.PlainText; text: 'Not reporting: ' + root.missingHosts.map(function(host) { return root.unbreakable(host.host + (host.note ? ' (' + host.note + ')' : '')) }).join(' · '); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
             Text { objectName: 'agents-live-accounts'; Layout.fillWidth: true; visible: text !== ''; textFormat: Text.PlainText; text: root.accountText(root.fleetLiveAgents.accounts); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
           }
         }
@@ -435,7 +435,7 @@ Item {
                 required property int index
                 readonly property var modelData: root.valueRows[index] || ({name:'', totals:{}})
                 Layout.fillWidth: true; textFormat: Text.PlainText; color: root.ink; font.family: 'monospace'; font.pixelSize: 11; elide: Text.ElideRight
-                text: (modelData.name || modelData.host || '') + '  ' + (modelData.status && modelData.status !== 'ready' ? modelData.status : UsageValue.money((modelData.totals || {}).today) + '  /  ' + UsageValue.money((modelData.totals || {}).seven) + '  /  ' + UsageValue.money((modelData.totals || {}).thirty))
+                text: (modelData.name || modelData.host || '') + '  ' + (modelData.status && modelData.status !== 'ready' && !modelData.note ? modelData.status : (modelData.note ? modelData.note + ' · ' : '') + UsageValue.money((modelData.totals || {}).today) + '  /  ' + UsageValue.money((modelData.totals || {}).seven) + '  /  ' + UsageValue.money((modelData.totals || {}).thirty))
               }
             }
             Text { textFormat: Text.PlainText; visible: root.valueData.excluded > 0; text: root.valueData.excluded + (root.valueData.excluded === 1 ? ' machine not included' : ' machines not included'); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10 }

@@ -59,10 +59,13 @@ function entriesFor(localUsage, hosts, sessions, remote, cache, now) {
       if (cached) entries.push({host:host.name, usage:cached, cached:true, historyOnly:true, status:'history'});
       return;
     }
-    var offline = session && (session.phase === 'unreachable' || session.phase === 'error');
+    var reach = session && (session.reach || session.phase);
+    var offline = reach === 'unreachable' || reach === 'error';
     var selected = preferredUsage(live, cached);
-    entries.push({host:host.name, usage:selected, cached:!!cached && selected === cached,
-      status:offline ? 'offline' : ''});
+    // Set while the last reading is late, also when the connection is still open.
+    var note = session && session.reachText || '';
+    entries.push({host:host.name, usage:selected, cached:!!selected && (!!note || selected === cached),
+      status:offline ? 'offline' : '', note:note});
   });
   return entries;
 }
@@ -86,8 +89,10 @@ function calculate(hosts, prices, now) {
       row.status = row.status === 'offline' ? 'offline' : 'waiting'; if (!entry.historyOnly) { result.excluded++; result.partial = true; } return;
     }
     var offline = row.status === 'offline';
-    row.status = entry.historyOnly ? 'history' : (offline ? 'offline' : (entry.cached ? 'cached' : 'ready'));
+    row.status = entry.historyOnly ? 'history' : (offline ? (entry.note || 'offline') : (entry.cached ? (entry.note || 'cached') : 'ready'));
     if (entry.cached && !entry.historyOnly) { result.partial = true; result.stale = true; }
+    // The total counts a late machine, so its row shows the amount next to the age.
+    if (entry.cached && entry.note) row.note = entry.note;
     var scanned = Date.parse(entry.usage.scanned_at);
     if (!entry.historyOnly && (offline || entry.usage.stale === true || !isFinite(scanned) || date.getTime() - scanned > 45 * 60000)) result.stale = true;
     if (!entry.historyOnly && entry.usage.partial) result.partial = true;
