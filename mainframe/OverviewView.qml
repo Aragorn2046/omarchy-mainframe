@@ -115,7 +115,7 @@ Item {
               Text { objectName: 'overview-title'; text: Agents.safeHelp(card.modelData.name); color: root.ink; textFormat: Text.PlainText; font.family: root.cyberStyle && root.cyberStyle.displayFont ? root.cyberStyle.fontFamily : 'monospace'; font.pixelSize: 15; font.bold: true; elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0 }
               Text { objectName: 'overview-badge'; textFormat: Text.PlainText; text: card.modelData.badge || ''; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 12 }
               Text { id: uptime; objectName: 'overview-uptime'; textFormat: Text.PlainText; text: card.v && card.v.uptimeText ? card.v.uptimeText : ''; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 12 }
-              Text { objectName: 'overview-status'; textFormat: Text.PlainText; text: Agents.safeHelp(card.modelData.statusText || (card.modelData.pending ? '' : (card.modelData.status || 'idle'))); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 12; elide: Text.ElideRight; Layout.maximumWidth: Math.max(100, header.width * 0.3) }
+              Text { objectName: 'overview-status'; textFormat: Text.PlainText; text: Agents.safeHelp(card.modelData.statusText || (card.modelData.pending ? '' : (card.modelData.status || 'idle'))); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 12; elide: Text.ElideRight; Layout.maximumWidth: card.modelData.reachText ? implicitWidth : Math.max(100, header.width * 0.3) }
               Text {
                 id: storageLink
                 objectName: "overview-storage-open"

@@ -22,7 +22,7 @@ function buildEntries(hosts, sessions, config, settings, local, remote, localSil
     var configured = config.find(function(item) { return item && item.ssh === host.ssh; }) || {};
     var current = report && session && report.generation === session.generation;
     entries.push({host:host.name, alias:host.ssh, live:current ? report.live : null, receivedMs:current ? report.receivedMs : null,
-      cap:configured.agentCap, accountMap:configured.agentAccounts, status:session ? session.phase : 'unreachable'});
+      cap:configured.agentCap, accountMap:configured.agentAccounts, status:session ? (session.reach || session.phase) : 'unreachable', note:session && session.reachText || ''});
   });
   return entries;
 }
@@ -70,7 +70,7 @@ function summarize(entries, accounts, nowMs) {
       var live = entry.live, status = entry.status || '';
       if (!live || typeof live !== 'object' || live.supported !== true || !Array.isArray(live.sessions) ||
           typeof entry.receivedMs !== 'number' || !Number.isFinite(entry.receivedMs) || nowMs - entry.receivedMs > 60000 ||
-          ['unreachable', 'error', 'offline'].indexOf(status) >= 0) throw new Error('not reporting');
+          ['unreachable', 'error', 'offline', 'delayed'].indexOf(status) >= 0) throw new Error('not reporting');
       var hostProviders = Object.create(null), hostGroups = Object.create(null);
       live.sessions.slice(0, 256).forEach(function(original) {
         if (!original || typeof original !== 'object' || Array.isArray(original)) { host.invalid++; return; }
@@ -98,6 +98,7 @@ function summarize(entries, accounts, nowMs) {
       Object.keys(hostGroups).forEach(function(k) { if (!groups[k]) groups[k] = hostGroups[k]; else { groups[k].count += hostGroups[k].count; if (groups[k].billing !== hostGroups[k].billing) groups[k].billing = null; } });
     } catch (err) {
       host.count = 0; host.over = false; host.headless = 0; host.providers = []; host.sessions = []; host.truncated = false; host.status = 'not reporting';
+      if (entry && entry.note) host.note = entry.note;
     }
     result.hosts.push(host);
   });

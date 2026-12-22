@@ -68,7 +68,7 @@ function entriesFor(localName, localJev, hosts, remoteJev, options) {
     var candidate = {name:typeof host.name === 'string' && host.name ? host.name : 'unknown',
       jev:connected && current && own(report, 'jev') ? report.jev : undefined,
       last:previous && own(previous, 'jev') ? previous.jev : undefined, receivedAt:report && report.at,
-      connected:connected, connectedAt:started && session && started.generation === session.generation ? started.at : undefined};
+      connected:connected, slow:!!(session && session.reach === 'delayed'), connectedAt:started && session && started.generation === session.generation ? started.at : undefined};
     if (candidate.name.toLowerCase() !== name.toLowerCase()) { candidate.alias = host.ssh; entries.push(candidate); return; }
     if (localUnsupported) return;
     var existing = entries[0], a = validRecord(existing.jev), b = validRecord(candidate.jev);
@@ -126,7 +126,7 @@ function build(entries, now, everPresent, everAbsent) {
     if ((validRecord(live) && live.present) || (everPresent !== false && validRecord(last) && last.present)) result.present = true;
     var record = connected ? live : last;
     var valid = validRecord(record), state;
-    if (!connected) state = 'offline';
+    if (!connected) state = entry.slow ? 'slow answer' : 'offline';
     else if (record === null || record === undefined) state = nonnegative(entry.connectedAt) && clock - entry.connectedAt >= 90000 ? 'absent' : 'waiting';
     else if (!valid) state = 'invalid';
     else if (!record.present) state = 'absent';

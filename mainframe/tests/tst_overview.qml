@@ -67,6 +67,16 @@ TestCase {
     compare(findChild(card, "overview-title").text, "Future")
     compare(findChild(card, "overview-status").text, "could not save activation")
   }
+  function test_slow_answer_age_is_not_cut_at_minimum_window_width() {
+    test.width = 700; test.height = 560
+    var text = "Slow answer · last seen 12 min ago"
+    overview.rows = [{name:"Machine", status:"delayed", reachText:text, statusText:text, badge:"Windows", index:1, view:{uptimeText:"up 13d 4h"}}]
+    var card = findChild(overview, "overview-repeater").itemAt(0)
+    var status = findChild(card, "overview-status")
+    compare(status.text, text)
+    tryVerify(function() { return status.width > 0 && !status.truncated })
+    compare(overview.checkLayout(), 0)
+  }
   function test_uptime_on_cards_at_minimum_window_width() {
     test.width = 700; test.height = 560
     var platforms = [{os:"linux", badge:"Linux"}, {os:"darwin", badge:"macOS"}, {os:"windows", badge:"Windows"}]

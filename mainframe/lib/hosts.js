@@ -5,6 +5,9 @@ var SSH_ALIAS = /^[A-Za-z0-9._@-]{1,64}$/;
 var LINGER_MS = 60000;
 var RETRY_MS = 30000;
 var PENDING_RETRY_MS = 120000;
+var SLOW_MS = 5000;
+var UNREACHABLE_FAILURES = 3;
+var UNREACHABLE_MS = 180000;
 var USER = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$/;
 var IDENTITY = /^(~\/|\/)[A-Za-z0-9._\/@+-]{1,255}$/;
 
@@ -209,6 +212,8 @@ function ensureSession(fleet, host) {
       error: "",
       lastError: "",
       failures: 0,
+      lastGood: 0,
+      refused: false,
       since: 0,
       lingerUntil: 0,
       retryAt: 0,
@@ -277,6 +282,7 @@ function applyConfig(fleet, parsed, now) {
       var lingerUntil = existing.phase === "lingering" ? existing.lingerUntil : 0;
       stopSession(existing);
       existing.samples = 0; existing.wsl = false; existing.os = "";
+      existing.lastGood = 0; existing.failures = 0; existing.refused = false;
       delete existing.agentsSupported;
       if (wasRunning) {
         beginConnect(existing, now || 0);
@@ -298,6 +304,7 @@ function applyConfig(fleet, parsed, now) {
       sessions[ssh].activated = false; sessions[ssh].samples = 0;
       sessions[ssh].wsl = false; sessions[ssh].os = ""; sessions[ssh].error = "";
       sessions[ssh].lastError = ""; sessions[ssh].failures = 0;
+      sessions[ssh].lastGood = 0; sessions[ssh].refused = false;
     }
   }
   Object.keys(fleet.activated || {}).forEach(function(alias) { if (!keep[alias]) delete fleet.activated[alias]; });
@@ -453,6 +460,8 @@ function noteSample(fleet, ssh, generation, sample, now) {
   session.os = sample.os === "darwin" ? "macOS" : (sample.os === "windows" ? "Windows" : "");
   session.error = "";
   session.failures = 0;
+  session.lastGood = now;
+  session.refused = false;
   session.lastError = "";
   if (session.phase === "lingering") {
     // Still the background collector. The dot stays "connected".
@@ -470,10 +479,10 @@ function noteExit(fleet, ssh, generation, code, line, now) {
   if (Number(generation) !== Number(session.generation)) return fleet;
   var clean = sanitizeError(line);
   if (!clean) clean = session.error || "";
-  if (session.pending && !session.activated) {
-    session.failures = (session.failures || 0) + 1;
-    if (clean) session.lastError = clean;
-  }
+  session.failures = (session.failures || 0) + 1;
+  if (clean) session.lastError = clean;
+  var failure = classifyFailure(session.samples, code, clean);
+  session.refused = failure === "error";
   var selected = false;
   var host = selectedHost(fleet);
   if (fleet.overview || (fleet.activeSelected !== false && host && host.ssh === ssh)) selected = true;
@@ -483,7 +492,7 @@ function noteExit(fleet, ssh, generation, code, line, now) {
     if (session.pending && !session.activated) { session.phase = "unreachable"; session.retryAt = now + PENDING_RETRY_MS; session.since = now; }
     return fleet;
   }
-  session.phase = classifyFailure(session.samples, code, clean);
+  session.phase = failure;
   session.error = clean;
   session.lingerUntil = 0;
   session.retryAt = now + (session.pending && !session.activated ? PENDING_RETRY_MS : RETRY_MS);
@@ -491,9 +500,44 @@ function noteExit(fleet, ssh, generation, code, line, now) {
   return fleet;
 }
 
+// How a host that answered before looks now. "" means a fresh reading, or no
+// reading since the start. The phase drives retries, this drives the display.
+function reachState(session, now) {
+  if (!session || !session.lastGood || session.phase === "idle" || (session.pending && !session.activated)) return "";
+  if (session.refused) return "error";
+  var age = now - session.lastGood;
+  if (session.failures >= UNREACHABLE_FAILURES && age >= UNREACHABLE_MS) return "unreachable";
+  if (session.failures > 0) return "delayed";
+  if (age <= SLOW_MS) return "";
+  return session.phase === "connecting" && now - session.since < SLOW_MS ? "connecting" : "delayed";
+}
+
+function seenText(session, now) {
+  var minutes = Math.floor((now - session.lastGood) / 60000);
+  return "last seen " + (minutes < 1 ? "under 1" : minutes) + " min ago";
+}
+
+function reachText(session, now) {
+  var words = { delayed: "Slow answer", unreachable: "Unreachable", error: "Error", connecting: "Connecting" };
+  var state = reachState(session, now);
+  return state ? words[state] + " · " + seenText(session, now) : "";
+}
+
+// Session copies for the fleet cards, with the display state added.
+function reachSessions(fleet, now) {
+  var out = Object.create(null);
+  Object.keys(fleet && fleet.sessions || {}).forEach(function(ssh) {
+    var session = fleet.sessions[ssh];
+    out[ssh] = Object.assign({}, session, { reach: reachState(session, now), reachText: reachText(session, now) });
+  });
+  return out;
+}
+
 function statusOf(session, now) {
   if (!session) return "";
   if (session.pending && !session.activated) return "pending";
+  var reach = now ? reachState(session, now) : "";
+  if (reach && reach !== "connecting") return reach;
   if (session.phase === "lingering") {
     return session.samples > 0 ? "connected" : "connecting";
   }
@@ -502,7 +546,7 @@ function statusOf(session, now) {
   return session.phase;
 }
 
-function tabModel(fleet) {
+function tabModel(fleet, now) {
   var tabs = [{
     name: fleet.localName || "this machine",
     remote: false,
@@ -518,7 +562,7 @@ function tabModel(fleet) {
     tabs.push({
       name: hosts[i].name,
       remote: true,
-      status: statusOf(session, Date.now()),
+      status: statusOf(session, now || Date.now()),
       wsl: hosts[i].os !== "windows" && !!(session && session.wsl),
       os: hosts[i].os === "windows" ? "Windows" : (session ? session.os : ""),
       ssh: hosts[i].ssh
@@ -589,28 +633,31 @@ function pendingDetail(session) {
   return session && session.failures >= 3 && session.lastError ? "last try: " + session.lastError : "Mainframe will show it as soon as it answers over SSH.";
 }
 
-function overviewRows(fleet, localView, buckets, activationErrors) {
-  var tabs = tabModel(fleet);
+function overviewRows(fleet, localView, buckets, activationErrors, now) {
+  now = now || Date.now();
+  var tabs = tabModel(fleet, now);
   return tabs.map(function(tab, i) {
     var bucket = tab.ssh && buckets ? buckets[tab.ssh] : null;
     var session = tab.ssh && fleet.sessions ? fleet.sessions[tab.ssh] : null;
-    return { name: tab.name, status: tab.status, statusText: activationErrors && activationErrors[tab.ssh] === true ? "could not save activation" : "", detail: pendingDetail(session), badge: tab.wsl ? "WSL" : (tab.os || ""), pending: tab.status === "pending",
+    var reach = reachText(session, now);
+    return { name: tab.name, status: tab.status, reachText: reach, statusText: reach ? reach : activationErrors && activationErrors[tab.ssh] === true ? "could not save activation" : "", detail: pendingDetail(session), badge: tab.wsl ? "WSL" : (tab.os || ""), pending: tab.status === "pending",
       index: i, view: i === 0 ? localView : (bucket ? bucket.view : null) };
   });
 }
 
-function reachMessage(fleet) {
+function reachMessage(fleet, now) {
   var host = selectedHost(fleet);
   if (!host) return { title: "", detail: "" };
   var session = fleet.sessions[host.ssh];
   if (!session) return { title: "", detail: "" };
   if (isPending(host, session)) return { title: session.name + " is not set up yet", detail: pendingDetail(session) };
-  if (session.phase === "unreachable") {
-    return { title: "Can't reach " + session.name, detail: session.error || "" };
-  }
-  if (session.phase === "error") {
-    return { title: "Problem on " + session.name, detail: session.error || "" };
-  }
+  now = now || Date.now();
+  var state = reachState(session, now);
+  var detail = session.error || "";
+  if (state) detail = [detail || session.lastError, seenText(session, now)].filter(Boolean).join(" · ");
+  else state = session.phase;
+  if (state === "unreachable") return { title: "Can't reach " + session.name, detail: detail };
+  if (state === "error") return { title: "Problem on " + session.name, detail: detail };
   return { title: "", detail: "" };
 }
 
@@ -666,6 +713,10 @@ var api = {
   reachMessage: reachMessage,
   connectingName: connectingName,
   statusOf: statusOf,
+  reachState: reachState,
+  reachText: reachText,
+  seenText: seenText,
+  reachSessions: reachSessions,
   selectedHost: selectedHost,
   restartSelected: restartSelected
 };

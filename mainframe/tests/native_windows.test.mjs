@@ -84,7 +84,7 @@ test('pending state stays neutral until a valid sample, then survives reload', (
   H.applyConfig(beforeValid, {hosts:[host]}, 121301);
   assert.equal(H.tabModel(beforeValid)[1].status, 'pending');
   assert.equal(H.noteSample(fleet, 'future', session.generation, valid, 121300), true);
-  assert.equal(H.tabModel(fleet)[1].status, 'connected');
+  assert.equal(H.tabModel(fleet, 121300)[1].status, 'connected');
   assert.equal(H.tabModel(fleet)[1].os, 'Windows');
   assert.equal(H.sampleWsl({os:'windows', kernel:'Microsoft'}), false);
   const restarted = H.createFleet('Local');
@@ -202,7 +202,7 @@ test('pending host activates on a valid envelope with memory while CPU is unavai
     const fleet = H.createFleet('Local'); H.applyConfig(fleet, {hosts:[host]}, 1); H.selectIndex(fleet, 1, 2);
     assert.equal(H.noteSample(fleet, 'future', fleet.sessions.future.generation, sample, 3), true);
     const view = M.step(M.emptyState(), sample, 1000).view;
-    assert.equal(H.tabModel(fleet)[1].status, 'connected');
+    assert.equal(H.tabModel(fleet, 3)[1].status, 'connected');
     if (sample.cpu.na) { assert.equal(view.cpu.percentText, 'n/a'); assert.notEqual(view.mem.usedText, 'n/a'); }
     else assert.equal(view.mem.usedText, 'n/a');
   }

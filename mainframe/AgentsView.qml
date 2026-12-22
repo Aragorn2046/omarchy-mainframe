@@ -171,7 +171,7 @@ Item {
                 }
               }
             }
-            Text { objectName: 'agents-live-not-reporting'; Layout.fillWidth: true; visible: root.missingHosts.length > 0; textFormat: Text.PlainText; text: 'Not reporting: ' + root.missingHosts.map(function(host) { return root.unbreakable(host.host) }).join(' · '); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
+            Text { objectName: 'agents-live-not-reporting'; Layout.fillWidth: true; visible: root.missingHosts.length > 0; textFormat: Text.PlainText; text: 'Not reporting: ' + root.missingHosts.map(function(host) { return root.unbreakable(host.host + (host.note ? ' (' + host.note + ')' : '')) }).join(' · '); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
             Text { objectName: 'agents-live-accounts'; Layout.fillWidth: true; visible: text !== ''; textFormat: Text.PlainText; text: root.accountText(root.fleetLiveAgents.accounts); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
           }
         }

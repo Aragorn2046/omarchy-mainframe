@@ -182,8 +182,14 @@ For Linux, macOS and WSL, requirements are key login (`BatchMode`, no password p
 Mainframe does not install anything there and does not open a port. While a remote tab is selected
 it runs `ssh … exec python3 -u - --remote` and sends its own sampler on stdin. Switch away and that
 connection stays up for a minute, so coming back is instant, then it closes. Closing the window
-stops every connection. A laptop that is asleep or away shows "Can't reach …" and is tried again
-every 30 seconds while its tab is open.
+stops every connection. A failed connection is tried again every 30 seconds while its tab or the
+overview is open.
+
+A machine that answered before keeps its last reading and shows `Slow answer · last seen N min ago`
+after a failed attempt or five silent seconds. It becomes unreachable ("Can't reach …") after three
+failed attempts in a row and 180 seconds without a reading, whichever is later, and still says when
+it was last seen. A machine that has not answered since Mainframe started is unreachable after its
+first failed attempt. An invalid host key or a refused login is an error at once.
 
 What you see depends on the host:
 
@@ -442,7 +448,7 @@ Optional limits and account mapping can be added to `hosts.json` and `settings.j
 {"localAgentCap":4}
 ```
 
-The mapping value is an account ID from `accounts.json`. A machine stops contributing to the total when its report is over 60 seconds old or it is unreachable.
+The mapping value is an account ID from `accounts.json`. A machine stops contributing to the total when its report is over 60 seconds old, its answer is slow or it is unreachable.
 
 Write directories inside the home directory as `~/...` in `agentAccounts`. Remote directories use their host override and do not use local account mappings.
 API key rows include only unmapped sessions with a key variable set.
