@@ -61,8 +61,11 @@ Item {
     next[host] = !next[host]
     expandedHosts = next
   }
-  readonly property var valueTotals: [{label:'TODAY', value:valueData.totals.today}, {label:'LAST 7 DAYS', value:valueData.totals.seven}, {label:'LAST 30 DAYS', value:valueData.totals.thirty}]
+  readonly property var valueTotals: [{label:'TODAY', key:'today'}, {label:'LAST 7 DAYS', key:'seven'}, {label:'LAST 30 DAYS', key:'thirty'}].map(function(row) {
+    return {label:row.label, value:valueData.totals[row.key], atLeast:!!(valueData.atLeast && valueData.atLeast[row.key]), missing:UsageValue.missingText(valueData.missing && valueData.missing[row.key])}
+  })
   readonly property var valueRows: [{name:'Claude', totals:valueData.providers.claude}, {name:'Codex', totals:valueData.providers.codex}].concat(valueData.hosts)
+  readonly property var realSpend: UsageValue.realSpend(creditRows, jevData, geminiClock)
   property var valueData: ({totals:{today:0,seven:0,thirty:0},providers:{claude:{},codex:{}},hosts:[],unpriced:[],partial:true,excluded:0})
   property color ink; property color mutedInk; property color accent; property color warning; property color critical
   property color cardColor; property color borderColor; property color track
@@ -414,13 +417,14 @@ Item {
             RowLayout {
               Layout.fillWidth: true
               Repeater {
-                model: root.valueTotals.length
+                objectName: 'agents-value-totals-repeater'; model: root.valueTotals.length
                 delegate: ColumnLayout {
                   required property int index
-                  readonly property var modelData: root.valueTotals[index] || ({label:'', value:0})
-                  Layout.fillWidth: true
+                  readonly property var modelData: root.valueTotals[index] || ({label:'', value:0, atLeast:false, missing:''})
+                  Layout.fillWidth: true; Layout.fillHeight: false; Layout.alignment: Qt.AlignTop
                   Text { textFormat: Text.PlainText; text: modelData.label; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10 }
-                  Text { textFormat: Text.PlainText; text: UsageValue.money(modelData.value) + (root.valueData.partial ? ' partial' : '') + (root.valueData.stale ? ' · includes stale data' : ''); color: root.ink; font.family: root.cyberStyle && root.cyberStyle.displayFont ? root.cyberStyle.fontFamily : 'monospace'; font.pixelSize: 16; font.bold: true }
+                  Text { objectName: 'agents-value-total'; textFormat: Text.PlainText; Layout.fillWidth: true; Layout.minimumWidth: 0; wrapMode: Text.Wrap; text: (modelData.atLeast ? 'at least ' : '') + UsageValue.money(modelData.value) + (root.valueData.partial ? ' partial' : '') + (root.valueData.stale ? ' · includes stale data' : ''); color: root.ink; font.family: root.cyberStyle && root.cyberStyle.displayFont ? root.cyberStyle.fontFamily : 'monospace'; font.pixelSize: 16; font.bold: true }
+                  Text { objectName: 'agents-value-missing'; textFormat: Text.PlainText; visible: text !== ''; Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 0; wrapMode: Text.Wrap; text: modelData.missing; color: root.warning; font.family: 'monospace'; font.pixelSize: 10 }
                 }
               }
             }
@@ -437,6 +441,9 @@ Item {
             Text { textFormat: Text.PlainText; visible: root.valueData.excluded > 0; text: root.valueData.excluded + (root.valueData.excluded === 1 ? ' machine not included' : ' machines not included'); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10 }
             Repeater { objectName: 'agents-unpriced-repeater'; model: (root.valueData.unpriced && root.valueData.unpriced.length) || 0; delegate: Text { required property int index; readonly property var modelData: (root.valueData.unpriced && root.valueData.unpriced[index]) || ""; textFormat: Text.PlainText; text: modelData + ' — no price · ' + Agents.units((root.valueData.unpricedTokens || {})[modelData]) + ' tokens'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; Layout.fillWidth: true; elide: Text.ElideRight } }
             Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: 'Estimate at public API list prices; subscription fees not included.'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; wrapMode: Text.Wrap }
+            Text { objectName: 'agents-value-at-least'; textFormat: Text.PlainText; Layout.fillWidth: true; visible: root.valueTotals.some(function(row) { return row.atLeast }); text: 'At least: long prompts and OpenAI cache writes cost more, and the token data does not show them.'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; wrapMode: Text.Wrap }
+            Text { objectName: 'agents-real-spend'; textFormat: Text.PlainText; Layout.fillWidth: true; Layout.topMargin: 8; visible: text !== ''; text: root.realSpend.text; color: root.ink; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
+            Text { objectName: 'agents-real-spend-note'; textFormat: Text.PlainText; Layout.fillWidth: true; visible: root.realSpend.readAt !== null; text: visible ? 'Credits count from the start of each pool, read ' + Agents.readingAge(root.realSpend.readAt, root.geminiClock) + ' ago.' : ''; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; wrapMode: Text.Wrap }
           }
         }
       }
