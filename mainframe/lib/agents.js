@@ -295,7 +295,7 @@ function parse(text, filename, now) {
     accountKeysStatus:['ok', 'no-identity', 'identity-too-large', 'identity-unreadable'].indexOf(d.accountKeysStatus) >= 0 ? d.accountKeysStatus : '',
     category:category(d), showLocalStats:!canonicalGemini && (d.hasLocalStats !== false || !!hasToday || !!reportedStats),
     // Unredacted ID for matching settings only; never display it.
-    usageId:/^[a-z0-9-]{1,64}$/.test(d.id) ? String(d.id) : '',
+    usageId:typeof d.id === 'string' && /^[a-z0-9-]{1,64}$/.test(d.id) ? d.id : '',
     id:safeHelp(d.id), provider:safeHelp(d.provider), dir:safeHelp(d.dir), updatedAt:d.updatedAt || '', unavailable:unavailable && !paid,
     name:canonicalGemini ? 'Gemini Team Premium' : displayName(d) || safeHelp(d.id) || safeHelp(filename) || 'Agent',
     rawName:safeHelp(d.name), tier:safeHelp(d.tierLabel), broken:false, age:updated.text, stale:updated.stale,
@@ -625,7 +625,7 @@ function sections(items, apiCredits, creditAccounts) {
     var owners = credits.map(function(row) {
       var id = (creditAccounts || {})[row.pool];
       // Only a mapping with exactly one matching card names the owner of a balance.
-      var matches = typeof id === 'string' && id ? cards.filter(function(card) { return (card.usageId || card.id) === id; }) : [];
+      var matches = typeof id === 'string' && id ? cards.filter(function(card) { return card.usageId === id; }) : [];
       return matches.length === 1 ? matches[0] : separate;
     });
     if (owners.indexOf(separate) >= 0) cards.push(separate);

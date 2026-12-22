@@ -87,6 +87,21 @@ test('API credits do not move to the remaining card when an account disappears',
   assert.deepEqual(creditPlacement(['acct-b'], mapping), [['acct-b', []], ['api-credits', ['claude-1', 'claude-2']]]);
 });
 
+test('only a real string id can own an API credit balance', t => {
+  const rows = [{pool:'claude-1', status:'unavailable'}];
+  for (const [id, mapped] of [[['acct-a'], 'acct-a'], [{toString:() => 'acct-a'}, 'acct-a'], [5, '5']]) {
+    // JSON cannot carry a working toString, so hand the record to parse directly.
+    const parsed = t.mock.method(JSON, 'parse', () => ({id, name:'Bad id', provider:'claude'}));
+    const card = A.parse('', 'bad-id', now);
+    parsed.mock.restore();
+    assert.equal(card.usageId, '');
+    for (const candidate of [card, {...card, id:mapped}]) {
+      const [section] = A.sections([candidate], rows, {'claude-1':mapped});
+      assert.deepEqual(section.cards.map((item, index) => [item.name, section.credits[index].length]), [['Bad id', 0], ['API credits', 1]]);
+    }
+  }
+});
+
 test('bad API credit mappings are ignored without blocking other settings', () => {
   const root = mkdtempSync(join(tmpdir(), 'mainframe-credits-'));
   try {
