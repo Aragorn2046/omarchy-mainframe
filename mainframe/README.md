@@ -85,7 +85,7 @@ Agents reads the display cache at `~/.cache/mainframe/api-credits-display.json`.
 
 To show the same balances on another computer, copy the file there with the same owner and mode rules, replaced atomically.
 
-Agents checks the file on opening, every minute while visible and on manual refresh. It displays only readings from the current valid cache and marks readings older than 24 hours as old, with the UTC date of the reading. A missing or empty cache hides the API credit rows. A failed read clears the amounts and marks the credits unavailable.
+Agents checks the file on opening, every minute while visible and on manual refresh. It displays only readings from the current valid cache and marks readings older than 24 hours as old, with the UTC date of the reading. A missing cache or an empty list (`[]`) hides the API credit rows. A failed read clears the amounts and marks the credits unavailable.
 
 ## Checks
 
