@@ -152,6 +152,8 @@ The Agents page estimates the API value of Claude Code and Codex token usage on 
 
 Some requests cost more than the listed rates, and the token data does not show which: long prompts on some models, and OpenAI cache writes. Models with `"at_least": true` in the price file have such requests. A total that includes one of these models shows `at least` before the amount. When models without a price have more than 5% of all tokens in a period, the card names them below that total.
 
+Below the estimate, `Real API spend` shows the money that was spent: the API credits used since the start of each credit pool and the cost of Jev in this month, as two separate amounts that are not part of the estimate, with `at least` before an amount when data is missing.
+
 The scan checks `~/.claude/projects`, `~/.claude-accounts/*/projects`, `$CLAUDE_CONFIG_DIR/projects` when set, `~/.config/claude/projects`, `~/.codex/sessions`, and `$CODEX_HOME/sessions` when set. The scan also reads the optional account log for account attribution.
 
 ## Monitor your other machines

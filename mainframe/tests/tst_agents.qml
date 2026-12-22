@@ -891,6 +891,33 @@ TestCase {
     compare(note.visible, false)
     compare(missing(0).visible, false)
   }
+  function test_value_card_shows_real_spend() {
+    var line = findChild(view, 'agents-real-spend'), note = findChild(view, 'agents-real-spend-note')
+    var card = findChild(view, 'agents-value-card'), plainHeight = card.height, now = Date.now()
+    function credit(pool, remaining, minutes) {
+      return {pool:pool, status:'ok', reading:{remaining_cents:remaining, total_cents:5000, expires_at:'2099-12-31', observed_at:new Date(now - minutes * 60000).toISOString()}}
+    }
+    verify(!line.visible); verify(!note.visible)
+    view.jevData = Object.assign(jevSample(), {month_usd:2})
+    compare(line.text, 'Real API spend: Jev this month $2.00')
+    verify(line.visible); verify(!note.visible)
+    view.apiCredits = [credit('claude-1', 4000, 5), credit('claude-2', 4500, 130)]
+    compare(line.text, 'Real API spend: credits used $15.00 · Jev this month $2.00')
+    compare(note.text, 'Credits count from the start of each pool, read 2 h ago.')
+    compare(note.color, view.mutedInk)
+    verify(note.visible)
+    tryVerify(function() { return card.height > plainHeight && note.y >= line.y + line.height && note.mapToItem(card, 0, note.height).y <= card.height })
+    view.geminiClock = now + 60 * 60000
+    compare(note.text, 'Credits count from the start of each pool, read 3 h ago.')
+    view.apiCredits = [credit('claude-1', 4000, 5), {pool:'claude-2', status:'unavailable'}]
+    view.jevData = Object.assign(jevSample(), {month_usd:2, scope:'1 OF 2 MACHINES'})
+    compare(line.text, 'Real API spend: credits used at least $10.00 · Jev this month at least $2.00')
+    view.jevData = null
+    compare(line.text, 'Real API spend: credits used at least $10.00')
+    view.apiCredits = [{pool:'claude-2', status:'unavailable'}]
+    verify(!line.visible); verify(!note.visible)
+    tryCompare(card, 'height', plainHeight)
+  }
   function test_refresh_preserves_value_rows() {
     view.valueData = valueData(1, [])
     var repeater = findChild(view, "agents-value-repeater")

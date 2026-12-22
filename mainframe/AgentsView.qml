@@ -65,6 +65,7 @@ Item {
     return {label:row.label, value:valueData.totals[row.key], atLeast:!!(valueData.atLeast && valueData.atLeast[row.key]), missing:UsageValue.missingText(valueData.missing && valueData.missing[row.key])}
   })
   readonly property var valueRows: [{name:'Claude', totals:valueData.providers.claude}, {name:'Codex', totals:valueData.providers.codex}].concat(valueData.hosts)
+  readonly property var realSpend: UsageValue.realSpend(creditRows, jevData, geminiClock)
   property var valueData: ({totals:{today:0,seven:0,thirty:0},providers:{claude:{},codex:{}},hosts:[],unpriced:[],partial:true,excluded:0})
   property color ink; property color mutedInk; property color accent; property color warning; property color critical
   property color cardColor; property color borderColor; property color track
@@ -441,6 +442,8 @@ Item {
             Repeater { objectName: 'agents-unpriced-repeater'; model: (root.valueData.unpriced && root.valueData.unpriced.length) || 0; delegate: Text { required property int index; readonly property var modelData: (root.valueData.unpriced && root.valueData.unpriced[index]) || ""; textFormat: Text.PlainText; text: modelData + ' — no price · ' + Agents.units((root.valueData.unpricedTokens || {})[modelData]) + ' tokens'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; Layout.fillWidth: true; elide: Text.ElideRight } }
             Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: 'Estimate at public API list prices; subscription fees not included.'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; wrapMode: Text.Wrap }
             Text { objectName: 'agents-value-at-least'; textFormat: Text.PlainText; Layout.fillWidth: true; visible: root.valueTotals.some(function(row) { return row.atLeast }); text: 'At least: long prompts and OpenAI cache writes cost more, and the token data does not show them.'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; wrapMode: Text.Wrap }
+            Text { objectName: 'agents-real-spend'; textFormat: Text.PlainText; Layout.fillWidth: true; Layout.topMargin: 8; visible: text !== ''; text: root.realSpend.text; color: root.ink; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
+            Text { objectName: 'agents-real-spend-note'; textFormat: Text.PlainText; Layout.fillWidth: true; visible: root.realSpend.readAt !== null; text: visible ? 'Credits count from the start of each pool, read ' + Agents.readingAge(root.realSpend.readAt, root.geminiClock) + ' ago.' : ''; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; wrapMode: Text.Wrap }
           }
         }
       }

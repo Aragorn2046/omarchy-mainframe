@@ -209,3 +209,40 @@ test('missing price text shows two names and the remaining count', () => {
   assert.equal(U.missingText(['a','b','c']), 'price missing for a, b and 1 more');
   assert.equal(U.missingText([]), ''); assert.equal(U.missingText(undefined), '');
 });
+const spendNow = Date.parse('2026-12-10T12:00:00Z');
+const pool = (total_cents, remaining_cents, observed_at = '2026-12-10T11:00:00Z') => ({pool:'claude-1', status:'ok', reading:{total_cents, remaining_cents, observed_at}});
+const jevMonth = (month_usd, scope = 'ALL MACHINES') => ({present:true, month_usd, scope});
+test('real spend shows credits and Jev as separate amounts with two decimals', () => {
+  const text = (credits, jev) => U.realSpend(credits, jev, spendNow).text;
+  assert.equal(text([pool(5000, 4000), pool(2000, 1500)], jevMonth(2)), 'Real API spend: credits used $15.00 · Jev this month $2.00');
+  assert.equal(text([pool(500000, 100000)], null), 'Real API spend: credits used $4,000.00');
+  assert.equal(text([], jevMonth(20)), 'Real API spend: Jev this month $20.00');
+  assert.equal(text([], jevMonth(0)), 'Real API spend: Jev this month $0.00');
+  assert.equal(text([pool(1000, 1000)], jevMonth(null)), 'Real API spend: credits used $0.00');
+  for (const jev of [null, undefined, jevMonth(null), {present:false, month_usd:null, scope:'0 OF 0 MACHINES'}])
+    assert.deepEqual(U.realSpend([], jev, spendNow), {text:'', readAt:null});
+});
+test('real spend marks a pool without a reading and never goes below zero', () => {
+  const run = credits => U.realSpend(credits, null, spendNow);
+  const unread = {pool:'claude-2', status:'unavailable'};
+  assert.equal(run([pool(5000, 4000), unread]).text, 'Real API spend: credits used at least $10.00');
+  for (const bad of [pool(5000, 1000, '2026-12-10T13:00:00Z'), pool(5000, 1000, 'bad'), pool(5000, null)])
+    assert.equal(run([pool(5000, 4000), bad]).text, 'Real API spend: credits used at least $10.00');
+  assert.deepEqual(run([unread]), {text:'', readAt:null});
+  assert.equal(run([pool(1000, 3000), pool(5000, 4000)]).text, 'Real API spend: credits used $10.00');
+});
+test('real spend keeps the oldest reading time in the sum', () => {
+  const rows = [pool(1000, 0), pool(1000, 0, '2026-12-08T12:00:00.123456Z'), pool(1000, 0, '2026-12-09T12:00:00Z'), pool(1000, 0, 'bad')];
+  assert.equal(U.realSpend(rows, null, spendNow).readAt, Date.parse('2026-12-08T12:00:00.123Z'));
+});
+test('real spend marks an incomplete Jev month from the Jev card data', () => {
+  const Jev = require('../lib/jev.js');
+  const record = {v:1,present:true,status:'ok',scanned_at:spendNow / 1000,day_utc:'2026-12-10',month_utc:'2026-12',complete:true,monthly_cap_usd:null,
+    cap_source:null,month_to_date_usd:3,today:{decisions:0,provider_calls:0,cached:0,denied:0,cost_usd:0},
+    days:Array.from({length:7}, (_, i) => ({date:'2026-12-' + String(i + 4).padStart(2, '0'), decisions:0})),error:null};
+  const text = entries => U.realSpend([], Jev.build(entries, spendNow), spendNow).text;
+  assert.equal(text([{name:'A', jev:record}]), 'Real API spend: Jev this month $3.00');
+  assert.equal(text([{name:'A', jev:{...record, complete:false}}]), 'Real API spend: Jev this month at least $3.00');
+  assert.equal(text([{name:'A', jev:record}, {name:'B', jev:null}]), 'Real API spend: Jev this month at least $3.00');
+  assert.equal(text([{name:'A', jev:null}]), '');
+});

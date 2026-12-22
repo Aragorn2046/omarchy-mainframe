@@ -12,8 +12,8 @@ function priceFor(table, provider, model) {
   return Object.prototype.hasOwnProperty.call(models, normalized) ? models[normalized] : null;
 }
 function zero() { return {today: 0, seven: 0, thirty: 0}; }
-function money(value) {
-  var digits = value < 10 ? 2 : value < 100 ? 1 : 0;
+function money(value, decimals) {
+  var digits = decimals !== undefined ? decimals : value < 10 ? 2 : value < 100 ? 1 : 0;
   var parts = Number(value || 0).toFixed(digits).split('.');
   parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   return '$' + parts.join('.');
@@ -144,4 +144,20 @@ function calculate(hosts, prices, now) {
   }
   return result;
 }
-if (typeof module !== 'undefined') module.exports = {calculate:calculate, entriesFor:entriesFor, priceFor:priceFor, money:money, missingText:missingText, localDay:localDay, hasDays:hasDays, sameContent:sameContent, preferredUsage:preferredUsage};
+// Real money, unlike the estimate above. The credits and the Jev month cover different periods, so they are never added.
+function realSpend(creditRows, jev, now) {
+  var used = 0, readAt = null, unread = false, parts = [];
+  (creditRows || []).forEach(function(row) {
+    var reading = row.reading;
+    // The QML engine reads at most three decimals of a second.
+    var at = reading ? Date.parse(String(reading.observed_at).replace(/(\.\d{3})\d+/, '$1').toUpperCase()) : NaN;
+    if (!(at <= now) || !Number.isFinite(reading.total_cents) || !Number.isFinite(reading.remaining_cents)) { unread = true; return; }
+    used += Math.max(0, reading.total_cents - reading.remaining_cents);
+    readAt = readAt === null ? at : Math.min(readAt, at);
+  });
+  if (readAt !== null) parts.push('credits used ' + (unread ? 'at least ' : '') + money(used / 100, 2));
+  if (jev && jev.present && Number.isFinite(jev.month_usd))
+    parts.push('Jev this month ' + (jev.scope === 'ALL MACHINES' ? '' : 'at least ') + money(jev.month_usd, 2));
+  return {text:parts.length ? 'Real API spend: ' + parts.join(' · ') : '', readAt:readAt};
+}
+if (typeof module !== 'undefined') module.exports = {calculate:calculate, entriesFor:entriesFor, priceFor:priceFor, money:money, missingText:missingText, realSpend:realSpend, localDay:localDay, hasDays:hasDays, sameContent:sameContent, preferredUsage:preferredUsage};
