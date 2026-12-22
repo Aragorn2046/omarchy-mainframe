@@ -167,7 +167,8 @@ def ssh_argv(host):
             '-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no', '-o', 'ClearAllForwardings=yes',
             '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', '-o', 'PermitLocalCommand=no',
             '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'RemoteCommand=none',
-            '-o', 'StdinNull=no', '-o', 'ForkAfterAuthentication=no']
+            '-o', 'StdinNull=no', '-o', 'ForkAfterAuthentication=no', '-o', 'SessionType=default',
+            '-o', 'Tunnel=no', '-o', 'AddKeysToAgent=no']
     if 'port' in host:
         argv.extend(('-p', str(int(host['port']))))
     if 'user' in host:

@@ -141,7 +141,8 @@ class ApiCreditTests(unittest.TestCase):
         self.assertEqual(json.loads(wire), {'status': 'ok', 'api_credits': [self.good, self.missing]})
         argv = json.loads((self.home / 'ssh-args').read_text())
         for option in ('StrictHostKeyChecking=yes', 'BatchMode=yes', 'ClearAllForwardings=yes', 'UpdateHostKeys=no',
-                       'StdinNull=no', 'ForkAfterAuthentication=no'):
+                       'StdinNull=no', 'ForkAfterAuthentication=no', 'SessionType=default', 'Tunnel=no',
+                       'AddKeysToAgent=no'):
             self.assertIn(option, argv[:argv.index('--')])
             self.assertEqual(argv[argv.index(option) - 1], '-o')
         self.assertEqual(argv[-13:], ['-p', '2233', '-l', 'reader', '-i', '~/.ssh/fixture-key', '-o', 'IdentitiesOnly=yes',
@@ -153,20 +154,36 @@ class ApiCreditTests(unittest.TestCase):
         self.assertEqual(credits.snapshot(), {'status': 'missing'})
 
     @unittest.skipUnless(shutil.which('ssh'), 'ssh is not installed')
-    def test_ssh_overrides_inherited_stdin_and_fork_settings(self):
-        config = self.home / 'ssh-config'
-        config.write_text('Host *\n  StdinNull yes\n  ForkAfterAuthentication yes\n')
-        inherited = subprocess.run(['ssh', '-F', config, '-G', 'credit-source', 'true'],
-                                   capture_output=True, text=True, timeout=5)
-        if inherited.returncode and 'Bad configuration option' in inherited.stderr:
-            self.skipTest('ssh does not support these options')
-        self.assertIn('stdinnull yes', inherited.stdout.splitlines())
-        self.assertIn('forkafterauthentication yes', inherited.stdout.splitlines())
+    def test_ssh_overrides_inherited_settings(self):
+        # Option: (opposite value in the profile, effective value in the output of ssh -G).
+        options = {'RequestTTY': ('force', 'false'), 'BatchMode': ('no', 'yes'), 'ConnectTimeout': ('77', '3'),
+                   'StrictHostKeyChecking': ('no', 'true'), 'UpdateHostKeys': ('yes', 'false'),
+                   'ClearAllForwardings': ('no', 'yes'), 'ForwardAgent': ('yes', 'no'), 'ForwardX11': ('yes', 'no'),
+                   'PermitLocalCommand': ('yes', 'no'), 'ControlMaster': ('yes', 'false'),
+                   'ControlPath': ('/fixture/control', 'none'), 'RemoteCommand': ('false', 'none'),
+                   'StdinNull': ('yes', 'no'), 'ForkAfterAuthentication': ('yes', 'no'),
+                   'SessionType': ('none', 'default'), 'Tunnel': ('yes', 'false'), 'AddKeysToAgent': ('yes', 'false'),
+                   'IdentitiesOnly': ('no', 'yes')}
         argv = credits.ssh_argv(self.host)
-        result = subprocess.run([argv[0], '-F', config, '-G', *argv[1:]],
-                                capture_output=True, text=True, check=True, timeout=5)
-        self.assertIn('stdinnull no', result.stdout.splitlines())
-        self.assertIn('forkafterauthentication no', result.stdout.splitlines())
+        passed = {value.split('=')[0] for flag, value in zip(argv, argv[1:]) if flag == '-o'}
+        self.assertEqual(passed | {'RequestTTY'}, set(options))
+        config = self.home / 'ssh-config'
+        config.write_text('Host *\n' + ''.join(f'  {name} {value[0]}\n' for name, value in options.items()))
+
+        def effective(*args):
+            result = subprocess.run(['ssh', '-G', '-F', config, *args], capture_output=True, text=True, timeout=5)
+            if result.returncode and 'Bad configuration option' in result.stderr:
+                self.skipTest('ssh does not support these options')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            lines = dict(line.split(' ', 1) for line in result.stdout.splitlines() if ' ' in line)
+            # ssh -G leaves out ControlPath and RemoteCommand when they are none.
+            return {name: lines.get(name.lower(), 'none') for name in options}
+
+        expected = {name: value[1] for name, value in options.items()}
+        inherited = effective('credit-source')
+        for name in options:
+            self.assertNotEqual(inherited[name], expected[name], name)
+        self.assertEqual(effective(*argv[1:]), expected)
 
     def test_remote_failure_does_not_read_the_local_cache(self):
         self.configure('credit-source', [self.host])
