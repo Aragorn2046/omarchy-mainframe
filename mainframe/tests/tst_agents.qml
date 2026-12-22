@@ -81,7 +81,7 @@ TestCase {
     var expiry = new Date(now + 3 * 86400000).toISOString().slice(0, 10)
     testCase.width = 220
     view.rows = [
-      {id:'acct-a', name:'Alpha', provider:'claude', limits:[{label:'Weekly', percent:35}],
+      {id:'acct-a', usageId:'acct-a', name:'Alpha', provider:'claude', limits:[{label:'Weekly', percent:35}],
        paidAllowance:{text:'Paid allowance', fraction:null, critical:false, muted:false, reset:''}},
       {name:'Beta', provider:'anthropic', limits:[]}
     ]
@@ -134,7 +134,7 @@ TestCase {
     ]
   }
   function test_api_credits_follow_their_account(data) {
-    view.rows = data.ids.map(function(id) { return {id:id, name:id, provider:'claude', limits:[]} })
+    view.rows = data.ids.map(function(id) { return {id:id, usageId:id, name:id, provider:'claude', limits:[]} })
     view.apiCredits = [{pool:'claude-1', status:'unavailable'}, {pool:'claude-2', status:'unavailable'}]
     view.apiCreditAccounts = data.mapping
     tryVerify(function() { return view.checkLayout() === 0 })
