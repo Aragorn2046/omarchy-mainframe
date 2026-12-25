@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { createRequire } from "node:module";
@@ -45,6 +45,24 @@ test("all QML Text objects render as plain text", () => {
   const problems = qmlFiles(root).flatMap(path =>
     missingPlainText(readFileSync(path, "utf8")).map(line => `${path}:${line}`));
   assert.deepEqual(problems, []);
+});
+
+function inlineComponents(source) {
+  return [...source.matchAll(/(?:^|[;{}])\s*component\s+([A-Z]\w*)\s*:/gm)].map(match => match[1]);
+}
+
+test("application QML adds no inline components that an open window cannot reload", () => {
+  assert.deepEqual(inlineComponents('Item {\n  component One: Item {}\n  Item {} component Two : Item {}\n}\nItem { component Three: Item {} }'), ["One", "Two", "Three"]);
+  assert.deepEqual(inlineComponents('// component One: Item {}\nLoader { sourceComponent: Item {} }\nproperty Component component: null'), []);
+
+  const known = []; // Entries look like "AgentsView.qml: PageButton".
+  const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+  const added = qmlFiles(root).map(path => relative(root, path)).filter(name => !name.startsWith("tests/"))
+    .flatMap(name => inlineComponents(readFileSync(join(root, name), "utf8")).map(component => `${name}: ${component}`))
+    .filter(entry => !known.includes(entry));
+  assert.deepEqual(added, [], `New inline component: ${added.join(", ")}. An open window cannot hot-reload a new inline ` +
+    'component in a file it already loaded: Quickshell reports "X is not a type" and keeps the old version. ' +
+    "Move each component to its own file, such as mainframe/PageButton.qml.");
 });
 
 test("every Shortcut releases its key grab before Qt quits", () => {
