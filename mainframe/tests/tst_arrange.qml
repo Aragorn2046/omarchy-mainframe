@@ -20,11 +20,17 @@ TestCase {
     onArrangeRequested: testCase.requested++
     onSaveArrangement: function(saved) { testCase.stored = JSON.stringify(saved); arrangement = JSON.parse(testCase.stored) }
   }
-  ArrangePanel {
-    id: panel
-    anchors.fill: parent; visible: false
-    onChanged: function(saved) { arrangement = saved }
-    onClose: testCase.closed++
+  property var pageItems: []
+  property var panelArrangement: none
+  readonly property var panel: loader.item
+  Loader {
+    id: loader
+    anchors.fill: parent; active: false
+    sourceComponent: ArrangePanel {
+      items: testCase.pageItems; arrangement: testCase.panelArrangement
+      onChanged: function(saved) { testCase.panelArrangement = saved }
+      onClose: testCase.closed++
+    }
   }
   function init() {
     testCase.width = 1280; requested = 0; closed = 0; stored = ''
@@ -33,8 +39,8 @@ TestCase {
     view.arrangement = none
     view.rows = [{name:'Alpha', provider:'claude'}, {name:'Beta', provider:'claude'}, {name:'Gamma', provider:'codex'}, {name:'Delta', provider:'grok'}]
     view.valueData = {totals:{today:12,seven:65,thirty:240}, providers:{claude:{today:12},codex:{}}, hosts:[], unpriced:[], unpricedTokens:{}, partial:false, excluded:0}
-    panel.canHide = true; panel.arrangement = none; panel.visible = false
-    panel.items = ['a', 'b', 'c', 'd', 'e'].map(function(id) { return {id:id, name:'Card ' + id, subtitle:'Provider'} })
+    loader.active = false; panelArrangement = none
+    pageItems = ['a', 'b', 'c', 'd', 'e'].map(function(id) { return {id:id, name:'Card ' + id, subtitle:'Provider'} })
     settle()
   }
   function cardId(name) { return view.arrangeItems.filter(function(item) { return item.name === name })[0].id }
@@ -227,9 +233,9 @@ TestCase {
     compare(JSON.parse(stored), {order:[cardId('Beta'), cardId('Alpha')], hidden:[cardId('Gamma')], expanded:[cardId('Alpha')]})
     view.arrangement = none; settle(); compare(modelCount('Alpha'), 0)
     view.arrangement = JSON.parse(stored); settle(); compare(modelCount('Alpha'), 3)
-    panel.arrangement = JSON.parse(stored); openPanel(1280)
+    panelArrangement = JSON.parse(stored); openPanel(1280)
     mouseClick(findChild(panel, 'arrange-reset'))
-    compare(panel.arrangement, {order:[], hidden:[], expanded:[cardId('Alpha')]})
+    compare(panelArrangement, {order:[], hidden:[], expanded:[cardId('Alpha')]})
   }
   function test_toggle_all_model_lists() {
     var rows = modelRows(3, 10)
@@ -298,11 +304,11 @@ TestCase {
 
   QtObject { id: shell; property bool appExiting: false }
   function cleanupTestCase() { shell.appExiting = true }
-  Shortcut { id: pageDown; sequences: shell.appExiting ? [] : ['Space']; property int count: 0; enabled: view.visible && !panel.visible; onActivated: count++ }
+  Shortcut { id: pageDown; sequences: shell.appExiting ? [] : ['Space']; property int count: 0; enabled: view.visible && !loader.active; onActivated: count++ }
   SignalSpy { id: heights; signalName: 'heightChanged' }
   SignalSpy { id: removed; signalName: 'itemRemoved' }
   SignalSpy { id: saves; target: view; signalName: 'saveArrangement' }
-  function openPanel(width) { testCase.width = width; panel.visible = true; waitForRendering(panel, 200) }
+  function openPanel(width) { testCase.width = width; loader.active = true; waitForRendering(panel, 200) }
   function row(index) { return findChild(panel, 'arrange-rows').itemAt(index) }
   function part(index, name) { return findChild(row(index), 'arrange-' + name) }
   function order() { return panel.rows.map(function(item) { return item.id }).join('') }
@@ -311,23 +317,23 @@ TestCase {
     openPanel(data.size)
     mouseClick(part(0, 'down')); mouseClick(part(1, 'down'))
     compare(order(), 'bcade')
-    var byButtons = JSON.stringify(panel.arrangement)
+    var byButtons = JSON.stringify(panelArrangement)
     mouseClick(findChild(panel, 'arrange-reset'))
-    compare(JSON.stringify(panel.arrangement), JSON.stringify(none))
+    compare(JSON.stringify(panelArrangement), JSON.stringify(none))
     var handle = part(0, 'handle'), h = panel.rowHeight
     mousePress(handle, 10, 10)
     mouseMove(handle, 10, 10 + h); compare(row(1).y, 0)
     // The handle moves with its row, so each position is relative to the moved handle.
     mouseMove(handle, 10, 10 + h); compare(order(), 'abcde')
     mouseRelease(handle, 10, 10)
-    compare(JSON.stringify(panel.arrangement), byButtons)
+    compare(JSON.stringify(panelArrangement), byButtons)
     compare(findChild(panel, 'arrange-list').contentY, 0)
     mouseClick(findChild(panel, 'arrange-done')); compare(closed, 1)
   }
   function test_touch_drag_does_not_scroll_and_list_still_flicks() {
     var items = []
     for (var i = 0; i < 40; i++) items.push({id:'i' + i, name:'Card ' + i, subtitle:''})
-    panel.items = items
+    pageItems = items
     openPanel(412)
     var list = findChild(panel, 'arrange-list'), handle = part(0, 'handle'), touch = touchEvent(panel)
     var x = handle.mapToItem(panel, 20, 0).x, y = handle.mapToItem(panel, 0, 20).y
@@ -354,7 +360,7 @@ TestCase {
   function test_hold_without_moving(data) {
     var items = []
     for (var i = 0; i < 40; i++) items.push({id:'i' + i, name:'Card ' + i, subtitle:''})
-    panel.items = items
+    pageItems = items
     openPanel(1280)
     var list = findChild(panel, 'arrange-list'), step = data.bottom ? 1 : -1, before = order()
     list.contentY = 300
@@ -369,22 +375,13 @@ TestCase {
     mouseMove(panel, x, y); mouseRelease(panel, x, y)
     verify(order() !== before)
   }
-  function test_hold_during_a_refresh_does_not_move() {
-    openPanel(1280)
-    var start = part(1, 'handle').mapToItem(panel, 10, 10)
-    mousePress(panel, start.x, start.y)
-    panel.items = [{id:'n', name:'Card n', subtitle:''}].concat(panel.items)
-    compare(panel.dragFrom, 2); compare(panel.dragTo, 2)
-    mouseRelease(panel, start.x, start.y)
-    compare(order(), 'nabcde'); compare(panel.arrangement, none)
-  }
   function test_hide_checkbox_and_machines() {
     openPanel(412)
     mouseClick(part(1, 'check'))
-    compare(panel.arrangement.hidden.join(), 'b'); compare(part(1, 'check').checked, false); compare(order(), 'abcde')
+    compare(panelArrangement.hidden.join(), 'b'); compare(part(1, 'check').checked, false); compare(order(), 'abcde')
     mouseClick(part(1, 'check'))
-    compare(panel.arrangement.hidden.length, 0); compare(part(1, 'check').checked, true)
-    panel.arrangement = {order:[], hidden:['b']}; compare(part(1, 'check').checked, false)
+    compare(panelArrangement.hidden.length, 0); compare(part(1, 'check').checked, true)
+    panelArrangement = {order:[], hidden:['b']}; compare(part(1, 'check').checked, false)
     panel.canHide = false
     verify(!part(1, 'check').visible)
   }
@@ -411,7 +408,7 @@ TestCase {
   function test_long_names_fit_data() { return [{tag:'phone', size:412}, {tag:'desktop', size:1280}] }
   function test_long_names_fit(data) {
     var name = 'A very long account name that never ends '.repeat(5)
-    panel.items = ['a', 'b', 'c'].map(function(id) { return {id:id, name:name, subtitle:name} })
+    pageItems = ['a', 'b', 'c'].map(function(id) { return {id:id, name:name, subtitle:name} })
     openPanel(data.size)
     compare(panel.compact, data.size === 412)
     var card = findChild(panel, 'arrange-card')
@@ -428,40 +425,43 @@ TestCase {
       controls.forEach(function(control) { verify(control.height >= 44); verify(control.width >= 44) })
     }
   }
-  function test_drag_survives_a_refresh_data() {
-    function item(id, ids) { return {id:id, ids:ids || [id], name:id, subtitle:''} }
-    var a = item('a'), c = item('c'), d = item('d'), group = item('b', ['b', 'z'])
-    return [
-      {tag:'first ID changes', from:1, before:[a, group, c, d], after:[a, item('z', ['z', 'b']), c, d], result:'a c z d'},
-      {tag:'item added above', from:1, before:[a, group, c, d], after:[item('n'), a, group, c, d], result:'n a b c d'},
-      {tag:'other item leaves', from:1, before:[a, group, c, d], after:[group, c, d], result:'c d b'},
-      {tag:'last row, other item leaves', from:3, before:[a, c, d, group], after:[c, d, group], result:'c b d'}]
-  }
-  function test_drag_survives_a_refresh(data) {
-    panel.items = data.before
+  function item(id) { return {id:id, name:'Card ' + id, subtitle:''} }
+  function pageOrder() { return Arrange.apply(pageItems, panelArrangement).map(function(item) { return item.id }).join('') }
+  function test_checkbox_held_during_a_refresh() {
     openPanel(1280)
-    var list = findChild(panel, 'arrange-list'), target = data.from === 3 ? 1 : data.from + 1
-    var start = part(data.from, 'handle').mapToItem(panel, 10, 10)
-    var x = start.x, y = list.mapFromItem(panel, x, start.y).y + (target - data.from) * panel.rowHeight
-    function pointer() { return list.mapToItem(panel, 0, y).y }
-    mousePress(panel, x, start.y); mouseMove(panel, x, pointer())
-    panel.items = data.after
-    verify(panel.dragFrom >= 0)
-    compare(panel.dragTo, Math.min(target, data.after.length - 1))
-    wait(50)
-    mouseMove(panel, x, pointer()); mouseRelease(panel, x, pointer())
-    compare(panel.dragFrom, -1)
-    compare(panel.rows.map(function(item) { return item.id }).join(' '), data.result)
-    compare(findChild(panel, 'arrange-rows').count, data.after.length)
+    var check = part(1, 'check')
+    mousePress(check)
+    pageItems = ['a', 'c', 'd', 'e', 'f'].map(item)
+    mouseRelease(check)
+    compare(panelArrangement.hidden, ['b'])
+    compare(check.checked, false)
   }
-  function test_drag_stops_when_its_item_is_gone() {
+  function test_drag_held_during_a_refresh() {
+    pageItems = [item('a'), item('b'), item('c'), item('d')]
     openPanel(1280)
-    var handle = part(1, 'handle')
-    mousePress(handle, 10, 10); mouseMove(handle, 10, 10 + panel.rowHeight)
-    panel.items = panel.items.filter(function(item) { return item.id !== 'b' }).concat([{id:'f', name:'Card f', subtitle:''}])
-    compare(panel.dragFrom, -1)
-    mouseRelease(panel, 10, 10)
-    compare(panel.arrangement, none)
+    var start = part(1, 'handle').mapToItem(panel, 10, 10), y = start.y + panel.rowHeight
+    mousePress(panel, start.x, start.y); mouseMove(panel, start.x, y)
+    pageItems = [item('n')].concat(pageItems)
+    mouseRelease(panel, start.x, y)
+    compare(order(), 'acbd'); compare(pageOrder(), 'nacbd')
+    loader.active = false; openPanel(1280)
+    compare(order(), 'nacbd')
+  }
+  function test_item_that_left_the_page_still_moves() {
+    openPanel(1280)
+    pageItems = pageItems.filter(function(item) { return item.id !== 'b' })
+    mouseClick(part(1, 'down')); compare(order(), 'acbde')
+    var start = part(2, 'handle').mapToItem(panel, 10, 10), y = start.y + panel.rowHeight
+    mousePress(panel, start.x, start.y); mouseMove(panel, start.x, y); mouseRelease(panel, start.x, y)
+    compare(order(), 'acdbe'); compare(pageOrder(), 'acde')
+  }
+  function test_drag_keeps_its_card_when_the_arrangement_changes() {
+    openPanel(1280)
+    var start = part(1, 'handle').mapToItem(panel, 10, 10), y = start.y + panel.rowHeight
+    mousePress(panel, start.x, start.y); mouseMove(panel, start.x, y)
+    panelArrangement = {order:['b', 'a', 'c', 'd', 'e'], hidden:[]}
+    mouseRelease(panel, start.x, y)
+    compare(order(), 'acbde')
   }
   function test_two_changes_in_a_row_both_count() {
     view.rows = modelRows(3, 10); packedTight()
@@ -472,20 +472,7 @@ TestCase {
     var first = part(0, 'down'), second = part(1, 'down')
     first.clicked(); second.clicked()
     compare(order(), 'bcade')
-    compare(panel.rows, Arrange.apply(panel.items, panel.arrangement))
-  }
-  function test_drag_keeps_its_own_ids() {
-    function item(id, ids) { return {id:id, ids:ids || [id], name:id, subtitle:''} }
-    panel.items = [item('b'), item('a'), item('c')]
-    openPanel(1280)
-    var start = part(1, 'handle').mapToItem(panel, 10, 10)
-    mousePress(panel, start.x, start.y)
-    panel.items = [item('b', ['b', 'a']), item('c')]
-    compare(panel.dragFrom, 0)
-    panel.items = [item('b'), item('a'), item('c')]
-    compare(panel.dragFrom, 1)
-    mouseMove(panel, start.x, start.y + panel.rowHeight); mouseRelease(panel, start.x, start.y + panel.rowHeight)
-    compare(order(), 'bca')
+    compare(panel.rows, Arrange.apply(pageItems, panelArrangement))
   }
   function test_arrange_controls_keyboard_data() { return [{tag:'button', name:'agents-arrange'}, {tag:'hidden line', name:'agents-hidden-line'}] }
   function test_arrange_controls_keyboard(data) {

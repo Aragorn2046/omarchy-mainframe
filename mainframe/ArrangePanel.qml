@@ -14,19 +14,20 @@ FocusScope {
   // The host sets the new `arrangement` before this signal returns, also for `saveArrangement` in AgentsView.
   signal changed(var saved)
   signal close()
-  readonly property var entries: Arrange.group(items)
+  // The list stays as it was when the panel opened, so new data never moves a row under the pointer.
+  property var entries: []
+  onItemsChanged: if (!entries.length) entries = Arrange.group(items)
   readonly property var rows: Arrange.apply(entries, arrangement)
   readonly property int rowHeight: compact ? 56 : 44
   readonly property int controlSize: compact ? 44 : 30
-  property var dragIds: []
-  property int dragFrom: -1
+  property string dragId: ''
+  readonly property int dragFrom: Arrange.find(rows, dragId)
   property real dragGrab: 0
   property real dragPointer: 0
   property real dragStart: 0
   property bool dragMoved: false
   readonly property real dragY: !dragMoved ? dragFrom * rowHeight : Math.max(0, Math.min((rows.length - 1) * rowHeight, list.contentY + dragPointer - dragGrab))
   readonly property int dragTo: dragFrom < 0 ? -1 : Math.round(dragY / rowHeight)
-  onRowsChanged: if (dragFrom >= 0) dragFrom = dragIds.map(function(id) { return Arrange.find(rows, id) }).find(function(index) { return index >= 0 }) ?? -1
   function shiftedIndex(index) {
     if (dragFrom < 0 || index === dragFrom) return index
     if (index > dragFrom && index <= dragTo) return index - 1
@@ -41,8 +42,8 @@ FocusScope {
   }
   function drop() {
     if (dragFrom < 0) return
-    var id = rows[dragFrom].id, delta = dragTo - dragFrom
-    dragFrom = -1
+    var id = dragId, delta = dragTo - dragFrom
+    dragId = ''
     if (delta !== 0) move(id, delta)
   }
   function showRow(index) {
@@ -52,7 +53,7 @@ FocusScope {
   }
   function focusFirst() { var row = repeater.itemAt(0); (row ? row.handleItem : resetButton).forceActiveFocus(Qt.TabFocusReason) }
   function takeFocus() { heading.focus = true; forceActiveFocus() }
-  onVisibleChanged: if (visible) takeFocus(); else dragFrom = -1
+  onVisibleChanged: if (visible) takeFocus(); else dragId = ''
   Component.onCompleted: if (visible) takeFocus()
   Keys.onEscapePressed: root.close()
   Accessible.role: Accessible.Dialog
@@ -86,7 +87,7 @@ FocusScope {
           delegate: Rectangle {
             id: row; objectName: 'arrange-row'
             required property int index
-            readonly property var item: root.rows[index] || ({id:'', name:'', subtitle:''})
+            readonly property var item: root.rows[index]
             readonly property bool dragging: root.dragFrom === index
             readonly property bool shown: !root.canHide || !Arrange.isHidden(item, root.arrangement)
             property alias handleItem: handle
@@ -149,26 +150,21 @@ FocusScope {
                 onClicked: root.moveFrom(row.index, 1, 'down')
               }
             }
+            MouseArea {
+              width: handle.width; height: parent.height; preventStealing: true; cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+              onPressed: function(mouse) {
+                root.dragStart = root.dragPointer = mapToItem(list, 0, mouse.y).y
+                root.dragGrab = mouse.y
+                root.dragMoved = false; root.dragId = row.item.id
+              }
+              onPositionChanged: function(mouse) {
+                root.dragPointer = mapToItem(list, 0, mouse.y).y
+                if (Math.abs(root.dragPointer - root.dragStart) > Application.styleHints.startDragDistance) root.dragMoved = true
+              }
+              onReleased: root.drop()
+              onCanceled: root.dragId = ''
+            }
           }
-        }
-        // New data can replace the rows, so the drag area stands apart from them.
-        MouseArea {
-          objectName: 'arrange-drag'
-          z: 2; width: root.compact ? 44 : 30; height: list.contentHeight
-          preventStealing: true; cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
-          onPressed: function(mouse) {
-            var index = Math.max(0, Math.min(root.rows.length - 1, Math.floor(mouse.y / root.rowHeight))), item = root.rows[index]
-            root.dragPointer = mapToItem(list, mouse.x, mouse.y).y
-            root.dragStart = mapToItem(root, mouse.x, mouse.y).y; root.dragMoved = false
-            root.dragGrab = mouse.y - index * root.rowHeight
-            root.dragIds = item.ids || [item.id]; root.dragFrom = index
-          }
-          onPositionChanged: function(mouse) {
-            root.dragPointer = mapToItem(list, mouse.x, mouse.y).y
-            if (Math.abs(mapToItem(root, mouse.x, mouse.y).y - root.dragStart) > Application.styleHints.startDragDistance) root.dragMoved = true
-          }
-          onReleased: root.drop()
-          onCanceled: root.dragFrom = -1
         }
       }
       RowLayout {

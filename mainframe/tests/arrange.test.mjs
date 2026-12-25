@@ -177,18 +177,36 @@ test("the desktop host has a new arrangement at once, also while a write runs", 
   const source = readFileSync(new URL("../shell.qml", import.meta.url), "utf8");
   const save = source.match(/function saveConfig\(kind, value\) \{[\s\S]*?\n  \}/)[0];
   const state = { settingsLoaded: true, settingsData: { settings: {} }, settingsRevision: 0, Navigation: require("../lib/navigation.js"),
-    configWriter: { running: false }, Quickshell: { shellDir: "" } };
+    configWriter: { running: false }, configReader: { running: false }, settingsOverlay: {}, agentsVisible: false,
+    Qt: { callLater: callback => later.push(callback) }, Quickshell: { shellDir: "" } }, later = [];
   state.shell = state;
   runInNewContext(save, state);
   const handlers = ["onChanged", "onSaveArrangement"].map(name => source.match(new RegExp(name + ": (function\\(saved\\) \\{.*\\})\\n"))[1]);
   assert.match(source, /arrangement: shell\.settingsData\.settings\.agentArrangement/);
   let saved = none;
+  const values = [];
   for (const handler of handlers) {
     saved = Arrange.move(saved, items, "a", 1);
     runInNewContext("(" + handler + ")", state)(saved);
     assert.equal(state.settingsData.settings.agentArrangement, saved);
     assert.equal(state.configWriter.running, true);
+    values.push(saved);
   }
+  const written = () => JSON.parse(state.configInput).data.agentArrangement;
+  assert.notDeepEqual(values[0], values[1]);
+  assert.deepEqual(written(), values[0]);
+  const exited = source.match(/id: configWriter\n[\s\S]*?onExited: (function\(code, status\) \{[\s\S]*?\n    \})/)[1];
+  const finish = () => {
+    state.configWriter.running = false;
+    runInNewContext("(" + exited + ")", state)(0, 0);
+    later.splice(0).forEach(callback => callback());
+  };
+  finish();
+  assert.equal(state.configWriter.running, true);
+  assert.deepEqual(written(), values[1]);
+  finish();
+  assert.equal(state.configWriter.running, false);
+  assert.equal(state.configReader.running, true);
 });
 
 test("an unreadable report leaves the saved state of its card alone", () => {
