@@ -18,8 +18,7 @@ import gemini_team_plan as plan
 READER = MAINFRAME / 'gemini_team_plan.py'
 ACCOUNT = {'id': 'gemini-team-premium', 'name': 'Gemini Team Premium',
            'provider': 'command', 'command': [sys.executable, str(READER)]}
-FALLBACK = ("No fresh quota readings are available. "
-            "Google's Antigravity CLI currently omits per-user quota values and reset dates for Team Premium.")
+FALLBACK = 'No fresh quota reading is available.'
 
 
 class GeminiTeamPlanTests(unittest.TestCase):
@@ -31,6 +30,7 @@ class GeminiTeamPlanTests(unittest.TestCase):
         self.agy.parent.mkdir(parents=True)
         self.now = datetime.datetime.now(datetime.timezone.utc)
         self.fleet = root / plan.FLEET_PATH
+        self.quota = root / plan.QUOTA_PATH
         self.fleet.parent.mkdir(parents=True)
         self.usage = {
             'schema': 1, 'timezone': plan.FLEET_ZONE, 'generated_at': self.now.isoformat(),
@@ -39,6 +39,10 @@ class GeminiTeamPlanTests(unittest.TestCase):
             'partial': False, 'missing': [], 'cost_usd': 0.12,
         }
         self.reset = (self.now + datetime.timedelta(hours=1)).isoformat()
+        self.latest = {'ts': self.now.isoformat(), 'state': 'ok', 'weekly_used': 4.346,
+                       'pace': 50.3, 'five_hour_used': 0, 'reset': self.after(days=4),
+                       'five_hour_reset': self.reset}
+        self.snapshot = {'version': 1, 'latest': self.latest}
         self.display = {
             'id': 'agy', 'tierLabel': '  GEMINI  Team Premium  ', 'ready': True,
             'limitsFetchedAt': int((self.now - datetime.timedelta(minutes=1)).timestamp() * 1000),
@@ -51,6 +55,16 @@ class GeminiTeamPlanTests(unittest.TestCase):
         self.agy.write_text(json.dumps(record))
         return self.run_script(READER)
 
+    def after(self, **delta):
+        return (self.now + datetime.timedelta(**delta)).isoformat()
+
+    def snapshot_report(self, **latest):
+        return plan.report(None, self.now, json.dumps({'version': 1, 'latest': {**self.latest, **latest}}))
+
+    def write_private(self, path, value):
+        path.write_text(json.dumps(value))
+        path.chmod(0o600)
+
     def run_script(self, script, *args, **kwargs):
         result = subprocess.run([sys.executable, str(script), *args], env=self.env,
                                 check=True, capture_output=True, text=True, timeout=5, **kwargs)
@@ -62,31 +76,32 @@ class GeminiTeamPlanTests(unittest.TestCase):
         self.assertTrue(result['ready'])
         self.assertFalse(result['hasLocalStats'])
         self.assertNotIn('limitsFetchedAt', result)
+        self.assertNotIn('limitsSource', result)
+        self.assertNotIn('limitsStale', result)
         self.assertNotIn('geminiUsage', result)
 
-    def test_default_reads_only_the_private_bounded_local_export(self):
-        with patch.dict(os.environ, self.env), patch.object(plan, 'read_fleet_ssh') as ssh:
-            self.assertIsNone(plan.fleet_source(None))
-            self.fleet.write_text(json.dumps(self.usage))
-            self.fleet.chmod(0o644)
-            self.assertIsNone(plan.fleet_source(None))
-            self.fleet.chmod(0o600)
-            self.assertEqual(plan.fleet_usage(plan.fleet_source(None), self.now), self.usage)
-            self.fleet.write_bytes(b' ' * (plan.MAX_BYTES + 1))
-            self.assertIsNone(plan.fleet_source(None))
-            other = self.fleet.with_suffix('.other')
-            self.fleet.rename(other)
-            self.fleet.symlink_to(other.name)
-            self.assertIsNone(plan.fleet_source(None))
-            self.fleet.unlink()
-            os.mkfifo(self.fleet, 0o600)
-            self.assertIsNone(plan.fleet_source(None))
+    def test_default_reads_only_private_bounded_local_files(self):
+        with patch.dict(os.environ, self.env), patch.object(plan, 'read_cache_ssh') as ssh:
+            for index, (path, value) in enumerate(((self.fleet, self.usage), (self.quota, self.snapshot))):
+                with self.subTest(path=path.name):
+                    self.assertIsNone(plan.read_sources(None)[index])
+                    self.write_private(path, value)
+                    path.chmod(0o644)
+                    self.assertIsNone(plan.read_sources(None)[index])
+                    path.chmod(0o600)
+                    self.assertEqual(plan.read_sources(None)[index], path.read_text())
+                    path.write_bytes(b' ' * (plan.MAX_BYTES + 1))
+                    self.assertIsNone(plan.read_sources(None)[index])
+                    path.unlink()
+                    os.mkfifo(path, 0o600)
+                    self.assertIsNone(plan.read_sources(None)[index])
             ssh.assert_not_called()
 
-    def test_remote_fleet_payload_reaches_the_normal_account_cache(self):
+    def test_one_ssh_call_fetches_both_parts_into_the_normal_account_cache(self):
         alias = 'usage-peer'
         remote_home = Path(self.env['HOME']) / 'remote'
         remote_fleet = remote_home / plan.FLEET_PATH
+        remote_quota = remote_home / plan.QUOTA_PATH
         remote_fleet.parent.mkdir(parents=True)
         ssh = self.fleet.parent / 'ssh'
         args = ssh.with_suffix('.args')
@@ -95,8 +110,11 @@ class GeminiTeamPlanTests(unittest.TestCase):
                        f'HOME="{remote_home}" exec /bin/sh -c "$remote"\n')
         ssh.chmod(0o700)
         self.env['PATH'] = str(ssh.parent) + os.pathsep + self.env['PATH']
-        self.fleet.write_text(json.dumps(self.usage))
-        self.fleet.chmod(0o600)
+        self.write_private(self.fleet, self.usage)
+        self.write_private(self.quota, self.snapshot)
+        remote_latest = {**self.latest, 'ts': self.after(minutes=-1), 'weekly_used': 77}
+        remote_snapshot = {'version': 1, 'latest': remote_latest}
+        self.write_private(remote_quota, {**remote_snapshot, 'extra': 'private quota detail'})
         remote_usage = {**self.usage, 'partial': True, 'missing': ['cli', 'host'],
                         'days': [{'date': self.usage['days'][0]['date'], 'tokens': 456}]}
         remote_fleet.write_text(json.dumps({**remote_usage, 'partial': False,
@@ -105,9 +123,8 @@ class GeminiTeamPlanTests(unittest.TestCase):
                                            'extra': {'text': 'private export detail'}}))
         remote_fleet.chmod(0o600)
         with patch.dict(os.environ, self.env):
-            stdout = plan.read_fleet_ssh(alias)
-        self.assertEqual(json.loads(stdout), remote_usage)
-        self.assertNotIn(b'private', stdout)
+            stdout = plan.read_cache_ssh(alias)
+        self.assertEqual(json.loads(stdout), {'usage': remote_fleet.read_text(), 'quota': remote_quota.read_text()})
         args.unlink()
         account = {**ACCOUNT, 'command': ACCOUNT['command'] + ['--tars-ssh', alias]}
         config = Path(self.env['XDG_CONFIG_HOME']) / 'mainframe/accounts.json'
@@ -118,39 +135,73 @@ class GeminiTeamPlanTests(unittest.TestCase):
         wrapped = json.loads(next(item['raw'] for item in self.run_script(MAINFRAME / 'agents_usage.py')
                                   if item.get('mainframe')))
         self.assertEqual(wrapped['geminiUsage'], remote_usage)
+        self.assertEqual([limit['percent'] for limit in wrapped['limits']], [0, 77])
+        self.assertNotIn('limitsStale', wrapped)
+        self.assertNotIn('authHelpText', wrapped)
         argv = args.read_text().splitlines()
         self.assertEqual(argv.count(alias), 1)
         self.assertIn('BatchMode=yes', argv)
         self.assertIn('StrictHostKeyChecking=yes', argv)
         self.assertIn(plan.FLEET_PATH, args.read_text())
-        remote_fleet.chmod(0o644)
-        self.assert_fallback(self.run_script(READER, '--tars-ssh', alias))
-        remote_fleet.chmod(0o600)
-        remote_fleet.write_bytes(b' ' * (plan.MAX_BYTES + 1))
-        self.assert_fallback(self.run_script(READER, '--tars-ssh', alias))
-        remote_fleet.unlink()
-        self.assert_fallback(self.run_script(READER, '--tars-ssh', alias))
+        self.assertIn(plan.QUOTA_PATH, args.read_text())
+        expected_limits = self.snapshot_report(**remote_latest)['limits']
+        for fleet, quota, cli_args in ((self.fleet, self.quota, ()), (remote_fleet, remote_quota, ('--tars-ssh', alias))):
+            for path in (fleet, quota):
+                for content, mode in ((None, 0), (b'{}', 0o000), (b'{', 0o600), (b'\xff', 0o600)):
+                    with self.subTest(path=path, content=content, mode=mode):
+                        self.write_private(fleet, self.usage)
+                        self.write_private(quota, remote_snapshot)
+                        if content is None:
+                            path.unlink()
+                        else:
+                            path.write_bytes(content)
+                            path.chmod(mode)
+                        result = self.run_script(READER, *cli_args)
+                        if content is not None:
+                            path.chmod(0o600)
+                        if path == fleet:
+                            self.assertNotIn('geminiUsage', result)
+                            self.assertEqual(result['limits'], expected_limits)
+                        else:
+                            self.assertEqual(result.pop('geminiUsage'), self.usage)
+                            self.assert_fallback(result)
 
-    def test_rejects_symlinked_export_paths_locally_and_remotely(self):
-        self.fleet.write_text(json.dumps(self.usage))
-        self.fleet.chmod(0o600)
-        for path in (self.fleet, self.fleet.parent, self.fleet.parent.parent):
+        escaped = '\x00' * plan.MAX_BYTES
+        remote_fleet.write_text(escaped)
+        remote_quota.write_text(escaped)
+        with patch.dict(os.environ, self.env):
+            stdout = plan.read_cache_ssh(alias)
+            self.assertEqual(json.loads(stdout), {'usage': escaped, 'quota': escaped})
+            self.assertEqual(len(stdout), plan.MAX_SSH_BYTES)
+            output = ssh.with_suffix('.output')
+            output.write_bytes(stdout + b' ')
+            ssh.write_text(f'#!/bin/sh\ncat "{output}"\n')
+            self.assertIsNone(plan.read_cache_ssh(alias))
+
+    def test_rejects_symlinked_cache_paths_locally_and_remotely(self):
+        self.write_private(self.fleet, self.usage)
+        self.write_private(self.quota, self.snapshot)
+        for path in (self.fleet, self.quota, self.fleet.parent, self.fleet.parent.parent):
             with self.subTest(path=path.name):
                 target = path.with_suffix('.real')
                 path.rename(target)
                 path.symlink_to(target.name, target_is_directory=target.is_dir())
-                self.assert_fallback(self.run_script(READER))
-                remote = subprocess.run(['/bin/sh', '-c', plan.remote_fleet_command()], env=self.env,
+                result = self.run_script(READER)
+                self.assertEqual('geminiUsage' in result, path == self.quota)
+                self.assertEqual(bool(result['limits']), path == self.fleet)
+                remote = subprocess.run(['/bin/sh', '-c', plan.remote_cache_command()], env=self.env,
                                         check=True, capture_output=True, timeout=5)
-                self.assertEqual(remote.stdout, b'')
+                parts = json.loads(remote.stdout)
+                self.assertEqual(parts['usage'] is not None, path == self.quota)
+                self.assertEqual(parts['quota'] is not None, path == self.fleet)
                 path.unlink()
                 target.rename(path)
 
     def test_requires_reading_user_to_own_each_cache_component(self):
-        self.fleet.write_text(json.dumps(self.usage))
-        self.fleet.chmod(0o600)
+        self.write_private(self.fleet, self.usage)
+        self.write_private(self.quota, self.snapshot)
         fstat = os.fstat
-        for path in (self.fleet, self.fleet.parent, self.fleet.parent.parent):
+        for path in (self.fleet, self.quota, self.fleet.parent, self.fleet.parent.parent):
             with self.subTest(path=path.name):
                 inode = path.stat().st_ino
 
@@ -161,7 +212,9 @@ class GeminiTeamPlanTests(unittest.TestCase):
                     return info
 
                 with patch.dict(os.environ, self.env), patch.object(os, 'fstat', side_effect=foreign_owner):
-                    self.assertIsNone(plan.read_fleet_file())
+                    usage, quota = plan.read_sources(None)
+                    self.assertEqual(usage is not None, path == self.quota)
+                    self.assertEqual(quota is not None, path == self.fleet)
 
     def test_command_defaults_to_local_even_with_ssh_config(self):
         config = Path(self.env['HOME']) / '.ssh/config'
@@ -170,6 +223,106 @@ class GeminiTeamPlanTests(unittest.TestCase):
         self.fleet.write_text(json.dumps(self.usage))
         self.fleet.chmod(0o600)
         self.assertEqual(self.run_script(READER)['geminiUsage'], self.usage)
+
+    def test_local_usage_and_quota_reach_one_record(self):
+        self.write_private(self.fleet, self.usage)
+        self.write_private(self.quota, self.snapshot)
+        result = self.read(self.display)
+        self.assertEqual(result['geminiUsage'], self.usage)
+        self.assertEqual(result['limits'], [
+            {'label': 'Session (5-hour)', 'percent': 0, 'resetsAt': self.reset},
+            {'label': 'Weekly (7-day)', 'percent': 4.35, 'resetsAt': self.latest['reset']},
+        ])
+        self.assertEqual(result['limitsFetchedAt'], int(self.now.timestamp() * 1000))
+        self.assertIs(type(result['limitsFetchedAt']), int)
+        for key in ('authHelpText', 'limitsSource', 'limitsStale'):
+            self.assertNotIn(key, result)
+
+    def test_chooses_more_windows_then_newer_reading_without_mixing(self):
+        weekly_only = {'five_hour_used': None}
+        display_two = {**self.display, 'limits': self.display['limits'] + [{'label': 'Weekly', 'percent': 0.6}]}
+        display_stamp = self.display['limitsFetchedAt']
+        for display, overrides, percentages, stamp in (
+            (self.display, {'ts': self.after(minutes=-2)}, [0, 4.35], self.after(minutes=-2)),
+            (display_two, weekly_only, [0.25, 60], display_stamp),
+            (self.display, weekly_only, [4.35], self.after()),
+            (self.display, {**weekly_only, 'ts': self.after(minutes=-2)}, [0.25], display_stamp),
+        ):
+            with self.subTest(percentages=percentages):
+                snapshot = {'version': 1, 'latest': {**self.latest, **overrides}}
+                result = plan.report(display, self.now, json.dumps(snapshot))
+                self.assertEqual([limit['percent'] for limit in result['limits']], percentages)
+                if isinstance(stamp, str):
+                    stamp = int(datetime.datetime.fromisoformat(stamp).timestamp() * 1000)
+                self.assertEqual(result['limitsFetchedAt'], stamp)
+                self.assertNotIn('authHelpText', result)
+
+    def test_snapshot_bounds_on_reading_age_and_clock_skew(self):
+        for ts in (self.after(minutes=5, microseconds=1), self.after(hours=-2, microseconds=-1)):
+            with self.subTest(ts=ts):
+                self.assert_fallback(self.snapshot_report(ts=ts))
+        oldest = self.snapshot_report(ts=self.after(hours=-2))
+        self.assertEqual(len(oldest['limits']), 2)
+        self.assertEqual(oldest['limitsFetchedAt'], int((self.now - plan.MAX_AGE).timestamp() * 1000))
+        future = self.snapshot_report(ts=self.after(minutes=5))
+        self.assertEqual(len(future['limits']), 2)
+        self.assertEqual(future['limitsFetchedAt'], int(self.now.timestamp() * 1000))
+
+    def test_snapshot_rejects_bad_envelopes(self):
+        for snapshot in (None, [], {}, {'version': 1, 'latest': []},
+                         *({**self.snapshot, 'version': version} for version in (True, '1', 1.0, 2))):
+            with self.subTest(snapshot=snapshot):
+                self.assert_fallback(plan.report(None, self.now, json.dumps(snapshot)))
+        for state in ('signed_out', 'unreadable', True, None):
+            with self.subTest(state=state):
+                self.assert_fallback(self.snapshot_report(state=state))
+        for ts in ('2026-02-31T12:00:00Z', 123, None, '2026-01-01T12:00:00'):
+            with self.subTest(ts=ts):
+                self.assert_fallback(self.snapshot_report(ts=ts))
+        self.assert_fallback(plan.report(None, self.now, '[' * 2000))
+
+    def test_snapshot_validates_each_percentage_and_ignores_unused_fields(self):
+        for key, other in (('weekly_used', 'Session (5-hour)'), ('five_hour_used', 'Weekly (7-day)')):
+            for value in (True, None, '4.34', {}, -1, 101, float('nan'), float('inf'), -float('inf')):
+                with self.subTest(key=key, value=value):
+                    result = self.snapshot_report(**{key: value}, pace={'detail': [float('nan')]})
+                    self.assertEqual([limit['label'] for limit in result['limits']], [other])
+                    self.assertNotIn('authHelpText', result)
+        complete = self.snapshot_report(weekly_used=0, five_hour_used=100, pace=[False, float('inf')])
+        self.assertEqual([limit['percent'] for limit in complete['limits']], [100, 0])
+
+    def test_snapshot_weekly_reset_must_be_valid_open_and_within_bounds(self):
+        for reset in (None, 'tomorrow', self.after(), self.after(seconds=-1),
+                      self.after(days=7, minutes=5, microseconds=1)):
+            with self.subTest(reset=reset):
+                self.assertEqual([limit['label'] for limit in self.snapshot_report(reset=reset)['limits']],
+                                 ['Session (5-hour)'])
+        reset = self.after(days=7, minutes=5)
+        self.assertEqual(self.snapshot_report(reset=reset)['limits'][1]['resetsAt'], reset)
+        snapshot = {'version': 1, 'latest': {key: value for key, value in self.latest.items() if key != 'reset'}}
+        self.assertEqual(len(plan.report(None, self.now, json.dumps(snapshot))['limits']), 1)
+
+    def test_snapshot_session_reset_is_used_until_it_passes(self):
+        for reset in (self.after(), self.after(seconds=-1)):
+            with self.subTest(reset=reset):
+                self.assertEqual([limit['label'] for limit in self.snapshot_report(five_hour_reset=reset)['limits']],
+                                 ['Weekly (7-day)'])
+                self.assert_fallback(self.snapshot_report(reset=reset, five_hour_reset=reset))
+        reset = self.after(hours=5, minutes=5)
+        self.assertEqual(self.snapshot_report(five_hour_reset=reset)['limits'][0]['resetsAt'], reset)
+
+    def test_snapshot_session_without_usable_reset_expires_after_30_minutes(self):
+        for reset in (None, False, 'tomorrow', self.after(hours=5, minutes=5)):
+            for extra in (0, 1):
+                with self.subTest(reset=reset, extra=extra):
+                    result = self.snapshot_report(ts=self.after(minutes=-30, microseconds=-extra), five_hour_reset=reset)
+                    if extra:
+                        self.assertEqual([limit['label'] for limit in result['limits']], ['Weekly (7-day)'])
+                    else:
+                        self.assertEqual(result['limits'][0], {'label': 'Session (5-hour)', 'percent': 0})
+        latest = {key: value for key, value in self.latest.items() if key != 'five_hour_reset'}
+        result = plan.report(None, self.now, json.dumps({'version': 1, 'latest': latest}))
+        self.assertNotIn('resetsAt', result['limits'][0])
 
     def test_invalid_fleet_payload_cannot_create_usage(self):
         date = self.usage['days'][0]['date']
@@ -184,23 +337,6 @@ class GeminiTeamPlanTests(unittest.TestCase):
         ):
             with self.subTest(invalid=invalid):
                 self.assertIsNone(plan.fleet_usage(json.dumps({**self.usage, **invalid}).encode(), self.now))
-
-    def test_remote_and_desktop_reject_incompatible_shapes_before_caching(self):
-        invalid = {**self.usage, 'missing': [{'text': 'private collector detail'}]}
-        self.fleet.write_text(json.dumps(invalid))
-        self.fleet.chmod(0o600)
-        remote = subprocess.run(['/bin/sh', '-c', plan.remote_fleet_command()], env=self.env,
-                                check=True, capture_output=True, timeout=5)
-        self.assertEqual(remote.stdout, b'')
-
-        ssh = self.fleet.parent / 'ssh'
-        ssh.write_text(f'#!/bin/sh\ncat "{self.fleet}"\n')
-        ssh.chmod(0o700)
-        self.env['PATH'] = str(ssh.parent) + os.pathsep + self.env['PATH']
-        self.assert_fallback(self.run_script(READER, '--tars-ssh', 'usage-peer'))
-        self.fleet.write_text(json.dumps({**self.usage, 'missing': ['api', 'private detail'], 'extra': 'private'}))
-        result = self.run_script(READER, '--tars-ssh', 'usage-peer')
-        self.assertEqual(result['geminiUsage'], {**self.usage, 'partial': True, 'missing': ['api']})
 
     def test_command_wrapper_and_linux_reader_use_percent_and_drop_private_fields(self):
         self.display.update(accountName='private@example.test', usageStatusText='private status',
@@ -221,8 +357,7 @@ class GeminiTeamPlanTests(unittest.TestCase):
         self.assertEqual(wrapped['limitsFetchedAt'], self.display['limitsFetchedAt'])
         self.assertEqual(wrapped['limits'][0]['percent'], 0.25)
         self.assertEqual(wrapped['limits'][0]['resetsAt'], self.reset)
-        self.assertEqual(wrapped['authHelpText'], FALLBACK)
-        for field in ('tierLabel', 'accountName', 'usageStatusText', 'modelUsage'):
+        for field in ('tierLabel', 'accountName', 'usageStatusText', 'modelUsage', 'authHelpText'):
             self.assertNotIn(field, wrapped)
         self.assertNotIn('extra', wrapped['limits'][0])
         self.assertGreaterEqual(datetime.datetime.fromisoformat(wrapped['updatedAt']), self.now)

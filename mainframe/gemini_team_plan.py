@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report Gemini Team Premium usage and any current Omarchy quota readings."""
+"""Report Gemini Team Premium usage and quota readings."""
 import argparse
 from contextlib import ExitStack
 import datetime
@@ -18,9 +18,15 @@ from zoneinfo import ZoneInfo
 
 
 MAX_BYTES = 256 * 1024
+MAX_SSH_BYTES = 2 * 6 * MAX_BYTES + len(b'{"usage": "", "quota": ""}\n')
 MAX_AGE = datetime.timedelta(hours=2)
+MAX_SKEW = datetime.timedelta(minutes=5)
+WEEK = datetime.timedelta(days=7)
+SESSION = datetime.timedelta(hours=5)
+SESSION_WITHOUT_RESET_MAX_AGE = datetime.timedelta(minutes=30)
 SSH_TIMEOUT = 8
 FLEET_PATH = '.cache/mainframe/gemini-fleet-usage.json'
+QUOTA_PATH = '.cache/mainframe/gemini-plan-quota.json'
 FLEET_ZONE = 'Europe/Amsterdam'
 MAX_SAFE_INTEGER = 2**53 - 1
 FLEET_SOURCES = ('local', 'cli', 'api', 'project', 'host', 'export')
@@ -54,10 +60,10 @@ def read_display_record():
         pass
 
 
-def read_fleet_file():
+def read_cache_file(path):
     try:
         uid = os.geteuid()
-        directories, filename = FLEET_PATH.rsplit('/', 1)
+        directories, filename = path.rsplit('/', 1)
         flags = os.O_RDONLY | os.O_DIRECTORY
         with ExitStack() as stack:
             directory = os.open(Path.home(), flags)
@@ -75,40 +81,33 @@ def read_fleet_file():
                 return None
             raw = stream.read(MAX_BYTES + 1)
             if len(raw) <= MAX_BYTES:
-                return raw
-    except OSError:
+                return raw.decode('utf-8')
+    except (OSError, UnicodeError):
         pass
 
 
-def remote_fleet_command():
-    # Send the same reader and validator to hosts that only have the export.
-    source = f'''import datetime, json, math, os, re, stat
+def remote_cache_command():
+    source = f'''import json, os, stat
 from contextlib import ExitStack
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 FLEET_PATH = {FLEET_PATH!r}
-FLEET_ZONE = {FLEET_ZONE!r}
-FLEET_SOURCES = {FLEET_SOURCES!r}
+QUOTA_PATH = {QUOTA_PATH!r}
 MAX_BYTES = {MAX_BYTES}
-MAX_SAFE_INTEGER = {MAX_SAFE_INTEGER}
-ISO_TIME = re.compile({ISO_TIME.pattern!r})
 '''
-    source += '\n'.join(inspect.getsource(function) for function in (read_fleet_file, iso_time, token_count, fleet_usage))
+    source += inspect.getsource(read_cache_file)
     source += '''
-usage = fleet_usage(read_fleet_file(), datetime.datetime.now(datetime.timezone.utc))
-if usage is not None:
-    print(json.dumps(usage, allow_nan=False))
+print(json.dumps({'usage': read_cache_file(FLEET_PATH), 'quota': read_cache_file(QUOTA_PATH)}))
 '''
     return shlex.join(['python3', '-c', source])
 
 
-def read_fleet_ssh(alias):
+def read_cache_ssh(alias):
     argv = ['ssh', '-nT', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3',
             '-o', 'StrictHostKeyChecking=yes', '-o', 'ClearAllForwardings=yes',
             '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', '-o', 'PermitLocalCommand=no',
             '-o', 'ControlPath=none',
-            '--', alias, remote_fleet_command()]
+            '--', alias, remote_cache_command()]
     try:
         with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
             deadline = time.monotonic() + SSH_TIMEOUT
@@ -116,11 +115,11 @@ def read_fleet_ssh(alias):
             try:
                 with selectors.DefaultSelector() as selector:
                     selector.register(proc.stdout, selectors.EVENT_READ)
-                    while len(output) <= MAX_BYTES:
+                    while len(output) <= MAX_SSH_BYTES:
                         remaining = deadline - time.monotonic()
                         if remaining <= 0 or not selector.select(remaining):
                             return None
-                        chunk = os.read(proc.stdout.fileno(), min(65536, MAX_BYTES + 1 - len(output)))
+                        chunk = os.read(proc.stdout.fileno(), min(65536, MAX_SSH_BYTES + 1 - len(output)))
                         if not chunk:
                             if proc.wait(timeout=max(0, deadline - time.monotonic())) == 0:
                                 return output
@@ -133,10 +132,18 @@ def read_fleet_ssh(alias):
         pass
 
 
-def fleet_source(tars_ssh):
-    if tars_ssh is not None:
-        return read_fleet_ssh(tars_ssh)
-    return read_fleet_file()
+def read_sources(tars_ssh):
+    if tars_ssh is None:
+        return read_cache_file(FLEET_PATH), read_cache_file(QUOTA_PATH)
+    try:
+        parts = json.loads(read_cache_ssh(tars_ssh) or b'null')
+        if isinstance(parts, dict):
+            usage, quota = parts.get('usage'), parts.get('quota')
+            return (usage if isinstance(usage, str) else None,
+                    quota if isinstance(quota, str) else None)
+    except (ValueError, RecursionError):
+        pass
+    return None, None
 
 
 def iso_time(value):
@@ -200,6 +207,41 @@ def fleet_usage(raw, now):
         return None
 
 
+def snapshot_limits(raw, now):
+    try:
+        snapshot = json.loads(raw) if raw else None
+    except (ValueError, RecursionError):
+        return [], 0
+    if not isinstance(snapshot, dict) or type(snapshot.get('version')) is not int or snapshot['version'] != 1:
+        return [], 0
+    latest = snapshot.get('latest')
+    if not isinstance(latest, dict) or latest.get('state') != 'ok':
+        return [], 0
+    stamp = iso_time(latest.get('ts'))
+    if stamp is None or not -MAX_SKEW <= now - stamp <= MAX_AGE:
+        return [], 0
+    age = now - stamp
+    limits = []
+    for window, used_key, reset_key, duration in (('session', 'five_hour_used', 'five_hour_reset', SESSION),
+                                                 ('weekly', 'weekly_used', 'reset', WEEK)):
+        used = latest.get(used_key)
+        if type(used) not in (int, float) or not 0 <= used <= 100:
+            continue
+        reset_value = latest.get(reset_key)
+        reset = iso_time(reset_value)
+        if reset is None or reset - stamp > duration + MAX_SKEW:
+            if window == 'weekly' or age > SESSION_WITHOUT_RESET_MAX_AGE:
+                continue
+            reset = None
+        elif reset <= now:
+            continue
+        meter = {'label': WINDOW_LABELS[window], 'percent': round(used, 2)}
+        if reset is not None:
+            meter['resetsAt'] = reset_value.upper()
+        limits.append(meter)
+    return limits, stamp.timestamp() * 1000
+
+
 def normalized(value):
     return ' '.join(value.casefold().split()) if isinstance(value, str) else ''
 
@@ -228,46 +270,43 @@ def quota_limits(limits, now):
     return list(windows.values())
 
 
-def report(source, now):
-    result = {
-        'provider': 'gemini',
-        'category': 'llm',
-        'billing': 'subscription',
-        'ready': True,
-        'hasLocalStats': False,
-        'updatedAt': now.isoformat(),
-        'authHelpText': ("No fresh quota readings are available. "
-                         "Google's Antigravity CLI currently omits per-user quota values and reset dates for Team Premium."),
-        'limits': [],
-    }
+def display_limits(source, now):
     if (not isinstance(source, dict) or source.get('ready') is False
             or normalized(source.get('tierLabel')) not in TIERS
             or source.get('limitsStale', False) is not False):
-        return result
+        return [], 0
 
     fetched = source.get('limitsFetchedAt')
     if isinstance(fetched, str):
         parsed = iso_time(fetched)
         fetched = parsed.timestamp() * 1000 if parsed is not None else None
     if type(fetched) not in (int, float) or not (now - MAX_AGE).timestamp() * 1000 <= fetched <= now.timestamp() * 1000:
-        return result
+        return [], 0
+    return quota_limits(source.get('limits'), now), fetched
 
-    limits = quota_limits(source.get('limits'), now)
+
+def report(source, now, snapshot=None):
+    limits, fetched = max(display_limits(source, now), snapshot_limits(snapshot, now),
+                          key=lambda reading: (len(reading[0]), reading[1]))
+    result = {'provider': 'gemini', 'category': 'llm', 'billing': 'subscription',
+              'ready': True, 'hasLocalStats': False, 'updatedAt': now.isoformat(), 'limits': limits}
     if limits:
-        result.update(limits=limits, limitsFetchedAt=int(fetched))
+        result['limitsFetchedAt'] = int(min(fetched, now.timestamp() * 1000))
+    else:
+        result['authHelpText'] = 'No fresh quota reading is available.'
     return result
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--tars-ssh', metavar='ALIAS', help='read the usage export from this SSH host alias')
+    parser.add_argument('--tars-ssh', metavar='ALIAS', help='read the usage export and quota snapshot from this SSH host alias')
     args = parser.parse_args()
     if args.tars_ssh is not None and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,62}', args.tars_ssh):
         parser.error('expected an SSH host alias')
-    raw = fleet_source(args.tars_ssh)
+    usage_data, snapshot = read_sources(args.tars_ssh)
     now = datetime.datetime.now(datetime.timezone.utc)
-    result = report(read_display_record(), now)
-    usage = fleet_usage(raw, now)
+    result = report(read_display_record(), now, snapshot)
+    usage = fleet_usage((usage_data or '').encode('utf-8', errors='surrogatepass'), now)
     if usage is not None:
         result['geminiUsage'] = usage
     print(json.dumps(result))
