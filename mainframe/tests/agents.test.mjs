@@ -340,6 +340,27 @@ test('limit thresholds, reset, units and staleness', () => {
   for (const [value, expected] of [[0, '0%'], [0.01, '0.1%'], [0.94, '0.9%'], [0.99, '1.0%'], [1.01, '1%'], [30.4, '30%'], [30.5, '31%'], [95.9, '96%']])
     assert.equal(A.percent(value), expected);
 });
+test('the model total needs every count of every row', () => {
+  const total = report => A.modelsTotal(A.parse(JSON.stringify({id:'x', ...report}), 'x', Date.now()).models);
+  const full = {inputTokens:100, outputTokens:20, cacheReadInputTokens:8, cacheCreationInputTokens:2};
+  assert.equal(total({modelUsage:{a:full, b:full}}), 260);
+  assert.equal(total({todayTokensByModel:{a:5, b:7}}), 12);
+  assert.equal(total({modelUsage:{a:full, b:{inputTokens:100}}}), null);
+  assert.equal(total({modelUsage:{a:full}, todayTokensByModel:{b:7}}), null);
+  assert.equal(total({todayTokensByModel:{a:5, b:'7'}}), null);
+  assert.equal(A.modelsTotal([{name:'a'}, {name:'b', total:1}]), null);
+  assert.equal(A.modelsTotal([]), null);
+  for (const skipped of [null, 5, 'x']) assert.equal(total({modelUsage:{a:full, b:full, c:skipped}}), null);
+  for (const key of ['modelUsage', 'todayTokensByModel']) {
+    const card = A.parse(JSON.stringify({id:'x', [key]:key === 'modelUsage' ? [full, full] : [5, 7]}), 'x', Date.now());
+    assert.deepEqual(card.models, []);
+    assert.equal(card.unavailable, true);
+  }
+  assert.equal(total({modelUsage:{a:full}, todayTokensByModel:[5]}), 130);
+  const huge = {...full, inputTokens:1.7e308};
+  assert.equal(total({modelUsage:{a:huge, b:huge}}), null);
+});
+
 test('sort, models, activity and help are safe', () => {
   assert.deepEqual(A.sorted([{name:'Z'},{name:'a'}]).map(x=>x.name), ['a','Z']);
   const c = A.parse(JSON.stringify({name:'a', authHelpText:'Bearer: secret123', recentDays:[{date:'2026-11-01',messageCount:3}], modelUsage:{m:{inputTokens:100,outputTokens:20,cacheReadInputTokens:8,cacheCreationInputTokens:2}}}), 'x', now);

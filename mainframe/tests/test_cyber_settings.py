@@ -24,6 +24,23 @@ class CyberSettingsTest(unittest.TestCase):
                          {'style': 'cyberpunk', 'cyber': {'hudFrames': True, 'neonGlow': False}}):
             self.assertEqual(manager.validate('settings', settings), settings)
 
+    def test_arrangement_survives_and_damaged_values_fall_back(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(manager, 'CONFIG', Path(directory)):
+            path = Path(directory) / 'settings.json'
+            saved = {'order': ['b', 'a'], 'hidden': ['a'], 'expanded': ['b']}
+            manager.write('settings', {'agentArrangement': saved})
+            manager.write('settings', {'showUnavailable': True})
+            self.assertEqual(manager.read('settings')['agentArrangement'], saved)
+            for damaged, expected in (
+                    (None, {'order': [], 'hidden': [], 'expanded': []}), ([], {'order': [], 'hidden': [], 'expanded': []}), ({'order': 'a', 'hidden': 3}, {'order': [], 'hidden': [], 'expanded': []}),
+                    ({'order': ['a', 'a', '', 4, None, 'x' * 129, 'c\n', 'b'], 'hidden': [[], 'a'], 'expanded': ['b', 1, 'b']}, {'order': ['a', 'b'], 'hidden': ['a'], 'expanded': ['b']}),
+                    ({'order': [str(i) for i in range(300)]}, {'order': [str(i) for i in range(200)], 'hidden': [], 'expanded': []})):
+                with self.subTest(damaged=damaged):
+                    path.write_text(json.dumps({'style': 'cyberpunk', 'agentArrangement': damaged}))
+                    settings, error = manager.read_config('settings')
+                    self.assertIsNone(error)
+                    self.assertEqual(settings, {'style': 'cyberpunk', 'agentArrangement': expected})
+
     def test_invalid_style_and_switches(self):
         for settings in ({'style': None}, {'style': 'other'}, {'style': True},
                          {'cyber': None}, {'cyber': []}, {'cyber': {'hudFrames': 1}},
