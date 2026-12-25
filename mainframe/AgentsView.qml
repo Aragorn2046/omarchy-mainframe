@@ -31,12 +31,6 @@ Item {
   readonly property var creditRows: Agents.normalizeApiCredits(apiCredits, Date.now())
   property var arrangement: ({order:[], hidden:[], expanded:[]})
   property bool compact: width < 600
-  component PageButton: ThemedButton {
-    // The window uses Space to scroll the page.
-    Keys.onShortcutOverride: function(event) { event.accepted = event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier }
-    Keys.onReturnPressed: function(event) { if (!event.isAutoRepeat) clicked() }
-    Keys.onEnterPressed: function(event) { if (!event.isAutoRepeat) clicked() }
-  }
   signal arrangeRequested()
   signal saveArrangement(var saved)
   function cardModels(card) { return card.sharedStatsWith ? [] : card.models || [] }
