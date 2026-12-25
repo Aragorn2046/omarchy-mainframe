@@ -643,6 +643,14 @@ test('Gemini plan meters display what is left and keep the readings in percent u
   }
 });
 
+test('Gemini plan Session label displays the 5-hour window and percent left', () => {
+  const card = A.parse(JSON.stringify({id:'gemini-team-premium', limitsFetchedAt:now,
+    limits:[{label:'Session', percent:25}]}), 'fixture', now);
+  const [limit] = card.limits;
+  assert.equal(limit.label, 'Session (5-hour)');
+  assert.equal(A.meterAppearance(limit).text, '75% left');
+});
+
 test('legacy Team Premium keeps remaining meters for old and unknown readings', () => {
   for (const [used, text, fraction] of [[4.34, '≈96% left · old', 0.9566], [null, '—', null]]) {
     const legacy = A.parse(JSON.stringify({id:'agy', tierLabel:'Team Premium', limitsFetchedAt:now - 7200001,

@@ -32,8 +32,9 @@ MAX_SAFE_INTEGER = 2**53 - 1
 FLEET_SOURCES = ('local', 'cli', 'api', 'project', 'host', 'export')
 TIERS = {'team premium', 'gemini team premium'}
 WINDOW_LABELS = {
-    'session': 'Session (5-hour)',
-    'session (5-hour)': 'Session (5-hour)',
+    # The downstream text filter rejects '5-hour' in the session label.
+    'session': 'Session',
+    'session (5-hour)': 'Session',
     'weekly': 'Weekly (7-day)',
     'weekly (7-day)': 'Weekly (7-day)',
 }

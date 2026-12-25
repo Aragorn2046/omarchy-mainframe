@@ -230,7 +230,7 @@ class GeminiTeamPlanTests(unittest.TestCase):
         result = self.read(self.display)
         self.assertEqual(result['geminiUsage'], self.usage)
         self.assertEqual(result['limits'], [
-            {'label': 'Session (5-hour)', 'percent': 0, 'resetsAt': self.reset},
+            {'label': 'Session', 'percent': 0, 'resetsAt': self.reset},
             {'label': 'Weekly (7-day)', 'percent': 4.35, 'resetsAt': self.latest['reset']},
         ])
         self.assertEqual(result['limitsFetchedAt'], int(self.now.timestamp() * 1000))
@@ -282,7 +282,7 @@ class GeminiTeamPlanTests(unittest.TestCase):
         self.assert_fallback(plan.report(None, self.now, '[' * 2000))
 
     def test_snapshot_validates_each_percentage_and_ignores_unused_fields(self):
-        for key, other in (('weekly_used', 'Session (5-hour)'), ('five_hour_used', 'Weekly (7-day)')):
+        for key, other in (('weekly_used', 'Session'), ('five_hour_used', 'Weekly (7-day)')):
             for value in (True, None, '4.34', {}, -1, 101, float('nan'), float('inf'), -float('inf')):
                 with self.subTest(key=key, value=value):
                     result = self.snapshot_report(**{key: value}, pace={'detail': [float('nan')]})
@@ -296,7 +296,7 @@ class GeminiTeamPlanTests(unittest.TestCase):
                       self.after(days=7, minutes=5, microseconds=1)):
             with self.subTest(reset=reset):
                 self.assertEqual([limit['label'] for limit in self.snapshot_report(reset=reset)['limits']],
-                                 ['Session (5-hour)'])
+                                 ['Session'])
         reset = self.after(days=7, minutes=5)
         self.assertEqual(self.snapshot_report(reset=reset)['limits'][1]['resetsAt'], reset)
         snapshot = {'version': 1, 'latest': {key: value for key, value in self.latest.items() if key != 'reset'}}
@@ -319,7 +319,7 @@ class GeminiTeamPlanTests(unittest.TestCase):
                     if extra:
                         self.assertEqual([limit['label'] for limit in result['limits']], ['Weekly (7-day)'])
                     else:
-                        self.assertEqual(result['limits'][0], {'label': 'Session (5-hour)', 'percent': 0})
+                        self.assertEqual(result['limits'][0], {'label': 'Session', 'percent': 0})
         latest = {key: value for key, value in self.latest.items() if key != 'five_hour_reset'}
         result = plan.report(None, self.now, json.dumps({'version': 1, 'latest': latest}))
         self.assertNotIn('resetsAt', result['limits'][0])
@@ -355,6 +355,7 @@ class GeminiTeamPlanTests(unittest.TestCase):
         self.assertEqual(wrapped['category'], 'llm')
         self.assertEqual(wrapped['billing'], 'subscription')
         self.assertEqual(wrapped['limitsFetchedAt'], self.display['limitsFetchedAt'])
+        self.assertEqual(wrapped['limits'][0]['label'], 'Session')
         self.assertEqual(wrapped['limits'][0]['percent'], 0.25)
         self.assertEqual(wrapped['limits'][0]['resetsAt'], self.reset)
         for field in ('tierLabel', 'accountName', 'usageStatusText', 'modelUsage', 'authHelpText'):
@@ -379,12 +380,12 @@ class GeminiTeamPlanTests(unittest.TestCase):
         meter = self.display['limits'][0]
         reset = (self.now + datetime.timedelta(hours=1)).strftime('%Y-%m-%dt%H:%M:%S.123456789z')
         report = self.read({**self.display, 'limits': [{**meter, 'resetsAt': reset}]})
-        self.assertEqual(report['limits'], [{'label': 'Session (5-hour)', 'percent': 0.25,
+        self.assertEqual(report['limits'], [{'label': 'Session', 'percent': 0.25,
                                              'resetsAt': reset.upper()}])
         for empty in ('', None):
             with self.subTest(reset=empty):
-                report = self.read({**self.display, 'limits': [{**meter, 'resetsAt': empty}]})
-                self.assertEqual(report['limits'], [{'label': 'Session (5-hour)', 'percent': 0.25}])
+                report = self.read({**self.display, 'limits': [{**meter, 'label': 'Session', 'resetsAt': empty}]})
+                self.assertEqual(report['limits'], [{'label': 'Session', 'percent': 0.25}])
         for invalid in ('2026-02-31T12:00:00Z', ' ', False, 0):
             with self.subTest(reset=invalid):
                 self.assert_fallback(self.read({**self.display, 'limits': [{**meter, 'resetsAt': invalid}]}))
