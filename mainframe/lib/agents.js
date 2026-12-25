@@ -291,7 +291,7 @@ function parse(text, filename, now, account) {
       limit.geminiWindow = window;
       limit.geminiQuotaAt = meterAt;
     }
-    limit.forecast = meterStale || meterAt === null || open === false ? null : forecastForLimit(limit, now); limits.push(limit);
+    limit.forecast = meterStale || meterAt === null || open === false ? null : forecastForLimit(limit, now, limit.remaining); limits.push(limit);
   });
   if (d.modelUsage && typeof d.modelUsage === 'object' && !Array.isArray(d.modelUsage)) for (k in d.modelUsage) if (Object.prototype.hasOwnProperty.call(d.modelUsage,k)) { v=d.modelUsage[k]; if (!v || typeof v !== 'object') continue; seenModels[k] = true; models.push({name:modelName(k), input:number(v.inputTokens), output:number(v.outputTokens), cache:number(v.cacheReadInputTokens)+number(v.cacheCreationInputTokens)}); }
   if (d.todayTokensByModel && typeof d.todayTokensByModel === 'object') for (k in d.todayTokensByModel) if (Object.prototype.hasOwnProperty.call(d.todayTokensByModel,k) && !seenModels[k]) models.push({name:modelName(k), total:number(d.todayTokensByModel[k]), input:0, output:0, cache:0});

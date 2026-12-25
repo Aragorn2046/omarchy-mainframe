@@ -29,6 +29,18 @@ test('end projection rounds to five and caps at 99', () => {
   assert.equal(F.forecast(limit({percent:80, resetsAt:new Date(now+9.9*h).toISOString(), history:history(3, 6)}),now).text, 'on pace for ~99%');
   assert.equal(F.forecast(limit({percent:41.1, resetsAt:new Date(now+h).toISOString(), history:history(3, 0)}),now).text, 'on pace for ~42%');
 });
+test('Gemini forecasts describe quota left while Claude forecasts describe quota used', () => {
+  const parseForecast = (id, overrides) => A.parse(JSON.stringify({id, limitsFetchedAt:now,
+    limits:[limit(overrides)]}), id, now).limits[0].forecast;
+  const beforeReset = {resetsAt:new Date(now + 10 * h).toISOString()};
+  assert.deepEqual(parseForecast('gemini-team-premium', beforeReset),
+    {kind:'ends', text:'on pace to keep ~40%', warn:false});
+  const empty = {kind:'full', text:'at this pace empty ' + F.when(now + 30 * h, now), warn:true};
+  assert.deepEqual(parseForecast('gemini-team-premium'), empty);
+  assert.deepEqual(parseForecast('gemini-team-premium', {resetsAt:null}), empty);
+  assert.deepEqual(parseForecast('claude', beforeReset),
+    {kind:'ends', text:'on pace for ~60%', warn:false});
+});
 test('flat and falling history take precedence over the window average', () => {
   for (const rise of [0, -5]) {
     assert.deepEqual(F.forecast(limit({percent:40, history:history(3, rise)}), now), {kind:'ends',text:'on pace for ~40%',warn:false});

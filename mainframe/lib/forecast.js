@@ -21,7 +21,7 @@ function forecastWhen(t, nowMs) {
     difference > 1 && difference <= 6 ? weekdays[date.getDay()] : date.getDate() + ' ' + months[date.getMonth()];
   return prefix + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes());
 }
-function forecast(limit, nowMs) {
+function forecast(limit, nowMs, remaining) {
   if (!limit || typeof nowMs !== 'number' || !isFinite(nowMs) || typeof limit.percent !== 'number' ||
       !isFinite(limit.percent) || limit.percent < 0 || limit.percent >= 100) return null;
   var reset = typeof limit.resetsAt === 'string' ? Date.parse(limit.resetsAt) : NaN;
@@ -43,11 +43,13 @@ function forecast(limit, nowMs) {
   }
   if (rate === null || !isFinite(rate) || (rate === 0 && (limit.percent === 0 || !isFinite(reset)))) return null;
   var hit = nowMs + (100 - limit.percent) / rate * 3600000;
+  var hitText = remaining ? 'at this pace empty ' : 'at this pace full ';
   if (isFinite(reset)) {
-    if (hit < reset) return {kind:'full', text:'at this pace full ' + forecastWhen(hit, nowMs), warn:true};
+    if (hit < reset) return {kind:'full', text:hitText + forecastWhen(hit, nowMs), warn:true};
     var projected = Math.min(99, Math.max(Math.ceil(limit.percent), Math.round((limit.percent + rate * (reset - nowMs) / 3600000) / 5) * 5));
-    return {kind:'ends', text:'on pace for ~' + projected + '%', warn:false};
+    var text = remaining ? 'on pace to keep ~' + (100 - projected) : 'on pace for ~' + projected;
+    return {kind:'ends', text:text + '%', warn:false};
   }
-  return hit <= nowMs + 7 * 86400000 ? {kind:'full', text:'at this pace full ' + forecastWhen(hit, nowMs), warn:true} : null;
+  return hit <= nowMs + 7 * 86400000 ? {kind:'full', text:hitText + forecastWhen(hit, nowMs), warn:true} : null;
 }
 if (typeof module !== 'undefined' && module.exports) module.exports = {forecast:forecast, windowHours:windowHours, when:forecastWhen};
