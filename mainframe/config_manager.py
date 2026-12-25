@@ -128,6 +128,15 @@ def read_hosts_config():
         return {'hosts': []}, f'{path}: {exc}', None, aliases_in_invalid_json(text)
 
 
+def valid_arrangement(value):
+    def ids(items):
+        if not isinstance(items, list): return []
+        return list(dict.fromkeys(item for item in items if isinstance(item, str) and 0 < len(item) <= 128
+                                  and not re.search(r'[\x00-\x1f\x7f]', item)))[:200]
+    value = value if isinstance(value, dict) else {}
+    return {'order': ids(value.get('order')), 'hidden': ids(value.get('hidden'))}
+
+
 def validate(kind, data):
     if not isinstance(data, dict):
         raise ValueError('Expected an object')
@@ -172,6 +181,8 @@ def validate(kind, data):
             mapping = data['apiCreditAccounts'] if isinstance(data['apiCreditAccounts'], dict) else {}
             data = {**data, 'apiCreditAccounts': {pool: ident for pool, ident in mapping.items()
                     if pool in ('claude-1', 'claude-2', 'openai-1') and isinstance(ident, str) and CREDIT_CARD_ID.fullmatch(ident)}}
+        if 'agentArrangement' in data:
+            data = {**data, 'agentArrangement': valid_arrangement(data['agentArrangement'])}
     else: raise ValueError('Unknown configuration')
     return data
 

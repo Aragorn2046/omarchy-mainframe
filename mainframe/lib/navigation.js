@@ -33,7 +33,7 @@ var keyHelp = [
   {group:'Scroll', keys:['Home', 'g', 'End', 'G'], action:'Jump to the top or bottom'},
   {group:'Actions', keys:['Enter', 'Return'], action:'Open the selected row in the folder viewer while Storage is open'},
   {group:'Actions', keys:['?', 'F1'], action:'Toggle keyboard help'},
-  {group:'Actions', keys:['Escape'], action:'Close help, settings, Storage, or the window'},
+  {group:'Actions', keys:['Escape'], action:'Close help, the arrange panel, settings, Storage, or the window'},
   {group:'Actions', keys:['q', 'Q'], action:'Close Storage while Storage is open, or close the window'},
   {group:'Actions', keys:['t', 'T'], action:'Open the theme picker'},
   {group:'Actions', keys:['r', 'R'], action:'Refresh Agents or restart the current machine collector'},

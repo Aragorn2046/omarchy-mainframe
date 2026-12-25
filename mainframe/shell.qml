@@ -66,6 +66,7 @@ ShellRoot {
   property string page: "overview"
   property string overviewView: "systems"
   property bool settingsOpen: false
+  property bool arrangeOpen: false
   property bool helpOpen: false
   property var focusBeforeHelp: null
   onHelpOpenChanged: {
@@ -153,6 +154,8 @@ ShellRoot {
   }
   function cycleOverview(step) { setOverviewView(Navigation.cycle(overviewView, step)) }
   function textFieldFocused() {
+    // The arrange panel uses Tab, Space and the arrow keys itself, so the window shortcuts stay off.
+    if (arrangeOpen) return true
     var actualWindow = windowProbe.Window.window
     var item = actualWindow ? actualWindow.activeFocusItem : null
     return !!item && (item instanceof TextInput || item instanceof TextEdit)
@@ -1876,7 +1879,7 @@ ShellRoot {
       sequences: shell.appExiting ? [] : ["Escape"]
       context: Qt.WindowShortcut
       autoRepeat: false
-      onActivated: if (shell.helpOpen) shell.helpOpen = false; else if (shell.settingsOpen) shell.settingsOpen = false; else if (shell.storageOpen) shell.closeStorage(); else shell.shutdown()
+      onActivated: if (shell.helpOpen) shell.helpOpen = false; else if (shell.arrangeOpen) shell.arrangeOpen = false; else if (shell.settingsOpen) shell.settingsOpen = false; else if (shell.storageOpen) shell.closeStorage(); else shell.shutdown()
     }
     Shortcut { sequences: shell.appExiting ? [] : ["q", "Q"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (shell.storageOpen) shell.closeStorage(); else shell.shutdown() }
     Shortcut { sequences: shell.appExiting ? [] : ["t", "T"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: shell.openThemePicker() }
@@ -1887,7 +1890,7 @@ ShellRoot {
       enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused()
       onActivated: { if (!shell.settingsOpen) { if (shell.agentsVisible) shell.forceAgentRefresh(); else shell.retryCollector() } }
     }
-    Shortcut { sequences: shell.appExiting ? [] : ["Ctrl+,"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.helpOpen; onActivated: shell.settingsOpen = !shell.settingsOpen }
+    Shortcut { sequences: shell.appExiting ? [] : ["Ctrl+,"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.helpOpen && !shell.arrangeOpen; onActivated: shell.settingsOpen = !shell.settingsOpen }
     Shortcut { sequences: shell.appExiting ? [] : [","]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: shell.settingsOpen = true }
     Shortcut { sequences: shell.appExiting ? [] : ["s"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen && shell.page === "overview" && !shell.storageOpen) shell.setOverviewView("systems") }
     Shortcut { sequences: shell.appExiting ? [] : ["d"]; autoRepeat: false; context: Qt.WindowShortcut; enabled: !shell.settingsOpen && !shell.helpOpen && !shell.textFieldFocused(); onActivated: if (!shell.settingsOpen && shell.page === "overview" && !shell.storageOpen) shell.setOverviewView("systems") }
@@ -2027,6 +2030,15 @@ ShellRoot {
       onSave: function(kind, value) { if (kind === "settings" && Object.prototype.hasOwnProperty.call(value, "overviewView")) { value.overviewView = Navigation.view(value.overviewView); shell.overviewView = value.overviewView } shell.saveConfig(kind, value) }
       onTestHost: function(alias) { shell.testConfig("host", alias) }
       onTestAccount: function(account) { shell.testConfig("account", account) }
+    }
+    Loader {
+      anchors.fill: parent; z: 100; active: shell.arrangeOpen
+      sourceComponent: ArrangePanel {
+        title: "ARRANGE AGENTS"; items: agentsView.arrangeItems; arrangement: agentsView.arrangement
+        ink: shell.themeFg; mutedInk: shell.themeLabel; accent: shell.themeAccent; cardColor: shell.themeCard; borderColor: shell.themeBorder
+        onChanged: function(saved) { shell.saveConfig("settings", {agentArrangement:saved}) }
+        onClose: shell.arrangeOpen = false
+      }
     }
     ColumnLayout {
       anchors.fill: parent
@@ -2296,6 +2308,8 @@ ShellRoot {
         busy: agentRefresh.running
         status: shell.agentStatus
         onRefresh: shell.forceAgentRefresh()
+        arrangement: shell.settingsData.settings.agentArrangement || ({order:[], hidden:[]})
+        onArrangeRequested: if (shell.settingsLoaded) shell.arrangeOpen = true
       }
 
       GridLayout {

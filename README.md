@@ -121,7 +121,7 @@ succeeds. Remove the key binding from `bindings.lua` if you added one.
 | `Home` / `g` / `End` / `G` | Jump to the top or bottom |
 | `Enter` / `Return` | Open the selected row in the folder viewer while Storage is open |
 | `?` / `F1` | Toggle keyboard help |
-| `Escape` | Close help, settings, Storage, or the window |
+| `Escape` | Close help, the arrange panel, settings, Storage, or the window |
 | `q` / `Q` | Close Storage while Storage is open, or close the window |
 | `t` / `T` | Open the theme picker |
 | `r` / `R` | Refresh Agents or restart the current machine collector |
@@ -441,6 +441,10 @@ Agents groups accounts under Anthropic, OpenAI, xAI, Google and Other. Paid allo
 When multiple reports match the same meter, Mainframe shows the meter once and names the other reports and their values on the card. Every report grouped on a card must match every other report in that group. A report with local activity keeps its own card and names its meters and the card that shows them. A card named as another visible card's shared-stats partner stays visible and takes priority as the meter's primary card when it covers the matching reports. A match requires the same family and category, the same warning level band, a matching future reset, and fresh readings taken within 15 minutes that agree. Two whole-number readings must match exactly. A whole-number and a fractional reading agree when the whole number is the fractional value rounded or rounded down. Two fractional readings may differ by at most 0.1 percentage point. Older or stale readings stay on their own cards with their age.
 
 Limit readings older than two hours, marked stale by the source, or with an unknown age show their last reading age and source, defaulting to this machine. Their text keeps the warning level, but their bars use a muted fill without critical styling. They do not produce forecasts. A window that has ended shows no percentage.
+
+### Arrange the cards
+
+Select `Arrange` on the Agents page to choose which cards you see and in what order. Drag a card by its handle, or use the arrow buttons. A provider heading stands above each unbroken run of cards of that provider. Hidden cards still count in all totals, and a line at the bottom of the page shows how many cards are hidden. Reports that share one card move and hide together. The value card always stays below the other cards. `Reset to default` restores the normal page. The choice is stored as `agentArrangement` in `settings.json` on this computer only. Change the order of machines in settings.
 
 ### Running now
 

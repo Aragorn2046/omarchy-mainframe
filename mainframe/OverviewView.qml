@@ -25,9 +25,11 @@ Item {
   readonly property var needs: rows.map(function(row) {
     return StorageModel.cardNeed(row.view && row.view.filesystems ? row.view.filesystems.length : 0, root.wide)
   })
-  readonly property var heights: StorageModel.cardHeights(height, needs, 10)
+  readonly property var heights: StorageModel.cardHeights(scrollView.height, needs, 10)
   signal openMachine(int index)
   signal openStorage()
+  property bool arrangeable: false
+  signal arrangeRequested()
   function layoutFailures() {
     var failures = []
     for (var i = 0; i < repeater.count; i++) {
@@ -47,9 +49,16 @@ Item {
     }
     return failures
   }
+  ThemedButton {
+    id: arrangeButton; objectName: 'overview-arrange'
+    visible: root.arrangeable; anchors.right: parent.right; height: 22; padding: 2; leftPadding: 8; rightPadding: 8; font.pixelSize: 11
+    ink: root.mutedInk; mutedInk: root.mutedInk; accent: root.accent; cardColor: root.cardColor; borderColor: root.borderColor
+    focusPolicy: Qt.TabFocus; text: 'Arrange'; Accessible.name: 'Arrange machines'
+    onClicked: root.arrangeRequested()
+  }
   Flickable {
     id: scrollView
-    anchors.fill: parent
+    anchors.fill: parent; anchors.topMargin: root.arrangeable ? arrangeButton.height + 8 : 0
     contentWidth: width
     contentHeight: Math.max(height, column.implicitHeight)
     clip: true

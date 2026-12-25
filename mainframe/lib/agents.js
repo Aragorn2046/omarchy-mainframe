@@ -493,6 +493,12 @@ function foldGemini(items) {
   }
   return others.concat(card);
 }
+// A stable name for the arrangement of cards. It stays the same when a report is renamed or can't be read.
+function cardId(card) {
+  if (card.geminiPlan || card.legacyGemini || card.id === geminiTeamId) return 'gemini';
+  var id = card.usageId || (card.id !== '[redacted]' && card.id) || card.rawName || String(card.name || '').replace(/\.json$/i, '');
+  return ('account:' + id).slice(0, 100);
+}
 function fold(items) {
   items = foldGemini(items);
   function compareText(a, b) { a = String(a || ''); b = String(b || ''); return a < b ? -1 : a > b ? 1 : 0; }
@@ -541,6 +547,7 @@ function fold(items) {
       result.meterFoldedInto = target.name;
     }
     if (primary.card === card && primary.reports.length) {
+      result.foldedIds = primary.reports.map(cardId);
       result.alsoReportedAs = (card.alsoReportedAs || []).concat(primary.reports.map(function(report) {
         var name = report.name;
         if (report.id && (String(name).toLowerCase() === String(card.name).toLowerCase() || primary.reports.some(function(other) { return other !== report && String(other.name).toLowerCase() === String(name).toLowerCase(); }))) name += ' (' + report.id + ')';
@@ -658,6 +665,36 @@ function sections(items, apiCredits, creditAccounts) {
       credits:cards.map(function(card) { return credits.filter(function(row, index) { return owners[index] === card; }); })};
   }).filter(function(section) { return section.cards.length > 0; });
 }
+// Every card of the page in its default order, for lib/arrange.js.
+function arrangeItems(sections) {
+  var seen = Object.create(null);
+  var items = [{id:'live', ids:['live'], name:'Running now', subtitle:'All machines'}];
+  sections.forEach(function(section) {
+    section.cards.forEach(function(card, index) {
+      var id = card.kind === 'jev' ? 'jev' : card.kind === 'api-credits' ? 'credits:' + section.key : cardId(card);
+      seen[id] = (seen[id] || 0) + 1;
+      if (seen[id] > 1) id += '#' + seen[id];
+      items.push({id:id, ids:[id].concat(card.foldedIds || []), name:card.name || '', subtitle:section.heading,
+        key:section.key, card:card, rank:section.ranks[index], credits:section.credits[index]});
+    });
+  });
+  return items;
+}
+// One section for each unbroken run of cards of a provider. The live card stands before section liveIndex.
+function sectionRuns(items, reordered) {
+  var sections = [], liveIndex = -1, run = null;
+  items.forEach(function(item) {
+    if (!item.card) { liveIndex = sections.length; run = null; return; }
+    if (!run || run.key !== item.key) {
+      run = {key:item.key, heading:item.subtitle, cards:[], ranks:[], credits:[]};
+      sections.push(run);
+    }
+    run.cards.push(item.card);
+    run.ranks.push(reordered ? 0 : item.rank);
+    run.credits.push(item.credits);
+  });
+  return {sections:sections, liveIndex:liveIndex};
+}
 // Place sections in horizontal bands, then pack cards within their columns.
 function pack(blocks, width, options) {
   options = options || {};
@@ -724,5 +761,5 @@ function pack(blocks, width, options) {
   return {columns:columns, columnWidth:columnWidth, height:bottom, blocks:result};
 }
 function sorted(items) { return items.slice().sort(function(a,b) { return a.name.localeCompare(b.name, undefined, {sensitivity:'base'}); }); }
-var api = {percent:percent, reportPercent:reportPercent, meterAppearance:meterAppearance, visible:visible, sharedStatsName:sharedStatsName, parse:parse, sorted:sorted, age:age, reset:reset, units:units, activity:activity, safeHelp:safeHelp, category:category, displayName:displayName, sameLimit:sameLimit, fold:fold, sections:sections, pack:pack, geminiSummary:geminiSummary, geminiTokens:geminiTokens, normalizeApiCredits:normalizeApiCredits, apiCreditsAfterRead:apiCreditsAfterRead, apiCreditLine:apiCreditLine};
+var api = {percent:percent, reportPercent:reportPercent, meterAppearance:meterAppearance, visible:visible, sharedStatsName:sharedStatsName, parse:parse, sorted:sorted, age:age, reset:reset, units:units, activity:activity, safeHelp:safeHelp, category:category, displayName:displayName, sameLimit:sameLimit, fold:fold, sections:sections, arrangeItems:arrangeItems, sectionRuns:sectionRuns, pack:pack, geminiSummary:geminiSummary, geminiTokens:geminiTokens, normalizeApiCredits:normalizeApiCredits, apiCreditsAfterRead:apiCreditsAfterRead, apiCreditLine:apiCreditLine};
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
