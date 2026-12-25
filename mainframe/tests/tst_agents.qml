@@ -168,7 +168,8 @@ TestCase {
     var record = {id:'gemini-team-premium', name:'Gemini Team Premium', provider:'command',
                   collectorProvider:'gemini', billing:'subscription', ready:true, hasLocalStats:false,
                   updatedAt:new Date(now).toISOString(), limits:[],
-                  authHelpText:"No fresh quota reading is available."}
+                  authHelpText:"No fresh quota readings are available. " +
+                               "Google's Antigravity CLI currently omits per-user quota values and reset dates for Team Premium."}
     view.rows = Agents.visible([Agents.parse(JSON.stringify(record), 'gemini-team-premium.json', now)], false)
     var card = agentCard('Gemini')
     verify(!!card)
@@ -176,38 +177,6 @@ TestCase {
     verify(help.visible)
     compare(help.text, record.authHelpText)
     compare(findChild(card, 'agents-limits-repeater').count, 0)
-  }
-  function test_gemini_snapshot_meters_go_stale_then_expire() {
-    var now = Date.now(), hour = 3600000
-    var record = {id:'gemini-team-premium', provider:'command', collectorProvider:'gemini',
-      billing:'subscription', ready:true, limitsSource:'snapshot', limitsFetchedAt:now,
-      limits:[{label:'Session (5-hour)', percent:0},
-              {label:'Weekly (7-day)', percent:4, resetsAt:new Date(now + 6 * hour).toISOString()}]}
-    view.rows = [Agents.parse(JSON.stringify(record), 'gemini-team-premium.json', now)]
-    view.geminiClock = now
-    var card = agentCard('Gemini')
-    var meters = findChild(card, 'agents-limits-repeater')
-    compare(meters.count, 2)
-    verify(!findChild(card, 'agents-meter-age').visible)
-
-    view.geminiClock = now + 3 * hour
-    compare(meters.count, 2)
-    verify(findChild(card, 'agents-meter-age').visible)
-    compare(findChild(card, 'agents-meter-age').text, 'Last reading 3 h ago on this machine')
-    compare(findChild(meters.itemAt(0), 'agents-limit-percent').text, '≈0% · old')
-
-    view.rows = [Agents.parse(JSON.stringify(Object.assign({}, record, {limitsStale:true})),
-                              'gemini-team-premium.json', now + 3 * hour)]
-    card = agentCard('Gemini')
-    meters = findChild(card, 'agents-limits-repeater')
-    compare(meters.count, 2)
-    verify(findChild(card, 'agents-meter-age').visible)
-    view.geminiClock = now + 5 * hour
-    compare(meters.count, 1)
-    compare(findChild(meters.itemAt(0), 'agents-limit-percent').text, '≈4% · old')
-    view.geminiClock = now + 6 * hour
-    compare(meters.count, 0)
-    verify(!findChild(card, 'agents-meter-age').visible)
   }
   function test_gemini_fleet_tokens_and_missing_day_use_one_card() {
     var now = Date.parse('2099-07-14T22:15:00Z')

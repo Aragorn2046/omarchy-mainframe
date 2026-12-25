@@ -262,7 +262,6 @@ function parse(text, filename, now, account) {
   var geminiTeam = canonicalGemini && d.provider === 'command' &&
     d.collectorProvider === 'gemini' && d.billing === 'subscription' && d.ready === true;
   var meterAt = fetchTime(d.limitsFetchedAt, now);
-  var quotaSnapshot = geminiTeam && d.limitsSource === 'snapshot' && meterAt !== null;
   var legacyTeamQuota = legacyGemini && meterAt !== null && d.ready !== false && !apiBilling(d) &&
     /^(gemini )?team premium$/i.test(String(d.tierLabel || '').trim().replace(/\s+/g, ' '));
   if (!canonicalGemini && !Object.prototype.hasOwnProperty.call(d, 'limitsFetchedAt') && d.limitsStale !== true) {
@@ -278,8 +277,7 @@ function parse(text, filename, now, account) {
     var readingPercent = pct, resetMs = Date.parse(l.resetsAt); if (!isFinite(resetMs)) resetMs = null;
     var open = resetMs === null ? null : resetMs > now;
     var window = '';
-    if ((canonicalGemini || legacyTeamQuota) && d.ready !== false &&
-        (quotaSnapshot || !meterStale && meterAt <= now) &&
+    if ((canonicalGemini || legacyTeamQuota) && d.ready !== false && !meterStale && meterAt <= now &&
         open !== false && pct !== null && pct === l.percent &&
         (l.resetsAt == null || l.resetsAt === '' || resetMs !== null && resetPrecision(l.resetsAt) >= 0)) {
       window = geminiWindow(l.label === undefined ? l.title : l.label);
@@ -291,12 +289,6 @@ function parse(text, filename, now, account) {
     if (window) {
       limit.geminiWindow = window;
       limit.geminiQuotaAt = meterAt;
-      if (quotaSnapshot) {
-        if (window === 'Weekly (7-day)' && resetMs === null) return;
-        limit.geminiQuotaExpiresAt = Math.min(meterAt + 7 * dayMs + 1,
-          resetMs === null ? meterAt + 5 * 3600000 : resetMs);
-        if (limit.geminiQuotaExpiresAt <= now) return;
-      }
     }
     limit.forecast = meterStale || meterAt === null || open === false ? null : forecastForLimit(limit, now); limits.push(limit);
   });
@@ -472,8 +464,7 @@ function foldGemini(items) {
       Number(!b.unavailable) - Number(!a.unavailable) || updated(b) - updated(a);
   });
   var card = canonical[0], windows = Object.create(null), quotaSource = null;
-  var sources = canonical.concat(legacy).sort(function(a, b) { return (b.meterAt || 0) - (a.meterAt || 0); });
-  sources.forEach(function(source) {
+  canonical.concat(legacy).sort(function(a, b) { return (b.meterAt || 0) - (a.meterAt || 0); }).forEach(function(source) {
     currentLimits(source).forEach(function(limit) {
       if (limit.geminiWindow && !windows[limit.geminiWindow]) {
         windows[limit.geminiWindow] = limit;
@@ -482,14 +473,6 @@ function foldGemini(items) {
     });
   });
   var limits = Object.keys(windows).map(function(key) { return windows[key]; });
-  if (!quotaSource) {
-    quotaSource = sources.find(function(source) {
-      return source.geminiPlan && source.meterStale && (source.limits || []).some(function(limit) {
-        return limit.geminiQuotaExpiresAt !== undefined;
-      });
-    });
-    if (quotaSource) limits = quotaSource.limits;
-  }
   if (limits.length !== (card.limits || []).length || limits.some(function(limit, index) { return limit !== card.limits[index]; })) {
     card = copyCard(card);
     card.limits = limits.map(function(limit) {
@@ -499,7 +482,7 @@ function foldGemini(items) {
       card.meterAt = quotaSource.meterAt;
       card.meterAge = quotaSource.meterAge;
       card.meterSource = quotaSource.meterSource;
-      card.meterStale = quotaSource.meterStale;
+      card.meterStale = false;
       card.unavailable = false;
       card.help = '';
       card.status = '';

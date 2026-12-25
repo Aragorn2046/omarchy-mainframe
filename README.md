@@ -330,11 +330,11 @@ By default, the reader opens the private usage export at `~/.cache/mainframe/gem
 
 The card shows known token counts by Amsterdam calendar day and flags partial or stale data. Missing days have no count. The optional USD estimate covers the export's seven-day window and appears while that window ends today.
 
-The reader checks Omarchy's existing `agy.json` display file at `${XDG_STATE_HOME:-~/.local/state}/omarchy/agents/usage/agy.json` first. If it has no current Team Premium limits, the reader checks `~/.cache/mainframe/gemini-plan-quota.json`. Both cache files must be regular files owned by the reading user, with mode `0600` and no symlinks in their cache paths.
+The reader checks Omarchy's existing `agy.json` display file at `${XDG_STATE_HOME:-~/.local/state}/omarchy/agents/usage/agy.json` and the optional quota snapshot at `~/.cache/mainframe/gemini-plan-quota.json`. It uses the reading with more valid limits, or the newer reading if they have the same number. Both cache files must be regular files owned by the reading user, with mode `0600` and no symlinks in their cache paths.
 
 The quota snapshot has `version: 1` and a `latest` object. Set `latest.state` to `ok` for usable readings. States `signed_out` and `unreadable` yield no limits. `weekly_used` and `five_hour_used` give percentages used from 0 to 100. `ts` gives the reading time and `reset` gives the weekly reset. `five_hour_reset` is optional and may be null. Use ISO 8601 timestamps with a time zone. The reader ignores `pace` when it builds the meters.
 
-Readings are fresh for two hours. After that, the card marks any still-open limits as stale. A limit disappears at its reset. If the five-hour reset is unknown, the session meter expires five hours after the reading. The reader discards snapshots more than five minutes ahead or more than seven days old. The weekly reset must be present and no more than seven days after the reading.
+The reader uses the local clock to discard snapshots more than two hours old or more than five minutes ahead. It shows the weekly limit if the reset is still ahead and no more than seven days and five minutes after the reading. A session reset can be up to five hours and five minutes after the reading. If it has passed, the session limit disappears. If the session reset is missing or unusable, the reader shows the limit without a reset time for up to 30 minutes after the reading.
 
 With the command account configured, Mainframe passes `--except agy` to the Omarchy updater. Other eligible providers still refresh.
 
