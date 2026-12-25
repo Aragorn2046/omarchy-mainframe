@@ -206,10 +206,20 @@ Item {
                     var readings = modelData.limits || []
                     if (!modelData.geminiPlan) return readings
                     return readings.filter(function(limit) {
+                      if (limit.geminiQuotaExpiresAt !== undefined)
+                        return limit.geminiQuotaExpiresAt > root.geminiClock
                       return root.geminiClock - limit.geminiQuotaAt <= 7200000 &&
                         (limit.resetMs === null || limit.resetMs > root.geminiClock)
+                    }).map(function(limit) {
+                      if (limit.geminiQuotaExpiresAt !== undefined && !limit.stale &&
+                          root.geminiClock - limit.geminiQuotaAt > 7200000)
+                        return Object.assign({}, limit, {stale:true, forecast:null})
+                      return limit
                     })
                   }
+                  readonly property bool meterStale: !!modelData.meterStale || limits.some(function(limit) {
+                    return limit.geminiQuotaExpiresAt !== undefined && limit.stale
+                  })
                   readonly property var gemini: Agents.geminiSummary(modelData.geminiUsage, root.geminiClock)
                   readonly property int rowIndex: root.rows.indexOf(modelData.origin || modelData)
                   readonly property var fleetSeries: rowIndex >= 0 && root.accountActivity.cards ? root.accountActivity.cards[rowIndex] : null
@@ -240,7 +250,10 @@ Item {
                       text: card.gemini ? card.gemini.age + (card.gemini.stale ? ' · stale' : '') + (card.gemini.partial ? ' · partial' : '') : card.modelData.age || ''
                       color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11
                     }
-                    Text { objectName: 'agents-meter-age'; textFormat: Text.PlainText; visible: !!card.modelData.meterStale && card.limits.length > 0; Layout.fillWidth: true; text: card.modelData.meterAge === 'age unknown' ? 'Last reading on ' + (card.modelData.meterSource || 'this machine') + ': age unknown' : 'Last reading ' + card.modelData.meterAge + ' ago on ' + (card.modelData.meterSource || 'this machine'); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
+                    Text { objectName: 'agents-meter-age'; textFormat: Text.PlainText; visible: card.meterStale && card.limits.length > 0; Layout.fillWidth: true; text: meterAge === 'age unknown' ? 'Last reading on ' + (card.modelData.meterSource || 'this machine') + ': age unknown' : 'Last reading ' + meterAge + ' ago on ' + (card.modelData.meterSource || 'this machine'); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap
+                      readonly property string meterAge: card.modelData.geminiPlan && typeof card.modelData.meterAt === 'number'
+                        ? Agents.readingAge(card.modelData.meterAt, root.geminiClock) : card.modelData.meterAge || 'age unknown'
+                    }
                     Text { visible: !!card.modelData.status; Layout.fillWidth: true; text: card.modelData.status || ''; textFormat: Text.PlainText; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
                     Text {
                       objectName: 'agents-card-help'; visible: !!text; Layout.fillWidth: true

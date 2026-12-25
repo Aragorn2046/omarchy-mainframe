@@ -590,8 +590,7 @@ test('local statistics are hidden only when explicitly absent and empty', () => 
 });
 
 test('Gemini Team Premium stays visible with zero current quota meters', () => {
-  const help = "No fresh quota readings are available. " +
-    "Google's Antigravity CLI currently omits per-user quota values and reset dates for Team Premium.";
+  const help = 'No fresh quota reading is available.';
   const record = {
     id:'gemini-team-premium', name:'Gemini Team Premium', provider:'command', collectorProvider:'gemini',
     category:'llm', billing:'subscription', ready:true, hasLocalStats:false,
@@ -621,6 +620,28 @@ test('Gemini Team Premium stays visible with zero current quota meters', () => {
     assert.equal(expired.help, help);
   }
   assert.deepEqual(A.visible([card({id:'another-gemini-command'})], false), []);
+});
+
+test('Gemini folds stale snapshot meters into the plan card while their windows are open', () => {
+  const hour = 3600000;
+  const snapshot = {
+    id:'gemini-team-premium', provider:'command', collectorProvider:'gemini',
+    billing:'subscription', ready:true, limitsSource:'snapshot', limitsStale:true,
+    updatedAt:new Date(now - 1).toISOString(), limitsFetchedAt:now - 3 * hour,
+    limits:[{label:'Session (5-hour)', percent:0},
+            {label:'Weekly (7-day)', percent:4.35, resetsAt:new Date(now + 3 * hour).toISOString()}]
+  };
+  const quota = (record = snapshot, at = now) => A.parse(JSON.stringify(record), 'adapter.json', at);
+  const [card] = A.fold([quota({id:snapshot.id, updatedAt:new Date(now).toISOString(), limits:[]}), quota()]);
+  assert.equal(card.meterStale, true);
+  assert.equal(card.meterAge, '3 h');
+  assert.deepEqual(card.limits.map(limit => [limit.percent, limit.stale]), [[0, true], [4.35, true]]);
+  assert.equal(A.meterAppearance(card.limits[1]).tone, 'neutral');
+  assert.deepEqual(quota(snapshot, now + 2 * hour).limits.map(limit => limit.label), ['Weekly (7-day)']);
+  assert.deepEqual(quota(snapshot, now + 3 * hour).limits, []);
+  const inSkew = quota({...snapshot, limitsFetchedAt:now + 300000, limitsStale:false});
+  assert.equal(inSkew.limits.length, 2);
+  assert.equal(inSkew.meterStale, false);
 });
 
 const fleetFixture = {

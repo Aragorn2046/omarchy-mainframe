@@ -326,11 +326,17 @@ Mainframe keeps the Omarchy record and process keys unchanged.
 }
 ```
 
-By default, the reader opens the private usage export at `~/.cache/mainframe/gemini-fleet-usage.json` on the local machine. To read the same file from a configured SSH host, append `"--tars-ssh", "your-alias"` to the command array. The alias needs an existing trusted host key and working noninteractive SSH access.
+By default, the reader opens the private usage export at `~/.cache/mainframe/gemini-fleet-usage.json` on the local machine. Append `"--tars-ssh", "your-alias"` to read both the usage export and the optional quota snapshot from one SSH host. The alias needs an existing trusted host key and working noninteractive SSH access.
 
 The card shows known token counts by Amsterdam calendar day and flags partial or stale data. Missing days have no count. The optional USD estimate covers the export's seven-day window and appears while that window ends today.
 
-The reader also checks Omarchy's existing `agy.json` display file at `${XDG_STATE_HOME:-~/.local/state}/omarchy/agents/usage/agy.json` for current Team Premium quota readings. The plan card shows those readings alongside the token export when both are available. With the command account configured, Mainframe passes `--except agy` to the Omarchy updater. Other eligible providers still refresh.
+The reader checks Omarchy's existing `agy.json` display file at `${XDG_STATE_HOME:-~/.local/state}/omarchy/agents/usage/agy.json` first. If it has no current Team Premium limits, the reader checks `~/.cache/mainframe/gemini-plan-quota.json`. Both cache files must be regular files owned by the reading user, with mode `0600` and no symlinks in their cache paths.
+
+The quota snapshot has `version: 1` and a `latest` object. Set `latest.state` to `ok` for usable readings. States `signed_out` and `unreadable` yield no limits. `weekly_used` and `five_hour_used` give percentages used from 0 to 100. `ts` gives the reading time and `reset` gives the weekly reset. `five_hour_reset` is optional and may be null. Use ISO 8601 timestamps with a time zone. The reader ignores `pace` when it builds the meters.
+
+Readings are fresh for two hours. After that, the card marks any still-open limits as stale. A limit disappears at its reset. If the five-hour reset is unknown, the session meter expires five hours after the reading. The reader discards snapshots more than five minutes ahead or more than seven days old. The weekly reset must be present and no more than seven days after the reading.
+
+With the command account configured, Mainframe passes `--except agy` to the Omarchy updater. Other eligible providers still refresh.
 
 The configured account displays one card with the name Gemini and the tier Team Premium. If you remove the `gemini-team-premium` entry, Agents can show one fallback Gemini card from existing `agy`, `gemini`, `gemini-shelby`, or `gemini-google` reports. Those records retain their provider quotas and local message history.
 
