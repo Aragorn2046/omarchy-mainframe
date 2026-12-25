@@ -28,6 +28,7 @@ var keyHelp = [
   {group:'Views', keys:['s', 'd', 'a'], action:'Select Systems (s or d) or Agents (a) in Overview'},
   {group:'Views', keys:['Tab', 'Shift+Tab', 'Backtab'], action:'Cycle Overview views'},
   {group:'Views', keys:['o'], action:'Open the arrange panel on the Agents page'},
+  {group:'Views', keys:['m'], action:'Open all model lists on the Agents page, or close them when all are open'},
   {group:'Views', keys:['Backspace', 'Alt+Left'], action:'Close Storage while Storage is open, or go back from a machine tab'},
   {group:'Scroll', keys:['Down', 'j', 'Up', 'k'], action:'Scroll one step; pick a row while Storage is open'},
   {group:'Scroll', keys:['PgDown', 'Space', 'PgUp', 'Shift+Space'], action:'Scroll one page'},

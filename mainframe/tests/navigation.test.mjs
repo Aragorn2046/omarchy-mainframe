@@ -225,8 +225,8 @@ test('Ctrl+Tab does not change tabs while Storage is open', () => {
   assert.deepEqual(calls, [1]);
 });
 
-test('o opens the arrange panel on the Agents page only', () => {
-  const shortcut = shortcutBlocks(read('../shell.qml')).find(block => sequences(block).includes('o'));
+for (const [key, name] of [['o', 'arrangeRequested'], ['m', 'toggleModelLists']]) test(key + ' calls ' + name + ' on the Agents page only', () => {
+  const shortcut = shortcutBlocks(read('../shell.qml')).find(block => sequences(block).includes(key));
   assert.ok(shortcut);
   const enabled = new Function('shell', 'agentsView', 'return ' + shortcut.match(/enabled:\s*([^;\n]+)/)[1]);
   const textFieldFocused = new Function('shell', 'arrangeOpen', 'windowProbe', 'TextInput', 'TextEdit',
@@ -241,9 +241,9 @@ test('o opens the arrange panel on the Agents page only', () => {
   for (const change of [{settingsOpen:true}, {helpOpen:true}, {arrangeOpen:true}, {visible:false}, {item:new Field()}])
     assert.equal(allowed(change), false, JSON.stringify(change));
   let requested = 0;
-  new Function('agentsView', shortcut.match(/onActivated:\s*([^\n]+?)\s*$/)[1])({arrangeRequested() { requested++; }});
+  new Function('agentsView', shortcut.match(/onActivated:\s*([^\n]+?)\s*$/)[1])({[name]() { requested++; }});
   assert.equal(requested, 1);
-  assert.ok(keyHelp.some(row => row.keys.includes('o')));
+  assert.ok(keyHelp.some(row => row.keys.includes(key)));
 });
 
 test('help backdrop accepts wheel events', () => {

@@ -116,6 +116,7 @@ succeeds. Remove the key binding from `bindings.lua` if you added one.
 | `s` / `d` / `a` | Select Systems (s or d) or Agents (a) in Overview |
 | `Tab` / `Shift+Tab` / `Backtab` | Cycle Overview views |
 | `o` | Open the arrange panel on the Agents page |
+| `m` | Open all model lists on the Agents page, or close them when all are open |
 | `Backspace` / `Alt+Left` | Close Storage while Storage is open, or go back from a machine tab |
 | `Down` / `j` / `Up` / `k` | Scroll one step; pick a row while Storage is open |
 | `PgDown` / `Space` / `PgUp` / `Shift+Space` | Scroll one page |
@@ -447,7 +448,7 @@ Limit readings older than two hours, marked stale by the source, or with an unkn
 
 Select `Arrange` or press `o` on the Agents page to choose which cards you see and in what order. Drag a card by its handle, or use the arrow buttons. A provider heading stands above each unbroken run of cards of that provider. Hidden cards still count in all totals, and a line at the bottom of the page shows how many cards are hidden. Reports that share one card move and hide together. The value card always stays below the other cards. `Reset to default` restores the normal page. The choice is stored as `agentArrangement` in `settings.json` on this computer only.
 
-A card with two or more models folds them under a `Models` line. Select the line to open or close the list; each card remembers its state in `agentArrangement`, and `Reset to default` leaves it as it is.
+A card with two or more models folds them under a `Models` line. Select the line to open or close the list, or press `m` for all visible cards; each card remembers its state in `agentArrangement`, and `Reset to default` leaves it as it is.
 
 ### Running now
 

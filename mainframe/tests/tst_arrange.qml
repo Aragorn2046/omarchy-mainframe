@@ -231,6 +231,29 @@ TestCase {
     mouseClick(findChild(panel, 'arrange-reset'))
     compare(panel.arrangement, {order:[], hidden:[], expanded:[cardId('Alpha')]})
   }
+  function test_toggle_all_model_lists() {
+    var rows = modelRows(3, 10)
+    rows.push({name:'Single', provider:'grok', models:[{name:'one', input:1, output:1, cache:1}]},
+      {name:'Shared', provider:'grok', models:rows[0].models, sharedStatsWith:'Alpha'})
+    view.rows = rows
+    var alpha = cardId('Alpha'), beta = cardId('Beta'), gamma = cardId('Gamma')
+    saves.clear()
+    view.arrangement = {order:[beta, alpha], hidden:[gamma], expanded:['away', alpha]}; settle()
+    view.toggleModelLists(); settle()
+    compare(saves.count, 1)
+    compare(modelCount('Alpha'), 3); compare(modelCount('Beta'), 3)
+    compare(view.arrangement.order, [beta, alpha]); compare(view.arrangement.hidden, [gamma])
+    compare(view.arrangement.expanded.slice().sort(), ['away', alpha, beta].sort())
+    view.arrangement = Arrange.setExpanded(view.arrangement, view.arrangeItems, gamma, true)
+    view.toggleModelLists(); settle()
+    compare(saves.count, 2)
+    compare(modelCount('Alpha'), 0); compare(modelCount('Beta'), 0)
+    compare(view.arrangement.expanded, ['away', gamma])
+    view.toggleModelLists(); settle()
+    compare(modelCount('Alpha'), 3); compare(modelCount('Beta'), 3)
+    view.rows = rows.slice(3); settle(); saves.clear()
+    view.toggleModelLists(); compare(saves.count, 0)
+  }
   function test_model_header_needs_two_own_models() {
     var rows = modelRows(1, 10)
     rows[1].models = []
@@ -278,6 +301,7 @@ TestCase {
   Shortcut { id: pageDown; sequences: shell.appExiting ? [] : ['Space']; property int count: 0; enabled: view.visible && !panel.visible; onActivated: count++ }
   SignalSpy { id: heights; signalName: 'heightChanged' }
   SignalSpy { id: removed; signalName: 'itemRemoved' }
+  SignalSpy { id: saves; target: view; signalName: 'saveArrangement' }
   function openPanel(width) { testCase.width = width; panel.visible = true; waitForRendering(panel, 200) }
   function row(index) { return findChild(panel, 'arrange-rows').itemAt(index) }
   function part(index, name) { return findChild(row(index), 'arrange-' + name) }
@@ -325,6 +349,34 @@ TestCase {
     tryVerify(function() { return list.contentY > 300 })
     mouseRelease(panel, x, bottom)
     verify(panel.rows.findIndex(function(item) { return item.id === 'i1' }) > 10)
+  }
+  function test_hold_without_moving_data() { return [{tag:'top', bottom:false}, {tag:'bottom', bottom:true}] }
+  function test_hold_without_moving(data) {
+    var items = []
+    for (var i = 0; i < 40; i++) items.push({id:'i' + i, name:'Card ' + i, subtitle:''})
+    panel.items = items
+    openPanel(1280)
+    var list = findChild(panel, 'arrange-list'), step = data.bottom ? 1 : -1, before = order()
+    list.contentY = 300
+    var x = part(0, 'handle').mapToItem(panel, 10, 0).x, y = list.mapToItem(panel, 0, data.bottom ? list.height - 5 : 5).y
+    mousePress(panel, x, y); wait(100)
+    compare(list.contentY, 300)
+    mouseMove(panel, x, y + step * Application.styleHints.startDragDistance); wait(100)
+    compare(list.contentY, 300)
+    mouseRelease(panel, x, y); compare(order(), before)
+    mousePress(panel, x, y); mouseMove(panel, x, y + step * (Application.styleHints.startDragDistance + 1))
+    tryVerify(function() { return (list.contentY - 300) * step > 60 })
+    mouseMove(panel, x, y); mouseRelease(panel, x, y)
+    verify(order() !== before)
+  }
+  function test_hold_during_a_refresh_does_not_move() {
+    openPanel(1280)
+    var start = part(1, 'handle').mapToItem(panel, 10, 10)
+    mousePress(panel, start.x, start.y)
+    panel.items = [{id:'n', name:'Card n', subtitle:''}].concat(panel.items)
+    compare(panel.dragFrom, 2); compare(panel.dragTo, 2)
+    mouseRelease(panel, start.x, start.y)
+    compare(order(), 'nabcde'); compare(panel.arrangement, none)
   }
   function test_hide_checkbox_and_machines() {
     openPanel(412)

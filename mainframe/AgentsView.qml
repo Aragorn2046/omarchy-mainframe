@@ -39,6 +39,16 @@ Item {
   }
   signal arrangeRequested()
   signal saveArrangement(var saved)
+  function cardModels(card) { return card.sharedStatsWith ? [] : card.models || [] }
+  function toggleModelLists() {
+    var lists = []
+    sectionData.forEach(function(section) {
+      section.cards.forEach(function(card, index) { if (root.cardModels(card).length > 1) lists.push(section.ids[index]) })
+    })
+    if (!lists.length) return
+    var open = !lists.every(function(ids) { return Arrange.isExpanded({ids:ids}, root.arrangement) })
+    saveArrangement(lists.reduce(function(saved, ids) { return Arrange.setExpanded(saved, root.arrangeItems, ids[0], open) }, arrangement))
+  }
   readonly property var arrangeItems: Agents.arrangeItems(Agents.sections(displayRows.concat(jevRow ? [jevRow] : []), creditRows, apiCreditAccounts))
   readonly property var hiddenItems: arrangeItems.filter(function(item) { return Arrange.isHidden(item, root.arrangement) })
   readonly property var arranged: {
@@ -269,7 +279,7 @@ Item {
                   readonly property bool hasFleet: fleetEligible && providerDates.length > 0
                   readonly property var activity: gemini ? gemini.days : fleetEligible ? (fleetSeries ? fleetSeries.days : providerDates.map(function(date) { return {date:date, tokens:0} })) : (modelData.activity || [])
                   readonly property bool showActivity: gemini ? gemini.hasDays : (!fleetAlias || !fleetEligible) && activity.length > 0 && (hasFleet || (!modelData.broken && !modelData.sharedStatsWith && !!modelData.showLocalStats))
-                  readonly property var models: modelData.sharedStatsWith ? [] : modelData.models || []
+                  readonly property var models: root.cardModels(modelData)
                   readonly property var ids: (section.modelData.ids || [])[index] || []
                   readonly property bool modelsOpen: Arrange.isExpanded({ids:ids}, root.arrangement)
                   readonly property real contentHeight: content.implicitHeight + 24

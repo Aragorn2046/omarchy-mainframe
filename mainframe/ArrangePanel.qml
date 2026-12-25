@@ -22,7 +22,9 @@ FocusScope {
   property int dragFrom: -1
   property real dragGrab: 0
   property real dragPointer: 0
-  readonly property real dragY: Math.max(0, Math.min((rows.length - 1) * rowHeight, list.contentY + dragPointer - dragGrab))
+  property real dragStart: 0
+  property bool dragMoved: false
+  readonly property real dragY: !dragMoved ? dragFrom * rowHeight : Math.max(0, Math.min((rows.length - 1) * rowHeight, list.contentY + dragPointer - dragGrab))
   readonly property int dragTo: dragFrom < 0 ? -1 : Math.round(dragY / rowHeight)
   onRowsChanged: if (dragFrom >= 0) dragFrom = dragIds.map(function(id) { return Arrange.find(rows, id) }).find(function(index) { return index >= 0 }) ?? -1
   function shiftedIndex(index) {
@@ -58,7 +60,7 @@ FocusScope {
   Rectangle { anchors.fill: parent; color: '#b0000000' }
   MouseArea { anchors.fill: parent; hoverEnabled: true; onWheel: function(wheel) { wheel.accepted = true } onClicked: root.close() }
   Timer {
-    interval: 16; repeat: true; running: root.dragFrom >= 0
+    interval: 16; repeat: true; running: root.dragFrom >= 0 && root.dragMoved
     onTriggered: {
       var step = root.dragPointer < root.rowHeight / 2 ? -6 : root.dragPointer > list.height - root.rowHeight / 2 ? 6 : 0
       list.contentY = Math.max(0, Math.min(Math.max(0, list.contentHeight - list.height), list.contentY + step))
@@ -157,10 +159,14 @@ FocusScope {
           onPressed: function(mouse) {
             var index = Math.max(0, Math.min(root.rows.length - 1, Math.floor(mouse.y / root.rowHeight))), item = root.rows[index]
             root.dragPointer = mapToItem(list, mouse.x, mouse.y).y
+            root.dragStart = mapToItem(root, mouse.x, mouse.y).y; root.dragMoved = false
             root.dragGrab = mouse.y - index * root.rowHeight
             root.dragIds = item.ids || [item.id]; root.dragFrom = index
           }
-          onPositionChanged: function(mouse) { root.dragPointer = mapToItem(list, mouse.x, mouse.y).y }
+          onPositionChanged: function(mouse) {
+            root.dragPointer = mapToItem(list, mouse.x, mouse.y).y
+            if (Math.abs(mapToItem(root, mouse.x, mouse.y).y - root.dragStart) > Application.styleHints.startDragDistance) root.dragMoved = true
+          }
           onReleased: root.drop()
           onCanceled: root.dragFrom = -1
         }
