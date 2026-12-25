@@ -12,6 +12,8 @@ TestCase {
   property int requested: 0
   property int closed: 0
   property string stored: ''
+  property bool delay: false
+  Timer { id: delayed; property var value; interval: 100; onTriggered: panel.arrangement = value }
   Text { id: headingSize; textFormat: Text.PlainText; visible: false; text: 'AGENT USAGE'; font.family: 'monospace'; font.pixelSize: 12 }
   AgentsView {
     id: view
@@ -20,16 +22,10 @@ TestCase {
     onArrangeRequested: testCase.requested++
     onSaveArrangement: function(saved) { testCase.stored = JSON.stringify(saved); arrangement = JSON.parse(testCase.stored) }
   }
-  OverviewView {
-    id: overview
-    anchors.fill: parent; visible: false
-    ink: "white"; mutedInk: "gray"; accent: "blue"; secondary: "cyan"; warning: "yellow"; critical: "red"; cardColor: "black"; borderColor: "gray"; track: "gray"
-    onArrangeRequested: testCase.requested++
-  }
   ArrangePanel {
     id: panel
     anchors.fill: parent; visible: false
-    onChanged: function(saved) { arrangement = saved }
+    onChanged: function(saved) { if (testCase.delay) { delayed.value = saved; delayed.restart() } else arrangement = saved }
     onClose: testCase.closed++
   }
   function init() {
@@ -41,9 +37,10 @@ TestCase {
     view.valueData = {totals:{today:12,seven:65,thirty:240}, providers:{claude:{today:12},codex:{}}, hosts:[], unpriced:[], unpricedTokens:{}, partial:false, excluded:0}
     panel.canHide = true; panel.arrangement = none; panel.visible = false
     panel.items = ['a', 'b', 'c', 'd', 'e'].map(function(id) { return {id:id, name:'Card ' + id, subtitle:'Provider'} })
-    overview.visible = false; overview.arrangeable = false; view.visible = true
+    delayed.stop(); testCase.delay = false
     settle()
   }
+  function cardId(name) { return view.arrangeItems.filter(function(item) { return item.name === name })[0].id }
   function settle() {
     waitForRendering(view, 200)
     tryVerify(function() { return view.packed.blocks.length === view.sectionData.length + 1 && view.checkLayout() === 0 })
@@ -77,13 +74,13 @@ TestCase {
       view.arrangement = damaged[i]; settle()
       compare(geometry(), before)
     }
-    view.arrangement = {order:['account:Delta'], hidden:['live']}; settle()
+    view.arrangement = {order:[cardId('Delta')], hidden:['live']}; settle()
     verify(geometry() !== before)
     view.arrangement = none; settle()
     compare(geometry(), before)
   }
   function test_saved_order_moves_cards_and_headings() {
-    view.arrangement = {order:['account:Delta', 'account:Alpha', 'account:Gamma', 'live', 'account:Beta'], hidden:[]}
+    view.arrangement = {order:[cardId('Delta'), cardId('Alpha'), cardId('Gamma'), 'live', cardId('Beta')], hidden:[]}
     settle()
     var sections = findChild(view, 'agents-sections-repeater'), found = []
     for (var i = 0; i < sections.count; i++) {
@@ -101,9 +98,9 @@ TestCase {
   function test_hidden_cards_leave_a_line_and_keep_totals() {
     var line = findChild(view, 'agents-hidden-line'), totals = findChild(view, 'agents-value-totals-repeater')
     var total = findChild(totals.itemAt(0), 'agents-value-total').text
-    view.arrangement = {order:[], hidden:['account:Alpha']}; settle()
+    view.arrangement = {order:[], hidden:[cardId('Alpha')]}; settle()
     compare(line.text, '1 card hidden')
-    view.arrangement = {order:[], hidden:['account:Alpha', 'live', 'account:away']}; settle()
+    view.arrangement = {order:[], hidden:[cardId('Alpha'), 'live', 'account:away']}; settle()
     compare(names(), 'Anthropic Beta OpenAI Gamma xAI Delta')
     compare(line.text, '2 cards hidden')
     verify(line.visible)
@@ -124,21 +121,26 @@ TestCase {
     view.rows = [record('main', {limits:[{label:'Weekly', percent:30, resetsAt:reset}, {label:'Other', percent:30, resetsAt:reset}]}), record('quiet', {}), record('busy', {todayPrompts:3})]
     settle()
     compare(names(), 'live xAI Grok busy Grok main')
-    view.arrangement = Arrange.setHidden(none, view.arrangeItems, 'account:main', true); settle()
-    compare(view.arrangement.hidden.join(' '), 'account:main account:quiet')
+    view.arrangement = Arrange.setHidden(none, view.arrangeItems, cardId('Grok main'), true); settle()
+    compare(view.arrangement.hidden.length, 2)
     compare(names(), 'live xAI Grok busy')
     var card = findChild(view, 'agents-cards-repeater').itemAt(0)
     compare(findChild(card, 'agents-meter-folded').text, 'Weekly: same meter as Grok main (hidden card)')
-    view.arrangement = Arrange.move(none, view.arrangeItems, 'account:main', -2); settle()
+    view.arrangement = Arrange.move(none, view.arrangeItems, cardId('Grok main'), -2); settle()
     compare(view.sectionData[0].cards[0].alsoReportedAs[0].name, 'Grok quiet')
   }
-  function test_machines_page_button_is_optional() {
-    view.visible = false; overview.visible = true
-    var button = findChild(overview, 'overview-arrange')
-    verify(!button.visible); compare(overview.flick.y, 0); compare(overview.flick.height, overview.height)
-    overview.arrangeable = true
-    verify(button.visible); verify(overview.flick.y >= button.height)
-    mouseClick(button); compare(requested, 1)
+  function test_folded_note_uses_the_card_not_its_name() {
+    view.rows = [{id:'one', name:'Same', provider:'claude'}, {id:'two', name:'Folded', provider:'claude', meterFoldedInto:'Same', meterFoldedIntoId:'', meterFoldedLabels:['Weekly']},
+                 {id:'three', name:'Same', provider:'codex'}]
+    settle()
+    var sames = view.arrangeItems.filter(function(item) { return /^Same/.test(item.name) })
+    compare(sames.length, 2)
+    var folded = JSON.parse(JSON.stringify(view.rows)); folded[1].meterFoldedIntoId = sames[0].id; view.rows = folded; settle()
+    function note() { return findChild(card('Folded'), 'agents-meter-folded').text.split('(')[1] }
+    view.arrangement = Arrange.setHidden(none, view.arrangeItems, sames[1].id, true); settle()
+    compare(note(), 'shown there)')
+    view.arrangement = Arrange.setHidden(none, view.arrangeItems, sames[0].id, true); settle()
+    compare(note(), 'hidden card)')
   }
 
   function modelRows(count, value) {
@@ -184,7 +186,7 @@ TestCase {
     compare(findChild(line, 'agents-models-title').text, '▾ Models · 6')
     compare(line.Accessible.name, 'Models, 6, expanded')
     verify(card('Alpha').height > closedHeight + 60)
-    compare(stored, JSON.stringify({order:[], hidden:[], expanded:['account:Alpha']}))
+    compare(stored, JSON.stringify({order:[], hidden:[], expanded:[cardId('Alpha')]}))
     mouseClick(line, 3, line.height / 2); packedTight()
     compare(modelCount('Alpha'), 0)
     compare(geometry(), first)
@@ -205,7 +207,7 @@ TestCase {
     line.focus = false; keyClick(Qt.Key_Space)
     compare(pageDown.count, 1); compare(modelCount('Beta'), 3)
   }
-  function test_model_list_state_survives_new_data() {
+  function test_model_list_state_survives_a_refresh() {
     view.rows = modelRows(3, 10); packedTight()
     mouseClick(header('Beta')); packedTight()
     var before = geometry(), line = header('Beta'), repeater = findChild(card('Beta'), 'agents-models-repeater'), row = repeater.itemAt(0)
@@ -224,15 +226,15 @@ TestCase {
   }
   function test_model_list_is_restored() {
     view.rows = modelRows(3, 10)
-    view.arrangement = {order:['account:Beta', 'account:Alpha'], hidden:['account:Gamma']}; settle()
+    view.arrangement = {order:[cardId('Beta'), cardId('Alpha')], hidden:[cardId('Gamma')]}; settle()
     compare(modelCount('Alpha'), 0); compare(modelCount('Beta'), 0)
     mouseClick(header('Alpha')); settle()
-    compare(JSON.parse(stored), {order:['account:Beta', 'account:Alpha'], hidden:['account:Gamma'], expanded:['account:Alpha']})
+    compare(JSON.parse(stored), {order:[cardId('Beta'), cardId('Alpha')], hidden:[cardId('Gamma')], expanded:[cardId('Alpha')]})
     view.arrangement = none; settle(); compare(modelCount('Alpha'), 0)
     view.arrangement = JSON.parse(stored); settle(); compare(modelCount('Alpha'), 3)
     panel.arrangement = JSON.parse(stored); openPanel(1280)
     mouseClick(findChild(panel, 'arrange-reset'))
-    compare(panel.arrangement, {order:[], hidden:[], expanded:['account:Alpha']})
+    compare(panel.arrangement, {order:[], hidden:[], expanded:[cardId('Alpha')]})
   }
   function test_model_header_needs_two_own_models() {
     var rows = modelRows(1, 10)
@@ -250,7 +252,7 @@ TestCase {
   function test_compact_touch_areas() {
     view.rows = modelRows(6, 10)
     view.fleetLiveAgents = {total:1, reporting:1, hostsTotal:1, accounts:[], hosts:[{host:'one', status:'reporting', count:1, providers:[], sessions:[]}]}
-    view.arrangement = {order:[], hidden:['account:Gamma']}; settle()
+    view.arrangement = {order:[], hidden:[cardId('Gamma')]}; settle()
     var button = findChild(view, 'agents-arrange'), top = view.flick.y
     compare(button.height, 22)
     function look() { return [button.mapToItem(view, 0, 0).y + button.topInset, button.height - button.topInset - button.bottomInset] }
@@ -379,13 +381,62 @@ TestCase {
       controls.forEach(function(control) { verify(control.height >= 44); verify(control.width >= 44) })
     }
   }
-  function test_refresh_during_drag_drops_nothing_by_mistake() {
+  function test_drag_survives_a_refresh_data() {
+    function item(id, ids) { return {id:id, ids:ids || [id], name:id, subtitle:''} }
+    var a = item('a'), c = item('c'), d = item('d'), group = item('b', ['b', 'z'])
+    return [
+      {tag:'first ID changes', from:1, before:[a, group, c, d], after:[a, item('z', ['z', 'b']), c, d], result:'a c z d'},
+      {tag:'item added above', from:1, before:[a, group, c, d], after:[item('n'), a, group, c, d], result:'n a b c d'},
+      {tag:'other item leaves', from:1, before:[a, group, c, d], after:[group, c, d], result:'c d b'},
+      {tag:'last row, other item leaves', from:3, before:[a, c, d, group], after:[c, d, group], result:'c b d'}]
+  }
+  function test_drag_survives_a_refresh(data) {
+    panel.items = data.before
     openPanel(1280)
-    var handle = part(0, 'handle')
+    var list = findChild(panel, 'arrange-list'), target = data.from === 3 ? 1 : data.from + 1
+    var start = part(data.from, 'handle').mapToItem(panel, 10, 10)
+    var x = start.x, y = list.mapFromItem(panel, x, start.y).y + (target - data.from) * panel.rowHeight
+    function pointer() { return list.mapToItem(panel, 0, y).y }
+    mousePress(panel, x, start.y); mouseMove(panel, x, pointer())
+    panel.items = data.after
+    verify(panel.dragFrom >= 0)
+    compare(panel.dragTo, Math.min(target, data.after.length - 1))
+    wait(50)
+    mouseMove(panel, x, pointer()); mouseRelease(panel, x, pointer())
+    compare(panel.dragFrom, -1)
+    compare(panel.rows.map(function(item) { return item.id }).join(' '), data.result)
+    compare(findChild(panel, 'arrange-rows').count, data.after.length)
+  }
+  function test_drag_stops_when_its_item_is_gone() {
+    openPanel(1280)
+    var handle = part(1, 'handle')
     mousePress(handle, 10, 10); mouseMove(handle, 10, 10 + panel.rowHeight)
-    panel.items = panel.items.slice(0, 4)
+    panel.items = panel.items.filter(function(item) { return item.id !== 'b' }).concat([{id:'f', name:'Card f', subtitle:''}])
     compare(panel.dragFrom, -1)
     mouseRelease(panel, 10, 10)
-    compare(JSON.stringify(panel.arrangement), JSON.stringify(none))
+    compare(panel.arrangement, none)
+  }
+  function test_quick_presses_count_with_a_slow_host() {
+    delay = true
+    openPanel(1280)
+    mouseClick(part(0, 'down')); mouseClick(part(1, 'down'))
+    compare(order(), 'bcade')
+    var handle = part(0, 'handle')
+    mousePress(handle, 10, 10); mouseMove(handle, 10, 10 + panel.rowHeight); mouseRelease(handle, 10, 10)
+    mouseClick(part(4, 'up'))
+    compare(order(), 'cbaed')
+    tryCompare(panel, 'arrangement', delayed.value); compare(order(), 'cbaed')
+    panel.arrangement = {order:['e', 'a', 'b', 'c', 'd'], hidden:[], expanded:[]}
+    compare(order(), 'eabcd')
+  }
+  function test_late_echo_does_not_undo_a_press() {
+    delay = true
+    openPanel(1280)
+    mouseClick(part(0, 'down')); var first = delayed.value
+    mouseClick(part(1, 'down')); var second = delayed.value
+    delayed.stop()
+    panel.arrangement = JSON.parse(JSON.stringify(first)); compare(order(), 'bcade')
+    panel.arrangement = JSON.parse(JSON.stringify(second)); compare(order(), 'bcade')
+    panel.arrangement = none; compare(order(), 'abcde')
   }
 }

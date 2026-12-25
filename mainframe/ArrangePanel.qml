@@ -5,7 +5,6 @@ import "lib/arrange.js" as Arrange
 FocusScope {
   id: root
   property string title: 'ARRANGE'
-  // Items in their default order: {id, ids, name, subtitle}. See lib/arrange.js.
   property var items: []
   property var arrangement: ({order:[], hidden:[]})
   property bool canHide: true
@@ -14,24 +13,49 @@ FocusScope {
   property color cardColor: "#171b22"; property color borderColor: "#14cacccc"
   signal changed(var saved)
   signal close()
-  readonly property var rows: Arrange.apply(items, arrangement)
+  // The host can store a value with a delay, so the panel works on its own latest value.
+  property var current: Arrange.clean(null)
+  property string hostValue: ''
+  property var sent: []
+  readonly property var entries: Arrange.group(items)
+  readonly property var rows: Arrange.apply(entries, current)
   readonly property int rowHeight: compact ? 56 : 44
   readonly property int controlSize: compact ? 44 : 30
-  property string dragId: ''
+  property var dragIds: []
   property int dragFrom: -1
-  property int dragCount: 0
   property real dragGrab: 0
   property real dragPointer: 0
   readonly property real dragY: Math.max(0, Math.min((rows.length - 1) * rowHeight, list.contentY + dragPointer - dragGrab))
   readonly property int dragTo: dragFrom < 0 ? -1 : Math.round(dragY / rowHeight)
-  onRowsChanged: if (dragFrom >= 0 && (rows.length !== dragCount || rows[dragFrom].id !== dragId)) dragFrom = -1
+  onArrangementChanged: takeHostValue()
+  onRowsChanged: if (dragFrom >= 0) {
+    var index = -1
+    for (var i = 0; i < dragIds.length && index < 0; i++) index = Arrange.find(rows, dragIds[i])
+    if (index >= 0) dragIds = rows[index].ids || [rows[index].id]
+    dragFrom = index
+  }
+  function takeHostValue() {
+    var value = JSON.stringify(Arrange.clean(arrangement))
+    if (value === hostValue) return
+    hostValue = value
+    var echo = sent.indexOf(value)
+    if (echo >= 0) sent = sent.slice(echo + 1)
+    else { sent = []; current = JSON.parse(value) }
+  }
+  function save(value) {
+    var text = JSON.stringify(Arrange.clean(value))
+    if (text === JSON.stringify(current)) return
+    current = JSON.parse(text)
+    sent = sent.concat(text)
+    changed(value)
+  }
   function shiftedIndex(index) {
     if (dragFrom < 0 || index === dragFrom) return index
     if (index > dragFrom && index <= dragTo) return index - 1
     if (index < dragFrom && index >= dragTo) return index + 1
     return index
   }
-  function move(id, delta) { changed(Arrange.move(arrangement, items, id, delta)) }
+  function move(id, delta) { save(Arrange.move(current, entries, id, delta)) }
   // The focus follows the moved row, so repeated key presses move the same item.
   function moveFrom(index, delta, control) {
     move(rows[index].id, delta)
@@ -39,9 +63,10 @@ FocusScope {
     if (row) row.focusControl(control)
   }
   function drop() {
-    var id = dragId, delta = dragTo - dragFrom, active = dragFrom >= 0
+    if (dragFrom < 0) return
+    var id = rows[dragFrom].id, delta = dragTo - dragFrom
     dragFrom = -1
-    if (active && delta !== 0) move(id, delta)
+    if (delta !== 0) move(id, delta)
   }
   function showRow(index) {
     var top = index * rowHeight
@@ -51,7 +76,7 @@ FocusScope {
   function focusFirst() { var row = repeater.itemAt(0); (row ? row.handleItem : resetButton).forceActiveFocus(Qt.TabFocusReason) }
   function takeFocus() { heading.focus = true; forceActiveFocus() }
   onVisibleChanged: if (visible) takeFocus(); else dragFrom = -1
-  Component.onCompleted: if (visible) takeFocus()
+  Component.onCompleted: { takeHostValue(); if (visible) takeFocus() }
   Keys.onEscapePressed: root.close()
   Accessible.role: Accessible.Dialog
   Accessible.name: title
@@ -86,7 +111,7 @@ FocusScope {
             required property int index
             readonly property var item: root.rows[index] || ({id:'', name:'', subtitle:''})
             readonly property bool dragging: root.dragFrom === index
-            readonly property bool shown: !root.canHide || !Arrange.isHidden(item, root.arrangement)
+            readonly property bool shown: !root.canHide || !Arrange.isHidden(item, root.current)
             property alias handleItem: handle
             function focusControl(name) {
               var control = name === 'handle' ? handle : name === 'up' && up.enabled || !down.enabled ? up : down
@@ -109,18 +134,6 @@ FocusScope {
                 Keys.onDownPressed: root.moveFrom(row.index, 1, 'handle')
                 Keys.onBacktabPressed: function(event) { if (row.index === 0) doneButton.forceActiveFocus(Qt.BacktabFocusReason); else event.accepted = false }
                 Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: '≡'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 18; Accessible.ignored: true }
-                MouseArea {
-                  objectName: 'arrange-drag'
-                  anchors.fill: parent; preventStealing: true; cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
-                  onPressed: function(mouse) {
-                    root.dragPointer = mapToItem(list, mouse.x, mouse.y).y
-                    root.dragGrab = mapToItem(row, mouse.x, mouse.y).y
-                    root.dragId = row.item.id; root.dragCount = root.rows.length; root.dragFrom = row.index
-                  }
-                  onPositionChanged: function(mouse) { root.dragPointer = mapToItem(list, mouse.x, mouse.y).y }
-                  onReleased: root.drop()
-                  onCanceled: root.dragFrom = -1
-                }
               }
               ThemedCheckBox {
                 id: check; objectName: 'arrange-check'
@@ -131,7 +144,7 @@ FocusScope {
                 checked: row.shown
                 onActiveFocusChanged: if (activeFocus) root.showRow(row.index)
                 onClicked: {
-                  root.changed(Arrange.setHidden(root.arrangement, root.items, row.item.id, !checked))
+                  root.save(Arrange.setHidden(root.current, root.entries, row.item.id, !checked))
                   checked = Qt.binding(function() { return row.shown })
                 }
               }
@@ -161,6 +174,21 @@ FocusScope {
             }
           }
         }
+        // New data can replace the rows, so the drag area stands apart from them.
+        MouseArea {
+          objectName: 'arrange-drag'
+          z: 2; width: root.compact ? 44 : 30; height: list.contentHeight
+          preventStealing: true; cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+          onPressed: function(mouse) {
+            var index = Math.max(0, Math.min(root.rows.length - 1, Math.floor(mouse.y / root.rowHeight))), item = root.rows[index]
+            root.dragPointer = mapToItem(list, mouse.x, mouse.y).y
+            root.dragGrab = mouse.y - index * root.rowHeight
+            root.dragIds = item.ids || [item.id]; root.dragFrom = index
+          }
+          onPositionChanged: function(mouse) { root.dragPointer = mapToItem(list, mouse.x, mouse.y).y }
+          onReleased: root.drop()
+          onCanceled: root.dragFrom = -1
+        }
       }
       RowLayout {
         id: footer; Layout.fillWidth: true; spacing: 8
@@ -169,7 +197,7 @@ FocusScope {
           ink: root.ink; mutedInk: root.mutedInk; accent: root.accent; cardColor: root.cardColor; borderColor: root.borderColor
           Layout.preferredHeight: root.controlSize; focusPolicy: Qt.StrongFocus
           text: 'Reset to default'; Accessible.name: text
-          onClicked: root.changed(Arrange.reset(root.arrangement))
+          onClicked: root.save(Arrange.reset(root.current))
         }
         Item { Layout.fillWidth: true }
         ThemedButton {

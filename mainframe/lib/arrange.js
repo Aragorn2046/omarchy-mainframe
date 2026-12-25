@@ -52,18 +52,44 @@ function find(items, id) {
   for (var i = 0; i < items.length; i++) if (itemIds(items[i]).indexOf(id) >= 0) return i;
   return -1;
 }
+// Cards with the same ID can't be told apart, so they are one row that moves and hides all of them.
+function group(items) {
+  var rows = [];
+  items.forEach(function(item) {
+    var index = find(rows, item.id), row = rows[index];
+    if (!row) { rows.push(item); return; }
+    var count = (row.count || 1) + 1, first = row.first || row;
+    rows[index] = Object.assign({}, first, {ids:idList(itemIds(row).concat(itemIds(item))), first:first, count:count, name:first.name + ' (' + count + ' cards)'});
+  });
+  return rows;
+}
+function firstRank(order, item) {
+  var ids = itemIds(item);
+  return order.findIndex(function(id) { return ids.indexOf(id) >= 0; });
+}
+function completeOrder(order, shown) {
+  order = order.slice();
+  shown.forEach(function(item, index) {
+    if (firstRank(order, item) >= 0) return;
+    var at = index > 0 ? firstRank(order, shown[index - 1]) + 1 : -1;
+    if (index > 0) while (itemIds(shown[index - 1]).indexOf(order[at]) >= 0) at++;
+    else {
+      var next = shown.filter(function(other) { return firstRank(order, other) >= 0; })[0];
+      at = next ? firstRank(order, next) : order.length;
+    }
+    order.splice.apply(order, [at, 0].concat(idList(itemIds(item))));
+  });
+  return order;
+}
 function move(saved, items, id, delta) {
   var next = clean(saved), shown = apply(items, next), from = find(shown, id);
   if (from < 0) return next;
   var to = Math.max(0, Math.min(shown.length - 1, from + delta));
   if (to === from) return next;
-  shown.splice(to, 0, shown.splice(from, 1)[0]);
-  var present = allIds(shown), order = present.slice();
-  // An absent item keeps its place behind the item it followed.
-  next.order.forEach(function(old, index) {
-    if (order.indexOf(old) < 0) order.splice(index > 0 ? order.indexOf(next.order[index - 1]) + 1 : 0, 0, old);
-  });
-  next.order = limit(order, present);
+  var ids = idList(itemIds(shown[from]));
+  var order = completeOrder(next.order, shown).filter(function(other) { return ids.indexOf(other) < 0; });
+  order.splice.apply(order, [firstRank(order, shown[to]) + (to > from ? 1 : 0), 0].concat(ids));
+  next.order = limit(order, allIds(shown));
   return next;
 }
 function setListed(key, saved, items, id, listed) {
@@ -82,5 +108,5 @@ function isExpanded(item, saved, idOf) {
   return itemIds(item, idOf).some(function(id) { return expanded.indexOf(id) >= 0; });
 }
 function reset(saved) { return {order:[], hidden:[], expanded:clean(saved).expanded}; }
-var api = {clean:clean, apply:apply, visible:visible, isHidden:isHidden, move:move, setHidden:setHidden, isExpanded:isExpanded, setExpanded:setExpanded, reset:reset};
+var api = {clean:clean, apply:apply, visible:visible, isHidden:isHidden, group:group, find:find, move:move, setHidden:setHidden, isExpanded:isExpanded, setExpanded:setExpanded, reset:reset};
 if (typeof module !== 'undefined' && module.exports) module.exports = api;

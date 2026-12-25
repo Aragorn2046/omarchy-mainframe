@@ -350,6 +350,9 @@ test('the model total needs every count of every row', () => {
   assert.equal(total({todayTokensByModel:{a:5, b:'7'}}), null);
   assert.equal(A.modelsTotal([{name:'a'}, {name:'b', total:1}]), null);
   assert.equal(A.modelsTotal([]), null);
+  for (const skipped of [null, 5, 'x']) assert.equal(total({modelUsage:{a:full, b:full, c:skipped}}), null);
+  const huge = {...full, inputTokens:1.7e308};
+  assert.equal(total({modelUsage:{a:huge, b:huge}}), null);
 });
 
 test('sort, models, activity and help are safe', () => {

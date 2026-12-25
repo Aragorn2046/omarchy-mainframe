@@ -10,7 +10,6 @@ function units(n) {
   while (n >= 1000 && i < suffix.length - 1) { n /= 1000; i++; }
   return (i ? (Math.round(n * 10) / 10) : Math.round(n)) + suffix[i];
 }
-// The tokens of a model list, or null when a row lacks a count or the rows cover different periods.
 function modelsTotal(models) {
   var today = models.length > 0 && models[0].total !== undefined, sum = 0;
   for (var i = 0; i < models.length; i++) {
@@ -18,7 +17,7 @@ function modelsTotal(models) {
     if (model.incomplete || (model.total !== undefined) !== today || !counts.every(isCount)) return null;
     counts.forEach(function(count) { sum += count; });
   }
-  return models.length ? sum : null;
+  return models.length && isFinite(sum) ? sum : null;
 }
 function age(updated, now) {
   var t = Date.parse(updated); if (!isFinite(t)) return { text: 'Update time unknown', stale: true };
@@ -264,8 +263,8 @@ function paidAllowance(d, now) {
 function parse(text, filename, now, account) {
   var legacyFile = legacyGeminiId(String(filename || '').replace(/\.json$/i, ''));
   var d; try { d = JSON.parse(text); if (!d || typeof d !== 'object' || Array.isArray(d)) throw 0; }
-  catch (e) { return { name: safeHelp(filename) || 'Agent', legacyGemini:legacyFile, unavailable: true, broken: true, age: '', stale: false, limits: [], models: [], activity: [] }; }
-  var updated = age(d.updatedAt, now), limits = [], models = [], seenModels = Object.create(null), k, v;
+  catch (e) { return { name: safeHelp(filename) || 'Agent', reportKey:reportKey(String(filename || '').replace(/\.json$/i, '')), legacyGemini:legacyFile, unavailable: true, broken: true, age: '', stale: false, limits: [], models: [], activity: [] }; }
+  var updated = age(d.updatedAt, now), limits = [], models = [], skippedModel = false, seenModels = Object.create(null), k, v;
   var canonicalGemini = d.id === geminiTeamId;
   var legacyGemini = d.id ? legacyGeminiId(d.id) : legacyFile;
   var reportedStats = legacyGemini ? legacyGeminiStats(d) : '';
@@ -304,8 +303,9 @@ function parse(text, filename, now, account) {
     }
     limit.forecast = meterStale || meterAt === null || open === false ? null : forecastForLimit(limit, now, limit.remaining); limits.push(limit);
   });
-  if (d.modelUsage && typeof d.modelUsage === 'object' && !Array.isArray(d.modelUsage)) for (k in d.modelUsage) if (Object.prototype.hasOwnProperty.call(d.modelUsage,k)) { v=d.modelUsage[k]; if (!v || typeof v !== 'object') continue; seenModels[k] = true; models.push({name:modelName(k), input:number(v.inputTokens), output:number(v.outputTokens), cache:number(v.cacheReadInputTokens)+number(v.cacheCreationInputTokens), incomplete:![v.inputTokens, v.outputTokens, v.cacheReadInputTokens, v.cacheCreationInputTokens].every(isCount)}); }
+  if (d.modelUsage && typeof d.modelUsage === 'object' && !Array.isArray(d.modelUsage)) for (k in d.modelUsage) if (Object.prototype.hasOwnProperty.call(d.modelUsage,k)) { v=d.modelUsage[k]; if (!v || typeof v !== 'object') { skippedModel = true; continue; } seenModels[k] = true; models.push({name:modelName(k), input:number(v.inputTokens), output:number(v.outputTokens), cache:number(v.cacheReadInputTokens)+number(v.cacheCreationInputTokens), incomplete:![v.inputTokens, v.outputTokens, v.cacheReadInputTokens, v.cacheCreationInputTokens].every(isCount)}); }
   if (d.todayTokensByModel && typeof d.todayTokensByModel === 'object') for (k in d.todayTokensByModel) if (Object.prototype.hasOwnProperty.call(d.todayTokensByModel,k) && !seenModels[k]) models.push({name:modelName(k), total:number(d.todayTokensByModel[k]), input:0, output:0, cache:0, incomplete:!isCount(d.todayTokensByModel[k])});
+  if (skippedModel) models.forEach(function(model) { model.incomplete = true; });
   models.sort(function(a,b) { return a.name.localeCompare(b.name); });
   var hasReport = geminiTeam || reportedStats || (Array.isArray(d.limits) && d.limits.length) ||
     d.modelUsage || d.todayTokensByModel || d.todayTotalTokens || d.todayPrompts || d.todaySessions ||
@@ -325,7 +325,7 @@ function parse(text, filename, now, account) {
     // Unredacted ID for matching settings only; never display it. The owner comes
     // from agents_usage.py, never from the record itself.
     usageId:typeof account === 'string' && /^[a-z0-9-]{1,64}$/.test(account) ? account : '',
-    id:safeHelp(d.id), provider:safeHelp(d.provider), dir:safeHelp(d.dir), updatedAt:d.updatedAt || '', unavailable:unavailable && !paid,
+    reportKey:reportKey(d.id, d.name, d.dir, d.provider), id:safeHelp(d.id), provider:safeHelp(d.provider), dir:safeHelp(d.dir), updatedAt:d.updatedAt || '', unavailable:unavailable && !paid,
     name:canonicalGemini ? 'Gemini' : displayName(d) || safeHelp(d.id) || safeHelp(filename) || 'Agent',
     rawName:safeHelp(d.name), tier:canonicalGemini ? safeHelp(d.tierLabel).trim() || 'Team Premium' : safeHelp(d.tierLabel), broken:false, age:updated.text, stale:updated.stale,
     meterAt:meterAt, meterStale:meterStale, meterAge:meterAge, meterSource:safeHelp(d.meterSource).slice(0, 40),
@@ -504,11 +504,29 @@ function foldGemini(items) {
   }
   return others.concat(card);
 }
-// A stable name for the arrangement of cards. It stays the same when a report is renamed or can't be read.
+function hash(text) {
+  var a = 0xdeadbeef, b = 0x41c6ce57;
+  for (var i = 0; i < text.length; i++) {
+    a = Math.imul(a ^ text.charCodeAt(i), 2654435761);
+    b = Math.imul(b ^ text.charCodeAt(i), 1597334677);
+  }
+  a = Math.imul(a ^ a >>> 16, 2246822507) ^ Math.imul(b ^ b >>> 13, 3266489909);
+  b = Math.imul(b ^ b >>> 16, 2246822507) ^ Math.imul(a ^ a >>> 13, 3266489909);
+  return (b >>> 0).toString(36) + (a >>> 0).toString(36);
+}
+// The hash of the source keeps reports with the same ID apart, also when only one of them is there.
+function reportKey(id, name, dir, provider) {
+  var key = String(id || name || ''), source = [name, dir, provider].map(function(value) { return typeof value === 'string' ? value : ''; });
+  // An ID can hold a secret, and settings.json must not.
+  if (!/^[\w .-]{1,40}$/.test(key) || safeHelp(key) !== key) key = '~' + hash(key);
+  return key + ':' + hash(JSON.stringify(source));
+}
 function cardId(card) {
   if (card.geminiPlan || card.legacyGemini || card.id === geminiTeamId) return 'gemini';
-  var id = card.usageId || (card.id !== '[redacted]' && card.id) || card.rawName || String(card.name || '').replace(/\.json$/i, '');
-  return ('account:' + id).slice(0, 100);
+  var original = card.origin || card;
+  // The reader gives a usage ID to one record only, and it stays the same when the account is renamed.
+  return providerGroup(card) + (card.usageId ? ':account:' + card.usageId :
+    ':report:' + (card.reportKey || reportKey(card.id, original.rawName || original.name, card.dir, card.provider)));
 }
 function fold(items) {
   items = foldGemini(items);
@@ -556,6 +574,7 @@ function fold(items) {
       result.limits = [];
       var target = kept.filter(function(item) { return item.card === primary.card; })[0];
       result.meterFoldedInto = target.name;
+      result.meterFoldedIntoId = cardId(primary.card);
     }
     if (primary.card === card && primary.reports.length) {
       result.foldedIds = primary.reports.map(cardId);
@@ -656,7 +675,6 @@ function sections(items, apiCredits, creditAccounts) {
     if (card.kind === 'api-credits' || apiBilling(card)) return 2;
     return card.paidAllowance && !(card.limits || []).length ? 1 : 0;
   }
-  var seen = Object.create(null);
   return labels.map(function(pair) {
     var cards = items.filter(function(item) { return providerGroup(item) === pair[0]; });
     var credits = (apiCredits || []).filter(function(row) {
@@ -675,14 +693,12 @@ function sections(items, apiCredits, creditAccounts) {
     });
     var ids = cards.map(function(card) {
       var id = card.kind === 'jev' ? 'jev' : card.kind === 'api-credits' ? 'credits:' + pair[0] : cardId(card);
-      seen[id] = (seen[id] || 0) + 1;
-      return [seen[id] > 1 ? id + '#' + seen[id] : id].concat(card.foldedIds || []);
+      return [id].concat(card.foldedIds || []);
     });
     return {key:pair[0], heading:pair[1], cards:cards, ids:ids, ranks:cards.map(rank),
       credits:cards.map(function(card) { return credits.filter(function(row, index) { return owners[index] === card; }); })};
   }).filter(function(section) { return section.cards.length > 0; });
 }
-// Every card of the page in its default order, for lib/arrange.js.
 function arrangeItems(sections) {
   var items = [{id:'live', ids:['live'], name:'Running now', subtitle:'All machines'}];
   sections.forEach(function(section) {

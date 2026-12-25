@@ -99,25 +99,95 @@ test("the arrangement of folded agent cards survives a change of the shown repor
     limitsFetchedAt: now - age, hasLocalStats: false, limits: [{ label: "Weekly", percent: 30, resetsAt: new Date(now + 86400000).toISOString() }] }), id, now);
   const page = ages => Agents.arrangeItems(Agents.sections(Agents.fold([record("one", ages[0]), record("two", ages[1])]), [], {}));
   const first = page([1000, 2000]), second = page([2000, 1000]);
-  assert.deepEqual(first[1].ids, ["account:one", "account:two"]);
-  assert.deepEqual(second[1].ids, ["account:two", "account:one"]);
+  assert.equal(new Set(first[1].ids).size, 2);
+  assert.deepEqual(second[1].ids, first[1].ids.slice().reverse());
   assert.equal(second[1].card.alsoReportedAs.length, 1);
-  assert.deepEqual(Arrange.visible(second, Arrange.setHidden(none, first, "account:one", true)).map(i => i.id), ["live"]);
+  assert.deepEqual(Arrange.visible(second, Arrange.setHidden(none, first, first[1].id, true)).map(i => i.id), ["live"]);
 });
 
 test("card runs equal the default sections and split where the provider changes", () => {
   const cards = [{ name: "A", provider: "claude" }, { name: "B", provider: "claude", billing: "api" }, { name: "C", provider: "codex" }];
   const sections = Agents.sections(cards, [], {}), page = Agents.arrangeItems(sections);
   assert.deepEqual(Agents.sectionRuns(page, false), { sections, liveIndex: 0 });
-  const order = ["account:A", "account:C", "live", "account:B"];
+  const id = name => page.find(item => item.name === name).id;
+  const order = [id("A"), id("C"), "live", id("B")];
   const runs = Agents.sectionRuns(Arrange.apply(page, { order }), true);
   assert.deepEqual(runs.sections.map(s => s.heading), ["Anthropic", "OpenAI", "Anthropic"]);
   assert.equal(runs.liveIndex, 2);
 });
 
-test("an unreadable report keeps its card ID", () => {
-  const good = Agents.parse(JSON.stringify({ id: "acct-a", name: "Alpha", provider: "claude", todayPrompts: 1 }), "acct-a.json", Date.now(), "acct-a");
-  const bad = Agents.parse("{", "acct-a.json", Date.now(), "acct-a");
-  const id = card => Agents.arrangeItems(Agents.sections([card], [], {}))[1].id;
-  assert.equal(id(bad), id(good));
+const now = Date.now();
+const cardItems = cards => Agents.arrangeItems(Agents.sections(cards, [], {})).slice(1);
+const report = (record, account) => Agents.parse(JSON.stringify({ provider: "claude", todayPrompts: 1, ...record }), record.id + ".json", now, account);
+
+test("a card ID depends only on the card itself", () => {
+  const long = "x".repeat(110);
+  const pairs = [
+    [report({ id: "same", name: "First" }), report({ id: "same", name: "Second" })],
+    [report({ id: "same", name: "First" }, "same"), report({ id: "same", name: "First" })],
+    [report({ id: "same", name: "First" }), report({ id: "same", name: "First", provider: "codex" })],
+    [report({ id: "same", name: "First", dir: "/one" }), report({ id: "same", name: "First", dir: "/two" })],
+    [report({ id: long + "1", name: "First" }), report({ id: long + "2", name: "First" })],
+    [{ id: long + "1", name: "First", provider: "claude" }, { id: long + "2", name: "First", provider: "claude" }],
+  ];
+  for (const [a, b] of pairs) {
+    const id = (cards, card) => cardItems(cards).find(item => item.card === card).id;
+    assert.notEqual(id([a, b], a), id([a, b], b));
+    for (const card of [a, b]) {
+      assert.equal(id([a, b], card), id([card], card));
+      assert.equal(id([b, a], card), id([card], card));
+      assert.ok(id([card], card).length <= 128);
+      assert.deepEqual(Arrange.clean({ order: [id([card], card)] }).order, [id([card], card)]);
+    }
+    const hidden = Arrange.setHidden(none, cardItems([a, b]), id([a, b], a), true);
+    assert.equal(Arrange.visible(cardItems([b]), hidden).length, 1);
+  }
+});
+
+test("a new name for an account or a changed display name keeps the card ID", () => {
+  const id = card => cardItems([card])[0].id;
+  assert.equal(id(report({ id: "a", name: "Old" }, "a")), id(report({ id: "a", name: "New" }, "a")));
+  const twins = [report({ id: "a", name: "Same" }), report({ id: "b", name: "Same" })];
+  const folded = Agents.fold(twins);
+  assert.equal(folded[0].name, "Same (a)");
+  assert.deepEqual(folded.map(id), twins.map(id));
+});
+
+test("cards that cannot be told apart are one row and move and hide together", () => {
+  const twin = () => report({ id: "same", name: "Twin" });
+  const items = cardItems([twin(), twin(), report({ id: "z", name: "Z" })]);
+  assert.equal(items.length, 3);
+  const rows = Arrange.group(items);
+  assert.deepEqual(rows.map(row => row.name), ["Twin (2 cards)", "Z"]);
+  assert.deepEqual(Arrange.visible(items, Arrange.setHidden(none, rows, rows[0].id, true)).map(item => item.name), ["Z"]);
+  assert.deepEqual(Arrange.apply(items, Arrange.move(none, rows, rows[0].id, 1)).map(item => item.name), ["Z", "Twin", "Twin"]);
+});
+
+test("an unreadable report leaves the saved state of its card alone", () => {
+  const good = report({ id: "acct-a", name: "Alpha" }, "acct-a"), bad = Agents.parse("{", "acct-a.json", now);
+  const hidden = Arrange.setHidden(none, cardItems([good]), cardItems([good])[0].id, true);
+  assert.equal(Arrange.visible(cardItems([bad]), hidden).length, 1);
+  assert.equal(Arrange.visible(cardItems([good]), hidden).length, 0);
+});
+
+test("move leaves the relative order of all other saved IDs", () => {
+  const saved = { order: ["live", "A", "C", "B", "D"] };
+  const page = [{ id: "live" }, { id: "A", ids: ["A", "B"] }, { id: "C" }, { id: "D" }];
+  assert.deepEqual(Arrange.move(saved, page, "D", -1).order, ["live", "A", "D", "C", "B"]);
+  assert.deepEqual(Arrange.move(saved, page, "C", -1).order, ["live", "C", "A", "B", "D"]);
+  assert.deepEqual(Arrange.move(saved, page, "live", 1).order, ["A", "live", "C", "B", "D"]);
+  assert.deepEqual(Arrange.move(saved, page, "A", 1).order, ["live", "C", "A", "B", "D"]);
+});
+
+test("move gives the shown result for every item, distance and saved order", () => {
+  const page = [{ id: "n" }, { id: "a", ids: ["a", "b"] }, { id: "c" }, { id: "m" }, { id: "d", ids: ["d", "e"] }];
+  for (const order of [[], ["x"], ["e", "x", "b", "c", "a"], ["c", "x", "d"], ["x", "m", "a", "y", "n"]])
+    for (const item of page) for (let delta = -4; delta <= 4; delta++) {
+      const expected = Arrange.apply(page, { order }), from = expected.indexOf(item);
+      const next = Arrange.move({ order }, page, item.id, delta);
+      expected.splice(Math.max(0, Math.min(4, from + delta)), 0, expected.splice(from, 1)[0]);
+      assert.deepEqual(Arrange.apply(page, next), expected);
+      const others = ids => ids.filter(id => order.includes(id) && !(item.ids || [item.id]).includes(id));
+      assert.deepEqual(others(next.order), others(order));
+    }
 });
