@@ -31,6 +31,12 @@ Item {
   readonly property var creditRows: Agents.normalizeApiCredits(apiCredits, Date.now())
   property var arrangement: ({order:[], hidden:[], expanded:[]})
   property bool compact: width < 600
+  component PageButton: ThemedButton {
+    // The window uses Space to scroll the page.
+    Keys.onShortcutOverride: function(event) { event.accepted = event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier }
+    Keys.onReturnPressed: function(event) { if (!event.isAutoRepeat) clicked() }
+    Keys.onEnterPressed: function(event) { if (!event.isAutoRepeat) clicked() }
+  }
   signal arrangeRequested()
   signal saveArrangement(var saved)
   readonly property var arrangeItems: Agents.arrangeItems(Agents.sections(displayRows.concat(jevRow ? [jevRow] : []), creditRows, apiCreditAccounts))
@@ -143,7 +149,7 @@ Item {
       Text { textFormat: Text.PlainText; text: 'AGENT USAGE'; color: root.mutedInk; font.family: root.cyberStyle && root.cyberStyle.displayFont ? root.cyberStyle.fontFamily : 'monospace'; font.pixelSize: 12; Layout.fillWidth: true }
       Item {
         implicitWidth: arrangeButton.implicitWidth
-        ThemedButton {
+        PageButton {
           id: arrangeButton; objectName: 'agents-arrange'
           ink: root.mutedInk; mutedInk: root.mutedInk; accent: root.accent; cardColor: root.cardColor; borderColor: root.borderColor
           // In compact mode the button looks the same, but its touch area also covers the free space around it.
@@ -384,7 +390,7 @@ Item {
                       visible: !!(card.modelData.accountKeys && card.modelData.accountKeys.length) && !card.fleetAlias && root.accountActivity.scope.partial && hosts.length > 0
                       text: 'incomplete: ' + hosts.join(', ')
                     }
-                    ThemedButton {
+                    PageButton {
                       id: modelsHeader; objectName: 'agents-models-header'
                       readonly property bool tapTarget: true
                       readonly property var total: Agents.modelsTotal(card.models)
@@ -392,10 +398,6 @@ Item {
                       implicitHeight: root.compact ? 44 : contentItem.implicitHeight + 4
                       padding: 0; horizontalPadding: 0; leftInset: -4; rightInset: -4
                       Accessible.name: 'Models, ' + card.models.length + (card.modelsOpen ? ', expanded' : ', collapsed')
-                      // The window uses Space to scroll the page.
-                      Keys.onShortcutOverride: function(event) { event.accepted = event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier }
-                      Keys.onReturnPressed: function(event) { if (!event.isAutoRepeat) clicked() }
-                      Keys.onEnterPressed: function(event) { if (!event.isAutoRepeat) clicked() }
                       onClicked: root.saveArrangement(Arrange.setExpanded(root.arrangement, root.arrangeItems, card.ids[0], !card.modelsOpen))
                       background: Rectangle { color: 'transparent'; radius: 4; border.width: modelsHeader.visualFocus ? 1 : 0; border.color: root.accent }
                       contentItem: RowLayout {
@@ -512,7 +514,7 @@ Item {
             Text { objectName: 'agents-real-spend-note'; textFormat: Text.PlainText; Layout.fillWidth: true; visible: root.realSpend.readAt !== null; text: visible ? 'Credits count from the start of each pool, read ' + Agents.readingAge(root.realSpend.readAt, root.geminiClock) + ' ago.' : ''; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; wrapMode: Text.Wrap }
           }
         }
-        ThemedButton {
+        PageButton {
           id: hiddenLine; objectName: 'agents-hidden-line'
           visible: root.hiddenItems.length > 0
           ink: root.mutedInk; mutedInk: root.mutedInk; accent: root.accent; cardColor: 'transparent'; borderColor: 'transparent'

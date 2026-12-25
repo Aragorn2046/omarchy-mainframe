@@ -24,7 +24,6 @@ function apply(items, saved, idOf) {
   var entries = items.map(function(item, index) { return {item:item, index:index, rank:rank(item)}; });
   var result = entries.filter(function(entry) { return entry.rank >= 0; }).sort(function(a, b) { return a.rank - b.rank || a.index - b.index; });
   if (!result.length) return items.slice();
-  // A new item follows its usual predecessor. New items at the start go before their first known successor.
   entries.forEach(function(entry, index) {
     if (entry.rank >= 0) return;
     if (index > 0) result.splice(result.indexOf(entries[index - 1]) + 1, 0, entry);
@@ -43,7 +42,6 @@ function visible(items, saved, idOf) {
 function allIds(items) {
   return idList(items.reduce(function(ids, item) { return ids.concat(itemIds(item)); }, []));
 }
-// Present items win when the list is full; the last absent IDs go first.
 function limit(ids, present) {
   for (var i = ids.length - 1; i >= 0 && ids.length > maxIds; i--) if (present.indexOf(ids[i]) < 0) ids.splice(i, 1);
   return ids.slice(0, maxIds);

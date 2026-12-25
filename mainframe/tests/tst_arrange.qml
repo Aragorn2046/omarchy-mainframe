@@ -12,8 +12,6 @@ TestCase {
   property int requested: 0
   property int closed: 0
   property string stored: ''
-  property bool delay: false
-  Timer { id: delayed; property var value; interval: 100; onTriggered: panel.arrangement = value }
   Text { id: headingSize; textFormat: Text.PlainText; visible: false; text: 'AGENT USAGE'; font.family: 'monospace'; font.pixelSize: 12 }
   AgentsView {
     id: view
@@ -25,7 +23,7 @@ TestCase {
   ArrangePanel {
     id: panel
     anchors.fill: parent; visible: false
-    onChanged: function(saved) { if (testCase.delay) { delayed.value = saved; delayed.restart() } else arrangement = saved }
+    onChanged: function(saved) { arrangement = saved }
     onClose: testCase.closed++
   }
   function init() {
@@ -37,7 +35,6 @@ TestCase {
     view.valueData = {totals:{today:12,seven:65,thirty:240}, providers:{claude:{today:12},codex:{}}, hosts:[], unpriced:[], unpricedTokens:{}, partial:false, excluded:0}
     panel.canHide = true; panel.arrangement = none; panel.visible = false
     panel.items = ['a', 'b', 'c', 'd', 'e'].map(function(id) { return {id:id, name:'Card ' + id, subtitle:'Provider'} })
-    delayed.stop(); testCase.delay = false
     settle()
   }
   function cardId(name) { return view.arrangeItems.filter(function(item) { return item.name === name })[0].id }
@@ -67,7 +64,6 @@ TestCase {
     compare(names(), 'live Anthropic Alpha Beta OpenAI Gamma xAI Delta')
     verify(!findChild(view, 'agents-hidden-line').visible)
     var before = geometry()
-    // The Arrange button does not make the heading row higher.
     compare(view.flick.y, headingSize.implicitHeight + 10)
     var damaged = [null, undefined, 7, 'x', {order:'x', hidden:4}, {order:['account:gone'], hidden:['account:gone']}]
     for (var i = 0; i < damaged.length; i++) {
@@ -194,6 +190,7 @@ TestCase {
   }
   function test_model_list_keyboard() {
     view.rows = modelRows(3, 10); packedTight()
+    pageDown.count = 0
     var line = header('Beta')
     verify(line.activeFocusOnTab || line.focusPolicy & Qt.TabFocus)
     line.forceActiveFocus(Qt.TabFocusReason)
@@ -202,7 +199,6 @@ TestCase {
       keyClick(keys[i]); compare(modelCount('Beta'), i % 2 ? 0 : 3)
       verify(line.activeFocus)
     }
-    // Space still scrolls the page when the line has no focus.
     compare(pageDown.count, 0)
     line.focus = false; keyClick(Qt.Key_Space)
     compare(pageDown.count, 1); compare(modelCount('Beta'), 3)
@@ -220,7 +216,6 @@ TestCase {
     view.rows = modelRows(4, 20); packedTight()
     compare(modelCount('Beta'), 4); compare(modelCount('Alpha'), 0)
     compare(findChild(line, 'agents-models-title').text, '▾ Models · 4')
-    // Another card in front does not take over the open list.
     view.rows = [{name:'Aaa', provider:'claude', models:modelRows(4, 1)[0].models}].concat(modelRows(4, 20)); packedTight()
     compare(modelCount('Beta'), 4); compare(modelCount('Aaa'), 0); compare(modelCount('Alpha'), 0)
   }
@@ -416,27 +411,39 @@ TestCase {
     mouseRelease(panel, 10, 10)
     compare(panel.arrangement, none)
   }
-  function test_quick_presses_count_with_a_slow_host() {
-    delay = true
+  function test_two_changes_in_a_row_both_count() {
+    view.rows = modelRows(3, 10); packedTight()
+    var alpha = header('Alpha'), beta = header('Beta')
+    alpha.clicked(); beta.clicked()
+    compare(view.arrangement.expanded, [cardId('Alpha'), cardId('Beta')])
     openPanel(1280)
-    mouseClick(part(0, 'down')); mouseClick(part(1, 'down'))
+    var first = part(0, 'down'), second = part(1, 'down')
+    first.clicked(); second.clicked()
     compare(order(), 'bcade')
-    var handle = part(0, 'handle')
-    mousePress(handle, 10, 10); mouseMove(handle, 10, 10 + panel.rowHeight); mouseRelease(handle, 10, 10)
-    mouseClick(part(4, 'up'))
-    compare(order(), 'cbaed')
-    tryCompare(panel, 'arrangement', delayed.value); compare(order(), 'cbaed')
-    panel.arrangement = {order:['e', 'a', 'b', 'c', 'd'], hidden:[], expanded:[]}
-    compare(order(), 'eabcd')
+    compare(panel.rows, Arrange.apply(panel.items, panel.arrangement))
   }
-  function test_late_echo_does_not_undo_a_press() {
-    delay = true
+  function test_drag_keeps_its_own_ids() {
+    function item(id, ids) { return {id:id, ids:ids || [id], name:id, subtitle:''} }
+    panel.items = [item('b'), item('a'), item('c')]
     openPanel(1280)
-    mouseClick(part(0, 'down')); var first = delayed.value
-    mouseClick(part(1, 'down')); var second = delayed.value
-    delayed.stop()
-    panel.arrangement = JSON.parse(JSON.stringify(first)); compare(order(), 'bcade')
-    panel.arrangement = JSON.parse(JSON.stringify(second)); compare(order(), 'bcade')
-    panel.arrangement = none; compare(order(), 'abcde')
+    var start = part(1, 'handle').mapToItem(panel, 10, 10)
+    mousePress(panel, start.x, start.y)
+    panel.items = [item('b', ['b', 'a']), item('c')]
+    compare(panel.dragFrom, 0)
+    panel.items = [item('b'), item('a'), item('c')]
+    compare(panel.dragFrom, 1)
+    mouseMove(panel, start.x, start.y + panel.rowHeight); mouseRelease(panel, start.x, start.y + panel.rowHeight)
+    compare(order(), 'bca')
+  }
+  function test_arrange_controls_keyboard_data() { return [{tag:'button', name:'agents-arrange'}, {tag:'hidden line', name:'agents-hidden-line'}] }
+  function test_arrange_controls_keyboard(data) {
+    view.arrangement = {order:[], hidden:[cardId('Alpha'), cardId('Beta')]}; settle()
+    pageDown.count = 0
+    var control = findChild(view, data.name), keys = [Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter]
+    control.forceActiveFocus(Qt.TabFocusReason)
+    for (var i = 0; i < keys.length; i++) { keyClick(keys[i]); compare(requested, i + 1) }
+    compare(pageDown.count, 0)
+    control.focus = false; keyClick(Qt.Key_Space)
+    compare(pageDown.count, 1); compare(requested, keys.length)
   }
 }

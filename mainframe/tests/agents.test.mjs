@@ -351,6 +351,12 @@ test('the model total needs every count of every row', () => {
   assert.equal(A.modelsTotal([{name:'a'}, {name:'b', total:1}]), null);
   assert.equal(A.modelsTotal([]), null);
   for (const skipped of [null, 5, 'x']) assert.equal(total({modelUsage:{a:full, b:full, c:skipped}}), null);
+  for (const key of ['modelUsage', 'todayTokensByModel']) {
+    const card = A.parse(JSON.stringify({id:'x', [key]:key === 'modelUsage' ? [full, full] : [5, 7]}), 'x', Date.now());
+    assert.deepEqual(card.models, []);
+    assert.equal(card.unavailable, true);
+  }
+  assert.equal(total({modelUsage:{a:full}, todayTokensByModel:[5]}), 130);
   const huge = {...full, inputTokens:1.7e308};
   assert.equal(total({modelUsage:{a:huge, b:huge}}), null);
 });

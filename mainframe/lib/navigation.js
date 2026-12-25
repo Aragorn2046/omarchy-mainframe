@@ -27,6 +27,7 @@ var keyHelp = [
   {group:'Tabs', keys:['1', '2', '3', '4', '5', '6', '7', '8', '9'], action:'Select the corresponding tab'},
   {group:'Views', keys:['s', 'd', 'a'], action:'Select Systems (s or d) or Agents (a) in Overview'},
   {group:'Views', keys:['Tab', 'Shift+Tab', 'Backtab'], action:'Cycle Overview views'},
+  {group:'Views', keys:['o'], action:'Open the arrange panel on the Agents page'},
   {group:'Views', keys:['Backspace', 'Alt+Left'], action:'Close Storage while Storage is open, or go back from a machine tab'},
   {group:'Scroll', keys:['Down', 'j', 'Up', 'k'], action:'Scroll one step; pick a row while Storage is open'},
   {group:'Scroll', keys:['PgDown', 'Space', 'PgUp', 'Shift+Space'], action:'Scroll one page'},

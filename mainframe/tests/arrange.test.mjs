@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 const require = createRequire(import.meta.url);
 const Arrange = require("../lib/arrange.js");
 const Agents = require("../lib/agents.js");
@@ -89,7 +91,6 @@ test("a grouped item moves and hides with all its reports", () => {
   assert.deepEqual(Arrange.visible([{ id: "a" }, { id: "z" }, b], hidden), [b]);
   const moved = Arrange.move(none, [group, b], "a", 1);
   assert.deepEqual(Arrange.apply([flipped, b], moved), [b, flipped]);
-  // A visible report never disappears into a card that was hidden without it.
   assert.deepEqual(Arrange.visible([group], { order: [], hidden: ["a"] }), [group]);
 });
 
@@ -161,6 +162,33 @@ test("cards that cannot be told apart are one row and move and hide together", (
   assert.deepEqual(rows.map(row => row.name), ["Twin (2 cards)", "Z"]);
   assert.deepEqual(Arrange.visible(items, Arrange.setHidden(none, rows, rows[0].id, true)).map(item => item.name), ["Z"]);
   assert.deepEqual(Arrange.apply(items, Arrange.move(none, rows, rows[0].id, 1)).map(item => item.name), ["Z", "Twin", "Twin"]);
+});
+
+test("a report without ID and name takes its card ID from its file name", () => {
+  const files = ["claude-one.json", "claude-two.json"].map(file => Agents.parse(JSON.stringify({ provider: "claude", todayPrompts: 1 }), file, now));
+  const alone = files.map(card => cardItems([card])[0].id);
+  assert.notEqual(alone[0], alone[1]);
+  assert.deepEqual(files.map(card => cardItems(files).find(item => item.card === card).id), alone);
+  const named = file => cardItems([Agents.parse(JSON.stringify({ provider: "claude", name: "First", todayPrompts: 1 }), file, now)])[0].id;
+  assert.equal(named("a.json"), named("b.json"));
+});
+
+test("the desktop host has a new arrangement at once, also while a write runs", () => {
+  const source = readFileSync(new URL("../shell.qml", import.meta.url), "utf8");
+  const save = source.match(/function saveConfig\(kind, value\) \{[\s\S]*?\n  \}/)[0];
+  const state = { settingsLoaded: true, settingsData: { settings: {} }, settingsRevision: 0, Navigation: require("../lib/navigation.js"),
+    configWriter: { running: false }, Quickshell: { shellDir: "" } };
+  state.shell = state;
+  runInNewContext(save, state);
+  const handlers = ["onChanged", "onSaveArrangement"].map(name => source.match(new RegExp(name + ": (function\\(saved\\) \\{.*\\})\\n"))[1]);
+  assert.match(source, /arrangement: shell\.settingsData\.settings\.agentArrangement/);
+  let saved = none;
+  for (const handler of handlers) {
+    saved = Arrange.move(saved, items, "a", 1);
+    runInNewContext("(" + handler + ")", state)(saved);
+    assert.equal(state.settingsData.settings.agentArrangement, saved);
+    assert.equal(state.configWriter.running, true);
+  }
 });
 
 test("an unreadable report leaves the saved state of its card alone", () => {

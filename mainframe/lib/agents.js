@@ -261,9 +261,9 @@ function paidAllowance(d, now) {
     muted:stale || state === 'off' || state === 'none', reset:isFinite(resetAt) ? 'Reset ' + new Date(resetAt).toLocaleString() : ''};
 }
 function parse(text, filename, now, account) {
-  var legacyFile = legacyGeminiId(String(filename || '').replace(/\.json$/i, ''));
+  var file = String(filename || '').replace(/\.json$/i, ''), legacyFile = legacyGeminiId(file);
   var d; try { d = JSON.parse(text); if (!d || typeof d !== 'object' || Array.isArray(d)) throw 0; }
-  catch (e) { return { name: safeHelp(filename) || 'Agent', reportKey:reportKey(String(filename || '').replace(/\.json$/i, '')), legacyGemini:legacyFile, unavailable: true, broken: true, age: '', stale: false, limits: [], models: [], activity: [] }; }
+  catch (e) { return { name: safeHelp(filename) || 'Agent', reportKey:reportKey(file), legacyGemini:legacyFile, unavailable: true, broken: true, age: '', stale: false, limits: [], models: [], activity: [] }; }
   var updated = age(d.updatedAt, now), limits = [], models = [], skippedModel = false, seenModels = Object.create(null), k, v;
   var canonicalGemini = d.id === geminiTeamId;
   var legacyGemini = d.id ? legacyGeminiId(d.id) : legacyFile;
@@ -303,8 +303,9 @@ function parse(text, filename, now, account) {
     }
     limit.forecast = meterStale || meterAt === null || open === false ? null : forecastForLimit(limit, now, limit.remaining); limits.push(limit);
   });
-  if (d.modelUsage && typeof d.modelUsage === 'object' && !Array.isArray(d.modelUsage)) for (k in d.modelUsage) if (Object.prototype.hasOwnProperty.call(d.modelUsage,k)) { v=d.modelUsage[k]; if (!v || typeof v !== 'object') { skippedModel = true; continue; } seenModels[k] = true; models.push({name:modelName(k), input:number(v.inputTokens), output:number(v.outputTokens), cache:number(v.cacheReadInputTokens)+number(v.cacheCreationInputTokens), incomplete:![v.inputTokens, v.outputTokens, v.cacheReadInputTokens, v.cacheCreationInputTokens].every(isCount)}); }
-  if (d.todayTokensByModel && typeof d.todayTokensByModel === 'object') for (k in d.todayTokensByModel) if (Object.prototype.hasOwnProperty.call(d.todayTokensByModel,k) && !seenModels[k]) models.push({name:modelName(k), total:number(d.todayTokensByModel[k]), input:0, output:0, cache:0, incomplete:!isCount(d.todayTokensByModel[k])});
+  ['modelUsage', 'todayTokensByModel'].forEach(function(key) { if (typeof d[key] !== 'object' || Array.isArray(d[key])) d[key] = null; });
+  for (k in d.modelUsage) if (Object.prototype.hasOwnProperty.call(d.modelUsage,k)) { v=d.modelUsage[k]; if (!v || typeof v !== 'object') { skippedModel = true; continue; } seenModels[k] = true; models.push({name:modelName(k), input:number(v.inputTokens), output:number(v.outputTokens), cache:number(v.cacheReadInputTokens)+number(v.cacheCreationInputTokens), incomplete:![v.inputTokens, v.outputTokens, v.cacheReadInputTokens, v.cacheCreationInputTokens].every(isCount)}); }
+  for (k in d.todayTokensByModel) if (Object.prototype.hasOwnProperty.call(d.todayTokensByModel,k) && !seenModels[k]) models.push({name:modelName(k), total:number(d.todayTokensByModel[k]), input:0, output:0, cache:0, incomplete:!isCount(d.todayTokensByModel[k])});
   if (skippedModel) models.forEach(function(model) { model.incomplete = true; });
   models.sort(function(a,b) { return a.name.localeCompare(b.name); });
   var hasReport = geminiTeam || reportedStats || (Array.isArray(d.limits) && d.limits.length) ||
@@ -325,7 +326,7 @@ function parse(text, filename, now, account) {
     // Unredacted ID for matching settings only; never display it. The owner comes
     // from agents_usage.py, never from the record itself.
     usageId:typeof account === 'string' && /^[a-z0-9-]{1,64}$/.test(account) ? account : '',
-    reportKey:reportKey(d.id, d.name, d.dir, d.provider), id:safeHelp(d.id), provider:safeHelp(d.provider), dir:safeHelp(d.dir), updatedAt:d.updatedAt || '', unavailable:unavailable && !paid,
+    reportKey:reportKey(d.id || d.name || file, d.name, d.dir, d.provider), id:safeHelp(d.id), provider:safeHelp(d.provider), dir:safeHelp(d.dir), updatedAt:d.updatedAt || '', unavailable:unavailable && !paid,
     name:canonicalGemini ? 'Gemini' : displayName(d) || safeHelp(d.id) || safeHelp(filename) || 'Agent',
     rawName:safeHelp(d.name), tier:canonicalGemini ? safeHelp(d.tierLabel).trim() || 'Team Premium' : safeHelp(d.tierLabel), broken:false, age:updated.text, stale:updated.stale,
     meterAt:meterAt, meterStale:meterStale, meterAge:meterAge, meterSource:safeHelp(d.meterSource).slice(0, 40),
@@ -710,7 +711,7 @@ function arrangeItems(sections) {
   });
   return items;
 }
-// One section for each unbroken run of cards of a provider. The live card stands before section liveIndex.
+// The live card stands before section liveIndex.
 function sectionRuns(items, reordered) {
   var sections = [], liveIndex = -1, run = null;
   items.forEach(function(item) {
