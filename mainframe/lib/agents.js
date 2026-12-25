@@ -3,11 +3,22 @@ var forecastForLimit;
 if (typeof module !== 'undefined' && module.exports) forecastForLimit = require('./forecast.js').forecast;
 else { Qt.include('forecast.js'); forecastForLimit = forecast; }
 // Normalize each untrusted usage record without depending on its schema version.
-function number(value) { return typeof value === 'number' && isFinite(value) && value >= 0 ? value : 0; }
+function isCount(value) { return typeof value === 'number' && isFinite(value) && value >= 0; }
+function number(value) { return isCount(value) ? value : 0; }
 function units(n) {
   n = number(n); var suffix = ['', 'K', 'M', 'B', 'T']; var i = 0;
   while (n >= 1000 && i < suffix.length - 1) { n /= 1000; i++; }
   return (i ? (Math.round(n * 10) / 10) : Math.round(n)) + suffix[i];
+}
+// The tokens of a model list, or null when a row lacks a count or the rows cover different periods.
+function modelsTotal(models) {
+  var today = models.length > 0 && models[0].total !== undefined, sum = 0;
+  for (var i = 0; i < models.length; i++) {
+    var model = models[i], counts = today ? [model.total] : [model.input, model.output, model.cache];
+    if (model.incomplete || (model.total !== undefined) !== today || !counts.every(isCount)) return null;
+    counts.forEach(function(count) { sum += count; });
+  }
+  return models.length ? sum : null;
 }
 function age(updated, now) {
   var t = Date.parse(updated); if (!isFinite(t)) return { text: 'Update time unknown', stale: true };
@@ -293,8 +304,8 @@ function parse(text, filename, now, account) {
     }
     limit.forecast = meterStale || meterAt === null || open === false ? null : forecastForLimit(limit, now, limit.remaining); limits.push(limit);
   });
-  if (d.modelUsage && typeof d.modelUsage === 'object' && !Array.isArray(d.modelUsage)) for (k in d.modelUsage) if (Object.prototype.hasOwnProperty.call(d.modelUsage,k)) { v=d.modelUsage[k]; if (!v || typeof v !== 'object') continue; seenModels[k] = true; models.push({name:modelName(k), input:number(v.inputTokens), output:number(v.outputTokens), cache:number(v.cacheReadInputTokens)+number(v.cacheCreationInputTokens)}); }
-  if (d.todayTokensByModel && typeof d.todayTokensByModel === 'object') for (k in d.todayTokensByModel) if (Object.prototype.hasOwnProperty.call(d.todayTokensByModel,k) && !seenModels[k]) models.push({name:modelName(k), total:number(d.todayTokensByModel[k]), input:0, output:0, cache:0});
+  if (d.modelUsage && typeof d.modelUsage === 'object' && !Array.isArray(d.modelUsage)) for (k in d.modelUsage) if (Object.prototype.hasOwnProperty.call(d.modelUsage,k)) { v=d.modelUsage[k]; if (!v || typeof v !== 'object') continue; seenModels[k] = true; models.push({name:modelName(k), input:number(v.inputTokens), output:number(v.outputTokens), cache:number(v.cacheReadInputTokens)+number(v.cacheCreationInputTokens), incomplete:![v.inputTokens, v.outputTokens, v.cacheReadInputTokens, v.cacheCreationInputTokens].every(isCount)}); }
+  if (d.todayTokensByModel && typeof d.todayTokensByModel === 'object') for (k in d.todayTokensByModel) if (Object.prototype.hasOwnProperty.call(d.todayTokensByModel,k) && !seenModels[k]) models.push({name:modelName(k), total:number(d.todayTokensByModel[k]), input:0, output:0, cache:0, incomplete:!isCount(d.todayTokensByModel[k])});
   models.sort(function(a,b) { return a.name.localeCompare(b.name); });
   var hasReport = geminiTeam || reportedStats || (Array.isArray(d.limits) && d.limits.length) ||
     d.modelUsage || d.todayTokensByModel || d.todayTotalTokens || d.todayPrompts || d.todaySessions ||
@@ -645,6 +656,7 @@ function sections(items, apiCredits, creditAccounts) {
     if (card.kind === 'api-credits' || apiBilling(card)) return 2;
     return card.paidAllowance && !(card.limits || []).length ? 1 : 0;
   }
+  var seen = Object.create(null);
   return labels.map(function(pair) {
     var cards = items.filter(function(item) { return providerGroup(item) === pair[0]; });
     var credits = (apiCredits || []).filter(function(row) {
@@ -661,20 +673,22 @@ function sections(items, apiCredits, creditAccounts) {
     cards.sort(function(a,b) {
       return rank(a) - rank(b) || a.name.localeCompare(b.name, undefined, {sensitivity:'base'});
     });
-    return {key:pair[0], heading:pair[1], cards:cards, ranks:cards.map(rank),
+    var ids = cards.map(function(card) {
+      var id = card.kind === 'jev' ? 'jev' : card.kind === 'api-credits' ? 'credits:' + pair[0] : cardId(card);
+      seen[id] = (seen[id] || 0) + 1;
+      return [seen[id] > 1 ? id + '#' + seen[id] : id].concat(card.foldedIds || []);
+    });
+    return {key:pair[0], heading:pair[1], cards:cards, ids:ids, ranks:cards.map(rank),
       credits:cards.map(function(card) { return credits.filter(function(row, index) { return owners[index] === card; }); })};
   }).filter(function(section) { return section.cards.length > 0; });
 }
 // Every card of the page in its default order, for lib/arrange.js.
 function arrangeItems(sections) {
-  var seen = Object.create(null);
   var items = [{id:'live', ids:['live'], name:'Running now', subtitle:'All machines'}];
   sections.forEach(function(section) {
     section.cards.forEach(function(card, index) {
-      var id = card.kind === 'jev' ? 'jev' : card.kind === 'api-credits' ? 'credits:' + section.key : cardId(card);
-      seen[id] = (seen[id] || 0) + 1;
-      if (seen[id] > 1) id += '#' + seen[id];
-      items.push({id:id, ids:[id].concat(card.foldedIds || []), name:card.name || '', subtitle:section.heading,
+      var ids = section.ids[index];
+      items.push({id:ids[0], ids:ids, name:card.name || '', subtitle:section.heading,
         key:section.key, card:card, rank:section.ranks[index], credits:section.credits[index]});
     });
   });
@@ -686,10 +700,11 @@ function sectionRuns(items, reordered) {
   items.forEach(function(item) {
     if (!item.card) { liveIndex = sections.length; run = null; return; }
     if (!run || run.key !== item.key) {
-      run = {key:item.key, heading:item.subtitle, cards:[], ranks:[], credits:[]};
+      run = {key:item.key, heading:item.subtitle, cards:[], ids:[], ranks:[], credits:[]};
       sections.push(run);
     }
     run.cards.push(item.card);
+    run.ids.push(item.ids);
     run.ranks.push(reordered ? 0 : item.rank);
     run.credits.push(item.credits);
   });
@@ -761,5 +776,5 @@ function pack(blocks, width, options) {
   return {columns:columns, columnWidth:columnWidth, height:bottom, blocks:result};
 }
 function sorted(items) { return items.slice().sort(function(a,b) { return a.name.localeCompare(b.name, undefined, {sensitivity:'base'}); }); }
-var api = {percent:percent, reportPercent:reportPercent, meterAppearance:meterAppearance, visible:visible, sharedStatsName:sharedStatsName, parse:parse, sorted:sorted, age:age, reset:reset, units:units, activity:activity, safeHelp:safeHelp, category:category, displayName:displayName, sameLimit:sameLimit, fold:fold, sections:sections, arrangeItems:arrangeItems, sectionRuns:sectionRuns, pack:pack, geminiSummary:geminiSummary, geminiTokens:geminiTokens, normalizeApiCredits:normalizeApiCredits, apiCreditsAfterRead:apiCreditsAfterRead, apiCreditLine:apiCreditLine};
+var api = {modelsTotal:modelsTotal, percent:percent, reportPercent:reportPercent, meterAppearance:meterAppearance, visible:visible, sharedStatsName:sharedStatsName, parse:parse, sorted:sorted, age:age, reset:reset, units:units, activity:activity, safeHelp:safeHelp, category:category, displayName:displayName, sameLimit:sameLimit, fold:fold, sections:sections, arrangeItems:arrangeItems, sectionRuns:sectionRuns, pack:pack, geminiSummary:geminiSummary, geminiTokens:geminiTokens, normalizeApiCredits:normalizeApiCredits, apiCreditsAfterRead:apiCreditsAfterRead, apiCreditLine:apiCreditLine};
 if (typeof module !== 'undefined' && module.exports) module.exports = api;

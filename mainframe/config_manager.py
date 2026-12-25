@@ -134,7 +134,7 @@ def valid_arrangement(value):
         return list(dict.fromkeys(item for item in items if isinstance(item, str) and 0 < len(item) <= 128
                                   and not re.search(r'[\x00-\x1f\x7f]', item)))[:200]
     value = value if isinstance(value, dict) else {}
-    return {'order': ids(value.get('order')), 'hidden': ids(value.get('hidden'))}
+    return {key: ids(value.get(key)) for key in ('order', 'hidden', 'expanded')}
 
 
 def validate(kind, data):

@@ -2310,6 +2310,7 @@ ShellRoot {
         onRefresh: shell.forceAgentRefresh()
         arrangement: shell.settingsData.settings.agentArrangement || ({order:[], hidden:[]})
         onArrangeRequested: if (shell.settingsLoaded) shell.arrangeOpen = true
+        onSaveArrangement: function(saved) { if (shell.settingsLoaded) shell.saveConfig("settings", {agentArrangement:saved}) }
       }
 
       GridLayout {

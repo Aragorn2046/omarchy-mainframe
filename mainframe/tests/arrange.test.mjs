@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const Arrange = require("../lib/arrange.js");
 const Agents = require("../lib/agents.js");
-const none = { order: [], hidden: [] };
+const none = { order: [], hidden: [], expanded: [] };
 const items = ["a", "b", "c", "d"];
 
 test("arrange keeps the input order without a usable saved value", () => {
@@ -16,7 +16,8 @@ test("arrange keeps the input order without a usable saved value", () => {
 });
 
 test("arrange cleans stored data", () => {
-  assert.deepEqual(Arrange.clean({ order: ["a", "a", "", 3, "x".repeat(129), "n\n", "b"], hidden: ["b", {}, "b"], other: 1 }), { order: ["a", "b"], hidden: ["b"] });
+  assert.deepEqual(Arrange.clean({ order: ["a", "a", "", 3, "x".repeat(129), "n\n", "b"], hidden: ["b", {}, "b"], expanded: ["a", 2, "a", ""], other: 1 }), { order: ["a", "b"], hidden: ["b"], expanded: ["a"] });
+  assert.deepEqual(Arrange.clean({ order: ["a"], hidden: ["b"] }), { order: ["a"], hidden: ["b"], expanded: [] });
   assert.equal(Arrange.clean({ order: Array.from({ length: 300 }, (_, i) => "i" + i) }).order.length, 200);
   assert.deepEqual(Arrange.clean(null), none);
 });
@@ -38,7 +39,7 @@ test("an item that is away returns to its place", () => {
   const saved = { order: ["d", "c", "b", "a"], hidden: ["c"] };
   assert.deepEqual(Arrange.apply(["a", "b", "d"], saved), ["d", "b", "a"]);
   const moved = Arrange.move(saved, ["a", "b", "d"], "a", -1);
-  assert.deepEqual(moved, { order: ["d", "c", "a", "b"], hidden: ["c"] });
+  assert.deepEqual(moved, { order: ["d", "c", "a", "b"], hidden: ["c"], expanded: [] });
   assert.deepEqual(Arrange.apply(items, moved), ["d", "c", "a", "b"]);
   assert.deepEqual(Arrange.setHidden(moved, ["a"], "a", true).hidden, ["c", "a"]);
 });
@@ -53,11 +54,23 @@ test("move clamps, ignores unknown items and equals repeated steps", () => {
 });
 
 test("hide and show leave the order and the input alone", () => {
-  const saved = Object.freeze({ order: Object.freeze(["b", "a"]), hidden: Object.freeze([]) });
+  const saved = Object.freeze({ order: Object.freeze(["b", "a"]), hidden: Object.freeze([]), expanded: Object.freeze(["c"]) });
   const hidden = Arrange.setHidden(saved, items, "a", true);
-  assert.deepEqual(hidden, { order: ["b", "a"], hidden: ["a"] });
+  assert.deepEqual(hidden, { order: ["b", "a"], hidden: ["a"], expanded: ["c"] });
   assert.deepEqual(Arrange.visible(items, hidden), ["b", "c", "d"]);
   assert.deepEqual(Arrange.setHidden(hidden, items, "a", false), saved);
+});
+
+test("open lists are kept apart from the order and the hidden cards", () => {
+  const group = { id: "a", ids: ["a", "z"] }, page = [group, { id: "b" }];
+  const open = Arrange.setExpanded({ order: ["b"], hidden: ["b"] }, page, "a", true);
+  assert.deepEqual(open, { order: ["b"], hidden: ["b"], expanded: ["a", "z"] });
+  assert.ok(Arrange.isExpanded({ id: "z" }, open));
+  assert.ok(!Arrange.isExpanded({ id: "b" }, open));
+  assert.ok(!Arrange.isExpanded(group, { order: ["a"], hidden: ["a"] }));
+  assert.deepEqual(Arrange.move(open, page, "a", 1).expanded, ["a", "z"]);
+  assert.deepEqual(Arrange.reset(open), { order: [], hidden: [], expanded: ["a", "z"] });
+  assert.deepEqual(Arrange.setExpanded(open, page, "z", false).expanded, []);
 });
 
 test("present items win when the saved list is full", () => {

@@ -8,15 +8,17 @@ TestCase {
   id: testCase
   name: "Arrange"
   width: 1280; height: 800; visible: true; when: windowShown
-  readonly property var none: ({order:[], hidden:[]})
+  readonly property var none: ({order:[], hidden:[], expanded:[]})
   property int requested: 0
   property int closed: 0
+  property string stored: ''
   Text { id: headingSize; textFormat: Text.PlainText; visible: false; text: 'AGENT USAGE'; font.family: 'monospace'; font.pixelSize: 12 }
   AgentsView {
     id: view
     anchors.fill: parent
     ink: "white"; mutedInk: "gray"; accent: "blue"; warning: "yellow"; critical: "red"; cardColor: "black"; borderColor: "gray"; track: "gray"
     onArrangeRequested: testCase.requested++
+    onSaveArrangement: function(saved) { testCase.stored = JSON.stringify(saved); arrangement = JSON.parse(testCase.stored) }
   }
   OverviewView {
     id: overview
@@ -31,7 +33,9 @@ TestCase {
     onClose: testCase.closed++
   }
   function init() {
-    testCase.width = 1280; requested = 0; closed = 0
+    testCase.width = 1280; requested = 0; closed = 0; stored = ''
+    view.fleetLiveAgents = {total:0, reporting:0, hostsTotal:0, hosts:[], accounts:[]}
+    view.flick.contentY = 0
     view.arrangement = none
     view.rows = [{name:'Alpha', provider:'claude'}, {name:'Beta', provider:'claude'}, {name:'Gamma', provider:'codex'}, {name:'Delta', provider:'grok'}]
     view.valueData = {totals:{today:12,seven:65,thirty:240}, providers:{claude:{today:12},codex:{}}, hosts:[], unpriced:[], unpricedTokens:{}, partial:false, excluded:0}
@@ -137,6 +141,146 @@ TestCase {
     mouseClick(button); compare(requested, 1)
   }
 
+  function modelRows(count, value) {
+    return ['Alpha', 'Beta', 'Gamma'].map(function(name) {
+      var models = []
+      for (var i = 0; i < count; i++) models.push({name:'model-' + i, input:value, output:1, cache:2})
+      return {name:name, provider:name === 'Gamma' ? 'codex' : 'claude', models:models}
+    })
+  }
+  function card(name) {
+    var sections = findChild(view, 'agents-sections-repeater')
+    for (var i = 0; i < sections.count; i++) for (var j = 0; j < sections.itemAt(i).cardRepeater.count; j++)
+      if (sections.itemAt(i).cardRepeater.itemAt(j).modelData.name === name) return sections.itemAt(i).cardRepeater.itemAt(j)
+    return null
+  }
+  function header(name) { return findChild(card(name), 'agents-models-header') }
+  function modelCount(name) { return findChild(card(name), 'agents-models-repeater').count }
+  function packedTight() {
+    settle()
+    // The place of each card follows from the current heights, so there is no gap and no overlap.
+    tryVerify(function() {
+      return ['Alpha', 'Beta', 'Gamma'].every(function(name) { return Math.abs(card(name).height - card(name).contentHeight) < 0.01 })
+    })
+    var bottom = 0
+    view.packed.blocks.forEach(function(block) { block.cards.forEach(function(place) { bottom = Math.max(bottom, place.y + place.height) }) })
+    compare(findChild(view, 'agents-value-card').y, bottom + 10)
+  }
+  function test_model_lists_fold_data() { return [{tag:'phone', size:412}, {tag:'desktop', size:1280}] }
+  function test_model_lists_fold(data) {
+    testCase.width = data.size
+    view.rows = modelRows(6, 10); packedTight()
+    compare(view.compact, data.size === 412)
+    var line = header('Alpha'), first = geometry(), closedHeight = card('Alpha').height
+    verify(line.visible)
+    compare(modelCount('Alpha'), 0)
+    compare(findChild(line, 'agents-models-title').text, '▸ Models · 6')
+    compare(findChild(line, 'agents-models-total').text, '78 tokens')
+    compare(line.Accessible.name, 'Models, 6, collapsed')
+    compare(findChild(line, 'agents-models-title').mapToItem(line, 0, 0).x, 0)
+    verify(view.compact ? line.height >= 44 : line.height <= 24)
+    mouseClick(line, line.width - 3, line.height / 2); packedTight()
+    compare(modelCount('Alpha'), 6); compare(modelCount('Beta'), 0); compare(modelCount('Gamma'), 0)
+    compare(findChild(line, 'agents-models-title').text, '▾ Models · 6')
+    compare(line.Accessible.name, 'Models, 6, expanded')
+    verify(card('Alpha').height > closedHeight + 60)
+    compare(stored, JSON.stringify({order:[], hidden:[], expanded:['account:Alpha']}))
+    mouseClick(line, 3, line.height / 2); packedTight()
+    compare(modelCount('Alpha'), 0)
+    compare(geometry(), first)
+    compare(JSON.parse(stored).expanded.length, 0)
+  }
+  function test_model_list_keyboard() {
+    view.rows = modelRows(3, 10); packedTight()
+    var line = header('Beta')
+    verify(line.activeFocusOnTab || line.focusPolicy & Qt.TabFocus)
+    line.forceActiveFocus(Qt.TabFocusReason)
+    var keys = [Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter]
+    for (var i = 0; i < keys.length; i++) {
+      keyClick(keys[i]); compare(modelCount('Beta'), i % 2 ? 0 : 3)
+      verify(line.activeFocus)
+    }
+    // Space still scrolls the page when the line has no focus.
+    compare(pageDown.count, 0)
+    line.focus = false; keyClick(Qt.Key_Space)
+    compare(pageDown.count, 1); compare(modelCount('Beta'), 3)
+  }
+  function test_model_list_state_survives_new_data() {
+    view.rows = modelRows(3, 10); packedTight()
+    mouseClick(header('Beta')); packedTight()
+    var before = geometry(), line = header('Beta'), repeater = findChild(card('Beta'), 'agents-models-repeater'), row = repeater.itemAt(0)
+    heights.target = card('Beta'); heights.clear(); removed.target = repeater; removed.clear()
+    view.rows = modelRows(3, 20); wait(50)
+    compare(geometry(), before)
+    compare(heights.count, 0); compare(removed.count, 0)
+    compare(repeater.itemAt(0), row); compare(header('Beta'), line)
+    verify(row.text.indexOf('in 20') > 0)
+    view.rows = modelRows(4, 20); packedTight()
+    compare(modelCount('Beta'), 4); compare(modelCount('Alpha'), 0)
+    compare(findChild(line, 'agents-models-title').text, '▾ Models · 4')
+    // Another card in front does not take over the open list.
+    view.rows = [{name:'Aaa', provider:'claude', models:modelRows(4, 1)[0].models}].concat(modelRows(4, 20)); packedTight()
+    compare(modelCount('Beta'), 4); compare(modelCount('Aaa'), 0); compare(modelCount('Alpha'), 0)
+  }
+  function test_model_list_is_restored() {
+    view.rows = modelRows(3, 10)
+    view.arrangement = {order:['account:Beta', 'account:Alpha'], hidden:['account:Gamma']}; settle()
+    compare(modelCount('Alpha'), 0); compare(modelCount('Beta'), 0)
+    mouseClick(header('Alpha')); settle()
+    compare(JSON.parse(stored), {order:['account:Beta', 'account:Alpha'], hidden:['account:Gamma'], expanded:['account:Alpha']})
+    view.arrangement = none; settle(); compare(modelCount('Alpha'), 0)
+    view.arrangement = JSON.parse(stored); settle(); compare(modelCount('Alpha'), 3)
+    panel.arrangement = JSON.parse(stored); openPanel(1280)
+    mouseClick(findChild(panel, 'arrange-reset'))
+    compare(panel.arrangement, {order:[], hidden:[], expanded:['account:Alpha']})
+  }
+  function test_model_header_needs_two_own_models() {
+    var rows = modelRows(1, 10)
+    rows[1].models = []
+    rows[2].models = modelRows(3, 10)[0].models; rows[2].sharedStatsWith = 'Alpha'
+    view.rows = rows; packedTight()
+    var counts = {Alpha:1, Beta:0, Gamma:0}
+    for (var name in counts) { verify(!header(name).visible); compare(modelCount(name), counts[name]) }
+    rows = modelRows(2, 10)
+    rows[0].models = [{name:'a', total:5}, {name:'b', input:1, output:1, cache:1}]
+    view.rows = rows; packedTight()
+    verify(header('Alpha').visible)
+    verify(!findChild(header('Alpha'), 'agents-models-total').visible)
+  }
+  function test_compact_touch_areas() {
+    view.rows = modelRows(6, 10)
+    view.fleetLiveAgents = {total:1, reporting:1, hostsTotal:1, accounts:[], hosts:[{host:'one', status:'reporting', count:1, providers:[], sessions:[]}]}
+    view.arrangement = {order:[], hidden:['account:Gamma']}; settle()
+    var button = findChild(view, 'agents-arrange'), top = view.flick.y
+    compare(button.height, 22)
+    function look() { return [button.mapToItem(view, 0, 0).y + button.topInset, button.height - button.topInset - button.bottomInset] }
+    var desktop = look()
+    testCase.width = 412; settle()
+    compare(view.flick.y, top); compare(look(), desktop)
+    verify(button.height >= 44 && button.width >= 44)
+    // The space above stays inside the 8 px margin of the page.
+    verify(button.mapToItem(view, 0, 0).y >= -8)
+    var low = button.height - 2, count = 0
+    mouseClick(button, button.width / 2, low); compare(requested, ++count)
+    mouseClick(button, button.width / 2, button.topInset + 11); compare(requested, ++count)
+    var targets = [[header('Alpha'), function() { return modelCount('Alpha') === 6 }],
+                   [findChild(view, 'agents-live-host-row'), function() { return view.expandedHosts.one === true }]]
+    for (var i = 0; i < targets.length; i++) {
+      var target = targets[i][0]
+      view.flick.contentY = target.mapToItem(view.flick.contentItem, 0, 0).y
+      mouseClick(button, button.width / 2, low)
+      compare(requested, count); verify(targets[i][1]())
+      settle()
+    }
+    var line = findChild(view, 'agents-hidden-line')
+    verify(line.height >= 44 && line.width >= 44)
+  }
+
+  QtObject { id: shell; property bool appExiting: false }
+  function cleanupTestCase() { shell.appExiting = true }
+  Shortcut { id: pageDown; sequences: shell.appExiting ? [] : ['Space']; property int count: 0; enabled: view.visible && !panel.visible; onActivated: count++ }
+  SignalSpy { id: heights; signalName: 'heightChanged' }
+  SignalSpy { id: removed; signalName: 'itemRemoved' }
   function openPanel(width) { testCase.width = width; panel.visible = true; waitForRendering(panel, 200) }
   function row(index) { return findChild(panel, 'arrange-rows').itemAt(index) }
   function part(index, name) { return findChild(row(index), 'arrange-' + name) }

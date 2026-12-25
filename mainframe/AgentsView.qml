@@ -29,8 +29,11 @@ Item {
   }
   readonly property var displayRows: Agents.fold(rows)
   readonly property var creditRows: Agents.normalizeApiCredits(apiCredits, Date.now())
-  property var arrangement: ({order:[], hidden:[]})
+  property var arrangement: ({order:[], hidden:[], expanded:[]})
+  property bool compact: width < 600
   signal arrangeRequested()
+  // The host stores `saved` and sets it as the new `arrangement`.
+  signal saveArrangement(var saved)
   readonly property var arrangeItems: Agents.arrangeItems(Agents.sections(displayRows.concat(jevRow ? [jevRow] : []), creditRows, apiCreditAccounts))
   readonly property var hiddenItems: arrangeItems.filter(function(item) { return Arrange.isHidden(item, root.arrangement) })
   readonly property var arranged: {
@@ -84,6 +87,16 @@ Item {
   property string status: ''
   signal refresh()
   property var packed: Agents.pack([], 0)
+  // Whether a control in the scrolled page lies under this point.
+  function tapTargetAt(item, point) {
+    if (scrollView.mapFromItem(item, point).y < 0) return false
+    var target = scrollView.contentItem
+    while (target && !target.tapTarget) {
+      var inside = target.mapFromItem(item, point)
+      target = target.childAt(inside.x, inside.y)
+    }
+    return !!target
+  }
   function schedulePacking() { Qt.callLater(updatePacking) }
   function updatePacking() {
     var blocks = [{key:"live", headingHeight:0, noHeading:true, cardHeights:liveIndex < 0 ? [] : [liveCard.contentHeight]}]
@@ -128,14 +141,23 @@ Item {
   ColumnLayout {
     anchors.fill: parent; spacing: 10
     RowLayout {
-      Layout.fillWidth: true
+      Layout.fillWidth: true; z: 1
       Text { textFormat: Text.PlainText; text: 'AGENT USAGE'; color: root.mutedInk; font.family: root.cyberStyle && root.cyberStyle.displayFont ? root.cyberStyle.fontFamily : 'monospace'; font.pixelSize: 12; Layout.fillWidth: true }
       Item {
         implicitWidth: arrangeButton.implicitWidth
         ThemedButton {
           id: arrangeButton; objectName: 'agents-arrange'
           ink: root.mutedInk; mutedInk: root.mutedInk; accent: root.accent; cardColor: root.cardColor; borderColor: root.borderColor
-          anchors.verticalCenter: parent.verticalCenter; height: 22; padding: 2; leftPadding: 8; rightPadding: 8; font.pixelSize: 11
+          // In compact mode the button looks the same, but its touch area also covers the free space around it.
+          topInset: root.compact ? 4 : 0; bottomInset: root.compact ? 18 : 0
+          anchors.verticalCenter: parent.verticalCenter; anchors.verticalCenterOffset: (bottomInset - topInset) / 2
+          height: 22 + topInset + bottomInset; topPadding: 2 + topInset; bottomPadding: 2 + bottomInset; leftPadding: 8; rightPadding: 8; font.pixelSize: 11
+          containmentMask: QtObject {
+            function contains(point: point): bool {
+              return point.x >= 0 && point.y >= 0 && point.x < arrangeButton.width && point.y < arrangeButton.height &&
+                !(root.compact && root.tapTargetAt(arrangeButton, point))
+            }
+          }
           focusPolicy: Qt.TabFocus; text: 'Arrange'; Accessible.name: 'Arrange cards'
           onClicked: root.arrangeRequested()
         }
@@ -178,7 +200,7 @@ Item {
                 readonly property bool expanded: root.expandedHosts[modelData.host] === true
                 Layout.fillWidth: true; spacing: 4
                 RowLayout {
-                  id: hostLine; objectName: 'agents-live-host-row'; Layout.fillWidth: true; spacing: 5
+                  id: hostLine; objectName: 'agents-live-host-row'; readonly property bool tapTarget: true; Layout.fillWidth: true; spacing: 5
                   Text { textFormat: Text.PlainText; objectName: 'agents-live-host-name'; text: (liveHost.expanded ? '▾ ' : '▸ ') + liveHost.modelData.host; color: root.ink; font.family: 'monospace'; font.pixelSize: 12; Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideRight }
                   Text { textFormat: Text.PlainText; objectName: 'agents-live-host-count'; text: String(liveHost.modelData.count) + (liveHost.modelData.truncated ? '+' : '') + (liveHost.modelData.cap == null ? '' : ' / ' + liveHost.modelData.cap); color: liveHost.modelData.over ? root.critical : root.ink; font.family: 'monospace'; font.pixelSize: 12; font.bold: true }
                   TapHandler { onTapped: root.toggleHost(liveHost.modelData.host) }
@@ -243,7 +265,9 @@ Item {
                   readonly property bool hasFleet: fleetEligible && providerDates.length > 0
                   readonly property var activity: gemini ? gemini.days : fleetEligible ? (fleetSeries ? fleetSeries.days : providerDates.map(function(date) { return {date:date, tokens:0} })) : (modelData.activity || [])
                   readonly property bool showActivity: gemini ? gemini.hasDays : (!fleetAlias || !fleetEligible) && activity.length > 0 && (hasFleet || (!modelData.broken && !modelData.sharedStatsWith && !!modelData.showLocalStats))
-                  readonly property var models: modelData.models || []
+                  readonly property var models: modelData.sharedStatsWith ? [] : modelData.models || []
+                  readonly property var ids: (section.modelData.ids || [])[index] || []
+                  readonly property bool modelsOpen: Arrange.isExpanded({ids:ids}, root.arrangement)
                   readonly property real contentHeight: content.implicitHeight + 24
                   readonly property var placement: section.placement.cards[index] || ({x:0, y:0, width:root.packed.columnWidth, height:0})
                   x: placement.x - section.x; y: placement.y - section.y; width: placement.width; height: placement.height
@@ -362,8 +386,28 @@ Item {
                       visible: !!(card.modelData.accountKeys && card.modelData.accountKeys.length) && !card.fleetAlias && root.accountActivity.scope.partial && hosts.length > 0
                       text: 'incomplete: ' + hosts.join(', ')
                     }
+                    ThemedButton {
+                      id: modelsHeader; objectName: 'agents-models-header'
+                      readonly property bool tapTarget: true
+                      readonly property var total: Agents.modelsTotal(card.models)
+                      visible: card.models.length > 1; Layout.fillWidth: true; Layout.minimumWidth: 0
+                      implicitHeight: root.compact ? 44 : contentItem.implicitHeight + 4
+                      padding: 0; horizontalPadding: 0; leftInset: -4; rightInset: -4
+                      Accessible.name: 'Models, ' + card.models.length + (card.modelsOpen ? ', expanded' : ', collapsed')
+                      // The window uses Space to scroll the page.
+                      Keys.onShortcutOverride: function(event) { event.accepted = event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier }
+                      Keys.onReturnPressed: function(event) { if (!event.isAutoRepeat) clicked() }
+                      Keys.onEnterPressed: function(event) { if (!event.isAutoRepeat) clicked() }
+                      onClicked: root.saveArrangement(Arrange.setExpanded(root.arrangement, root.arrangeItems, card.ids[0], !card.modelsOpen))
+                      background: Rectangle { color: 'transparent'; radius: 4; border.width: modelsHeader.visualFocus ? 1 : 0; border.color: root.accent }
+                      contentItem: RowLayout {
+                        spacing: 5
+                        Text { objectName: 'agents-models-title'; textFormat: Text.PlainText; text: (card.modelsOpen ? '▾ ' : '▸ ') + 'Models · ' + card.models.length; color: root.ink; font.family: 'monospace'; font.pixelSize: 12; Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideRight }
+                        Text { objectName: 'agents-models-total'; textFormat: Text.PlainText; visible: text !== ''; text: modelsHeader.total === null ? '' : Agents.units(modelsHeader.total) + ' tokens'; color: root.ink; font.family: 'monospace'; font.pixelSize: 12; font.bold: true }
+                      }
+                    }
                     Repeater {
-                      objectName: 'agents-models-repeater'; model: card.modelData.sharedStatsWith ? 0 : card.models.length
+                      objectName: 'agents-models-repeater'; model: card.models.length > 1 && !card.modelsOpen ? 0 : card.models.length
                       delegate: Text {
                         required property int index
                         readonly property var modelData: card.models[index] || ({name:''})

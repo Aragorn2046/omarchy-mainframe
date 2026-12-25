@@ -27,14 +27,14 @@ class CyberSettingsTest(unittest.TestCase):
     def test_arrangement_survives_and_damaged_values_fall_back(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(manager, 'CONFIG', Path(directory)):
             path = Path(directory) / 'settings.json'
-            saved = {'order': ['b', 'a'], 'hidden': ['a']}
+            saved = {'order': ['b', 'a'], 'hidden': ['a'], 'expanded': ['b']}
             manager.write('settings', {'agentArrangement': saved})
             manager.write('settings', {'showUnavailable': True})
             self.assertEqual(manager.read('settings')['agentArrangement'], saved)
             for damaged, expected in (
-                    (None, {'order': [], 'hidden': []}), ([], {'order': [], 'hidden': []}), ({'order': 'a', 'hidden': 3}, {'order': [], 'hidden': []}),
-                    ({'order': ['a', 'a', '', 4, None, 'x' * 129, 'c\n', 'b'], 'hidden': [[], 'a']}, {'order': ['a', 'b'], 'hidden': ['a']}),
-                    ({'order': [str(i) for i in range(300)]}, {'order': [str(i) for i in range(200)], 'hidden': []})):
+                    (None, {'order': [], 'hidden': [], 'expanded': []}), ([], {'order': [], 'hidden': [], 'expanded': []}), ({'order': 'a', 'hidden': 3}, {'order': [], 'hidden': [], 'expanded': []}),
+                    ({'order': ['a', 'a', '', 4, None, 'x' * 129, 'c\n', 'b'], 'hidden': [[], 'a'], 'expanded': ['b', 1, 'b']}, {'order': ['a', 'b'], 'hidden': ['a'], 'expanded': ['b']}),
+                    ({'order': [str(i) for i in range(300)]}, {'order': [str(i) for i in range(200)], 'hidden': [], 'expanded': []})):
                 with self.subTest(damaged=damaged):
                     path.write_text(json.dumps({'style': 'cyberpunk', 'agentArrangement': damaged}))
                     settings, error = manager.read_config('settings')

@@ -1,4 +1,4 @@
-// The saved arrangement of a list: {order: [ids], hidden: [ids]}.
+// The saved arrangement of a list: {order: [ids], hidden: [ids], expanded: [ids]}.
 // An item is an ID or an object with `id`. An item that stands for more reports also has `ids`.
 var maxIds = 200, maxIdLength = 128;
 function idList(value) {
@@ -9,7 +9,7 @@ function idList(value) {
 }
 function clean(value) {
   var saved = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
-  return {order:idList(saved.order), hidden:idList(saved.hidden)};
+  return {order:idList(saved.order), hidden:idList(saved.hidden), expanded:idList(saved.expanded)};
 }
 function itemIds(item, idOf) {
   var ids = idOf ? idOf(item) : typeof item === 'string' ? item : item.ids && item.ids.length ? item.ids : item.id;
@@ -63,14 +63,24 @@ function move(saved, items, id, delta) {
   next.order.forEach(function(old, index) {
     if (order.indexOf(old) < 0) order.splice(index > 0 ? order.indexOf(next.order[index - 1]) + 1 : 0, 0, old);
   });
-  return {order:limit(order, present), hidden:next.hidden};
+  next.order = limit(order, present);
+  return next;
 }
-function setHidden(saved, items, id, hidden) {
+function setListed(key, saved, items, id, listed) {
   var next = clean(saved), index = find(items, id);
   if (index < 0) return next;
   var ids = idList(itemIds(items[index]));
-  var kept = next.hidden.filter(function(other) { return ids.indexOf(other) < 0; });
-  return {order:next.order, hidden:hidden ? limit(kept.concat(ids), allIds(items)) : kept};
+  var kept = next[key].filter(function(other) { return ids.indexOf(other) < 0; });
+  next[key] = listed ? limit(kept.concat(ids), allIds(items)) : kept;
+  return next;
 }
-var api = {clean:clean, apply:apply, visible:visible, isHidden:isHidden, move:move, setHidden:setHidden};
+function setHidden(saved, items, id, hidden) { return setListed('hidden', saved, items, id, hidden); }
+function setExpanded(saved, items, id, expanded) { return setListed('expanded', saved, items, id, expanded); }
+// One open report keeps a grouped item open, so the list stays open when the grouping changes.
+function isExpanded(item, saved, idOf) {
+  var expanded = clean(saved).expanded;
+  return itemIds(item, idOf).some(function(id) { return expanded.indexOf(id) >= 0; });
+}
+function reset(saved) { return {order:[], hidden:[], expanded:clean(saved).expanded}; }
+var api = {clean:clean, apply:apply, visible:visible, isHidden:isHidden, move:move, setHidden:setHidden, isExpanded:isExpanded, setExpanded:setExpanded, reset:reset};
 if (typeof module !== 'undefined' && module.exports) module.exports = api;

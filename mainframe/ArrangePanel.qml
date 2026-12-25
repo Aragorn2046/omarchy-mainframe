@@ -169,7 +169,7 @@ FocusScope {
           ink: root.ink; mutedInk: root.mutedInk; accent: root.accent; cardColor: root.cardColor; borderColor: root.borderColor
           Layout.preferredHeight: root.controlSize; focusPolicy: Qt.StrongFocus
           text: 'Reset to default'; Accessible.name: text
-          onClicked: root.changed(Arrange.clean(null))
+          onClicked: root.changed(Arrange.reset(root.arrangement))
         }
         Item { Layout.fillWidth: true }
         ThemedButton {
