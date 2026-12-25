@@ -286,6 +286,7 @@ function parse(text, filename, now, account) {
     if (canonicalGemini && !window) return;
     if (open === false) pct = null;
     var limit = {label:canonicalGemini ? window : safeHelp(l.title) || safeHelp(l.label) || 'Limit', percent:pct, readingPercent:readingPercent, reset:open === false ? 'window ended' : reset(l.resetsAt, now), resetsAt:l.resetsAt, resetMs:resetMs, open:open, stale:meterStale, history:history, level:pct >= 95 ? 'Critical' : pct >= 80 ? 'Warning' : ''};
+    if (canonicalGemini || legacyTeamQuota) limit.remaining = true;
     if (window) {
       limit.geminiWindow = window;
       limit.geminiQuotaAt = meterAt;
@@ -326,7 +327,9 @@ function percent(n) { if (n == null || !isFinite(n)) return '—'; return (n > 0
 function reportPercent(n) { return n > 0 && n < 1 ? percent(n) : (Math.round(n * 10) / 10) + '%'; }
 function meterAppearance(limit) {
   var stale = !!limit.stale, level = limit.level || '';
-  return {text:(level ? level + ' · ' : '') + (limit.percent == null ? '—' : (stale ? '≈' : '') + percent(limit.percent) + (stale ? ' · old' : '')),
+  var displayed = limit.percent == null ? null : limit.remaining ? 100 - limit.percent : limit.percent;
+  return {text:(level ? level + ' · ' : '') + (displayed === null ? '—' : (stale ? '≈' : '') + percent(displayed) + (limit.remaining ? ' left' : '') + (stale ? ' · old' : '')),
+    fraction:displayed === null ? null : Math.max(0, Math.min(1, displayed / 100)),
     tone:stale ? 'neutral' : level === 'Critical' ? 'critical' : level === 'Warning' ? 'warning' : 'accent',
     critical:!stale && level === 'Critical'};
 }

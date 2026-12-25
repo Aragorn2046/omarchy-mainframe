@@ -254,12 +254,34 @@ Item {
                         readonly property var modelData: card.limits[index] || ({label:'', percent:null, reset:''})
                         readonly property var appearance: Agents.meterAppearance(modelData)
                         Layout.fillWidth: true; spacing: 3
-                        RowLayout {
+                        Layout.maximumWidth: modelData.remaining ? content.width : -1
+                        Item {
+                          id: limitHeading
                           Layout.fillWidth: true
-                          Text { objectName: 'agents-limit-title'; Layout.fillWidth: true; Layout.minimumWidth: 0; text: modelData.label || ''; textFormat: Text.PlainText; color: root.ink; font.family: 'monospace'; font.pixelSize: 11; wrapMode: card.modelData.kind === 'jev' ? Text.Wrap : Text.NoWrap; elide: card.modelData.kind === 'jev' ? Text.ElideNone : Text.ElideRight }
-                          Text { objectName: 'agents-limit-percent'; textFormat: Text.PlainText; text: appearance.text; color: root.ink; font.family: 'monospace'; font.pixelSize: 11 }
+                          implicitHeight: Math.max(limitTitle.implicitHeight, limitPercent.implicitHeight)
+                          readonly property int spacing: 5
+                          Text {
+                            id: limitTitle
+                            objectName: 'agents-limit-title'; anchors.verticalCenter: parent.verticalCenter
+                            width: Math.max(0, limitPercent.x - limitHeading.spacing)
+                            text: modelData.label || ''; textFormat: Text.PlainText; color: root.ink; font.family: 'monospace'; font.pixelSize: 11
+                            wrapMode: modelData.remaining || card.modelData.kind === 'jev' ? Text.Wrap : Text.NoWrap
+                            elide: wrapMode === Text.Wrap ? Text.ElideNone : Text.ElideRight
+                          }
+                          Text {
+                            id: limitPercent
+                            objectName: 'agents-limit-percent'; anchors.verticalCenter: parent.verticalCenter
+                            x: Math.max(0, parent.width - width)
+                            textFormat: Text.PlainText; text: appearance.text; color: root.ink; font.family: 'monospace'; font.pixelSize: 11
+                            wrapMode: modelData.remaining ? Text.Wrap : Text.NoWrap
+                            width: {
+                              if (!modelData.remaining) return implicitWidth
+                              var space = Math.max(0, parent.width - limitHeading.spacing)
+                              return Math.min(implicitWidth, Math.max(space - limitTitle.implicitWidth, space * 0.6))
+                            }
+                          }
                         }
-                        Meter { objectName: 'agents-limit-meter'; visible: card.modelData.kind !== 'jev' || modelData.percent != null; opacity: modelData.stale ? 0.4 : 1; cyberStyle: root.cyberStyle; Layout.fillWidth: true; implicitHeight: 6; fraction: modelData.percent == null ? 0 : modelData.percent / 100; fill: appearance.tone === 'neutral' ? root.mutedInk : appearance.tone === 'critical' ? root.critical : appearance.tone === 'warning' ? root.warning : root.accent; track: root.track; critical: appearance.critical; warningInk: root.ink }
+                        Meter { objectName: 'agents-limit-meter'; visible: card.modelData.kind !== 'jev' || modelData.percent != null; opacity: modelData.stale ? 0.4 : 1; cyberStyle: root.cyberStyle; Layout.fillWidth: true; implicitHeight: 6; fraction: appearance.fraction === null ? 0 : appearance.fraction; fill: appearance.tone === 'neutral' ? root.mutedInk : appearance.tone === 'critical' ? root.critical : appearance.tone === 'warning' ? root.warning : root.accent; track: root.track; critical: appearance.critical; warningInk: root.ink }
                         RowLayout {
                           Layout.fillWidth: true; visible: !!modelData.reset || !!modelData.forecast; spacing: 0
                           Text { objectName: 'agents-limit-reset'; textFormat: Text.PlainText; text: modelData.reset || ''; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: Math.max(0, parent.width - (forecastText.visible ? Math.min(parent.width, forecastText.implicitWidth) : 0)) }

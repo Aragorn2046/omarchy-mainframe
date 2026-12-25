@@ -338,7 +338,7 @@ The reader uses the local clock to discard snapshots more than two hours old or 
 
 With the command account configured, Mainframe passes `--except agy` to the Omarchy updater. Other eligible providers still refresh.
 
-The configured account displays one card with the name Gemini and the tier Team Premium. If you remove the `gemini-team-premium` entry, Agents can show one fallback Gemini card from existing `agy`, `gemini`, `gemini-shelby`, or `gemini-google` reports. Those records retain their provider quotas and local message history.
+The configured account displays one card with the name Gemini and the tier Team Premium. Its limits show the percentage left. If you remove the `gemini-team-premium` entry, Agents can show one fallback Gemini card from existing `agy`, `gemini`, `gemini-shelby`, or `gemini-google` reports. Those records retain their provider quotas and local message history.
 
 ### Per-account usage across machines
 

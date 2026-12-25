@@ -623,6 +623,49 @@ test('Gemini Team Premium stays visible with zero current quota meters', () => {
   assert.deepEqual(A.visible([card({id:'another-gemini-command'})], false), []);
 });
 
+test('Gemini plan meters display what is left and keep the readings in percent used', () => {
+  for (const [used, text, fraction, tone] of [
+    [4.34, '96% left', 0.9566, 'accent'], [0.75, '99% left', 0.9925, 'accent'],
+    [0, '100% left', 1, 'accent'], [100, 'Critical · 0% left', 0, 'critical'],
+    [85, 'Warning · 15% left', 0.15, 'warning'], [99.6, 'Critical · 0.4% left', 0.004, 'critical']
+  ]) {
+    const card = A.parse(JSON.stringify({id:'gemini-team-premium', limitsFetchedAt:now,
+      limits:[{label:'Weekly', percent:used}]}), 'fixture', now);
+    const [limit] = card.limits;
+    assert.equal(limit.remaining, true);
+    assert.equal(limit.percent, used);
+    assert.equal(limit.readingPercent, used);
+    const appearance = A.meterAppearance(limit);
+    assert.equal(appearance.text, text);
+    assert.ok(Math.abs(appearance.fraction - fraction) < 1e-12);
+    assert.equal(appearance.tone, tone);
+    assert.equal(appearance.critical, tone === 'critical');
+  }
+});
+
+test('legacy Team Premium keeps remaining meters for old and unknown readings', () => {
+  for (const [used, text, fraction] of [[4.34, '≈96% left · old', 0.9566], [null, '—', null]]) {
+    const legacy = A.parse(JSON.stringify({id:'agy', tierLabel:'Team Premium', limitsFetchedAt:now - 7200001,
+      limits:[{label:'Weekly', percent:used}]}), 'fixture', now);
+    const [card] = A.fold([legacy]);
+    const [limit] = card.limits;
+    assert.equal(card.origin, legacy);
+    assert.equal(limit.remaining, true);
+    assert.equal(limit.percent, used);
+    assert.deepEqual(A.meterAppearance(limit), {text, fraction, tone:'neutral', critical:false});
+  }
+});
+
+test('Claude, Codex and other Gemini accounts still display percent used', () => {
+  for (const id of ['claude', 'codex', 'gemini-api-plan']) {
+    const card = A.parse(JSON.stringify({id, limitsFetchedAt:now,
+      limits:[{label:'Weekly', percent:85}]}), 'fixture', now);
+    const [limit] = card.limits;
+    assert.equal(limit.remaining, undefined);
+    assert.deepEqual(A.meterAppearance(limit), {text:'Warning · 85%', fraction:0.85, tone:'warning', critical:false});
+  }
+});
+
 const fleetFixture = {
   schema:1, generated_at:'2026-07-14T22:10:00Z', timezone:'Europe/Amsterdam',
   days:[
@@ -747,6 +790,10 @@ test('Gemini selects a usable export and the best current Team Premium readings 
   assert.equal(A.geminiSummary(card.geminiUsage, at).stale, true);
   assert.deepEqual(Object.fromEntries(card.limits.map(limit => [limit.label, limit.percent])),
     {'Session (5-hour)':25, 'Weekly (7-day)':0});
+  const foldedWeekly = card.limits.find(limit => limit.label === 'Weekly (7-day)');
+  assert.notEqual(foldedWeekly, weeklySource.limits[0]);
+  assert.equal(foldedWeekly.remaining, true);
+  assert.deepEqual(A.meterAppearance(foldedWeekly), {text:'100% left', fraction:1, tone:'accent', critical:false});
   assert.equal(card.meterStale, false);
   assert.equal(card.meterAt, weeklySource.meterAt);
   assert.deepEqual(usage.limits, []);
@@ -1464,7 +1511,7 @@ test('stale and unknown-age readings retain their warning levels', () => {
   for (const [value, level, tone, critical] of [[0.4, '', 'accent', false], [0.8, 'Warning', 'warning', false], [0.96, 'Critical', 'critical', true]]) {
     const card = meterCard({...old, limitsStale:false, limitsFetchedAt:meterNow,
       limits:[{label:'Weekly', percent:value, resetsAt:meterReset}]});
-    assert.deepEqual(A.meterAppearance(card.limits[0]), {text:(level ? level + ' · ' : '') + A.percent(value * 100), tone, critical});
+    assert.deepEqual(A.meterAppearance(card.limits[0]), {text:(level ? level + ' · ' : '') + A.percent(value * 100), fraction:value, tone, critical});
   }
 });
 

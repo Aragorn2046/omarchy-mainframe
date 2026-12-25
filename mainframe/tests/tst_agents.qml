@@ -178,6 +178,51 @@ TestCase {
     compare(help.text, record.authHelpText)
     compare(findChild(card, 'agents-limits-repeater').count, 0)
   }
+  function test_gemini_remaining_meter_data() {
+    return [
+      {tag:'fractional reading', used:4.34, text:'96% left', fraction:0.9566, tone:'accent'},
+      {tag:'small reading', used:0.75, text:'99% left', fraction:0.9925, tone:'accent'},
+      {tag:'full bar', used:0, text:'100% left', fraction:1, tone:'accent'},
+      {tag:'empty bar', used:100, text:'Critical · 0% left', fraction:0, tone:'critical'},
+      {tag:'warning', used:85, text:'Warning · 15% left', fraction:0.15, tone:'warning'},
+      {tag:'120-pixel card', used:99.6, text:'Critical · 0.4% left', fraction:0.004, tone:'critical', width:120},
+      {tag:'260-pixel card', used:99.6, text:'Critical · 0.4% left', fraction:0.004, tone:'critical', width:260},
+      {tag:'350-pixel card', used:99.6, text:'Critical · 0.4% left', fraction:0.004, tone:'critical', width:350},
+      {tag:'old reading', used:4.34, text:'≈96% left · old', fraction:0.9566, tone:'mutedInk', legacy:true},
+      {tag:'unknown reading', used:null, text:'—', fraction:0, tone:'mutedInk', legacy:true}
+    ]
+  }
+  function test_gemini_remaining_meter(data) {
+    var now = Date.now()
+    var record = {id:data.legacy ? 'agy' : 'gemini-team-premium', tierLabel:'Team Premium',
+      limitsFetchedAt:data.legacy ? now - 7200001 : now, limits:[{label:'Session (5-hour)', percent:data.used}]}
+    if (data.width) testCase.width = data.width
+    view.geminiClock = now
+    view.rows = [Agents.parse(JSON.stringify(record), record.id + '.json', now)]
+    var card = agentCard('Gemini')
+    var title = findChild(card, 'agents-limit-title')
+    var percent = findChild(card, 'agents-limit-percent')
+    var meter = findChild(card, 'agents-limit-meter')
+    compare(percent.text, data.text)
+    verify(Math.abs(meter.fraction - data.fraction) < 1e-12)
+    compare(meter.fill, view[data.tone])
+    compare(meter.critical, data.tone === 'critical')
+    if (data.fraction === 0 || data.fraction === 1) compare(meter.shown, data.fraction)
+    if (data.width) {
+      tryCompare(card, 'width', testCase.width)
+      wait(0)
+      tryVerify(function() {
+        return !title.truncated && title.contentWidth <= title.width + 0.01 &&
+          percent.contentWidth <= percent.width + 0.01 && title.x + title.width <= percent.x &&
+          percent.mapToItem(card, percent.width, 0).x <= card.width
+      }, 1000, 'Title ' + title.contentWidth + '/' + title.width + ', percentage ' + percent.contentWidth + '/' + percent.width +
+        ', percentage right edge ' + percent.mapToItem(card, percent.width, 0).x + ', card width ' + card.width)
+      if (data.width === 350) {
+        compare(title.lineCount, 1)
+        compare(percent.lineCount, 1)
+      }
+    }
+  }
   function test_gemini_fleet_tokens_and_missing_day_use_one_card() {
     var now = Date.parse('2099-07-14T22:15:00Z')
     var canonical = {id:'gemini-team-premium', provider:'google', geminiUsage:{
@@ -204,7 +249,7 @@ TestCase {
     compare(findChild(card, 'agents-report-age').text.indexOf('partial') >= 0, true)
     compare(findChild(card, 'agents-gemini-cost').text, '7-day USD estimate  $0.12 · partial')
     compare(findChild(card, 'agents-limits-repeater').count, 1)
-    compare(findChild(card, 'agents-limit-percent').text, '37%')
+    compare(findChild(card, 'agents-limit-percent').text, '63% left')
     view.geminiClock = Date.parse('2099-07-15T22:00:00Z')
     compare(findChild(card, 'agents-gemini-today').text, 'Today  —')
     compare(findChild(card, 'agents-report-age').text.indexOf('stale') >= 0, true)
@@ -1242,6 +1287,22 @@ TestCase {
     compare(limits.count, 6)
     for (var i = 0; i < limits.count; i++)
       compare(findChild(limits.itemAt(i), 'agents-limit-percent').text, '—')
+  }
+  function test_claude_and_codex_limit_meters_still_show_percent_used() {
+    var now = Date.now()
+    var names = ['Claude', 'Codex']
+    view.rows = names.map(function(name) {
+      var provider = name.toLowerCase()
+      var record = {id:provider, name:name, provider:provider, limitsFetchedAt:now, limits:[{label:'Weekly', percent:85}]}
+      return Agents.parse(JSON.stringify(record), provider, now)
+    })
+    for (var name of names) {
+      var card = agentCard(name)
+      compare(findChild(card, 'agents-limit-percent').text, 'Warning · 85%')
+      var meter = findChild(card, 'agents-limit-meter')
+      compare(meter.shown, 0.85)
+      compare(meter.fill, view.warning)
+    }
   }
   function test_forecast_line_preserves_card_height() {
     var now = Date.now()
