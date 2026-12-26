@@ -178,20 +178,21 @@ TestCase {
     compare(help.text, record.authHelpText)
     compare(findChild(card, 'agents-limits-repeater').count, 0)
   }
-  function test_gemini_remaining_meter_data() {
+  function test_gemini_used_meter_data() {
     return [
-      {tag:'fractional reading', used:4.34, text:'96% left', fraction:0.9566, tone:'accent'},
-      {tag:'small reading', used:0.75, text:'99% left', fraction:0.9925, tone:'accent'},
-      {tag:'full bar', used:0, text:'100% left', fraction:1, tone:'accent'},
-      {tag:'empty bar', used:100, text:'Critical · 0% left', fraction:0, tone:'critical'},
-      {tag:'warning', used:85, text:'Warning · 15% left', fraction:0.15, tone:'warning'},
-      {tag:'260-pixel card', used:99.6, text:'Critical · 0.4% left', fraction:0.004, tone:'critical', width:260, label:'Weekly (7-day)'},
-      {tag:'350-pixel card', used:99.6, text:'Critical · 0.4% left', fraction:0.004, tone:'critical', width:350},
-      {tag:'old reading', used:4.34, text:'≈96% left · old', fraction:0.9566, tone:'mutedInk', legacy:true},
+      {tag:'six percent used', used:6, text:'6%', fraction:0.06, tone:'accent'},
+      {tag:'fractional reading', used:4.34, text:'4%', fraction:0.0434, tone:'accent'},
+      {tag:'small reading', used:0.75, text:'0.8%', fraction:0.0075, tone:'accent'},
+      {tag:'empty bar', used:0, text:'0%', fraction:0, tone:'accent'},
+      {tag:'full bar', used:100, text:'Critical · 100%', fraction:1, tone:'critical'},
+      {tag:'warning', used:85, text:'Warning · 85%', fraction:0.85, tone:'warning'},
+      {tag:'260-pixel card', used:99.6, text:'Critical · 100%', fraction:0.996, tone:'critical', width:260, label:'Weekly (7-day)'},
+      {tag:'350-pixel card', used:99.6, text:'Critical · 100%', fraction:0.996, tone:'critical', width:350},
+      {tag:'old reading', used:4.34, text:'≈4% · old', fraction:0.0434, tone:'mutedInk', legacy:true},
       {tag:'unknown reading', used:null, text:'—', fraction:0, tone:'mutedInk', legacy:true}
     ]
   }
-  function test_gemini_remaining_meter(data) {
+  function test_gemini_used_meter(data) {
     var now = Date.now()
     var label = data.label || 'Session (5-hour)'
     var record = {id:data.legacy ? 'agy' : 'gemini-team-premium', tierLabel:'Team Premium',
@@ -205,6 +206,7 @@ TestCase {
     var meter = findChild(card, 'agents-limit-meter')
     compare(title.text, label)
     compare(percent.text, data.text)
+    compare(percent.Accessible.name, percent.text)
     verify(Math.abs(meter.fraction - data.fraction) < 1e-12)
     compare(meter.fill, view[data.tone])
     compare(meter.critical, data.tone === 'critical')
@@ -218,6 +220,35 @@ TestCase {
       }, 1000, 'Title ' + title.contentWidth + '/' + title.width + ', percentage ' + percent.contentWidth + '/' + percent.width +
         ', percentage right edge ' + percent.mapToItem(card, percent.width, 0).x + ', card width ' + card.width)
     }
+  }
+  function test_provider_limit_meters_share_text_fill_and_tone() {
+    var now = Date.now()
+    view.jevData = Object.assign(jevSample(), {percent:85, level:'Warning'})
+    var labels = ['Session (5-hour)', 'Weekly (7-day)']
+    var reports = ['claude', 'codex', 'grok', 'cursor', 'agy', 'gemini', 'gemini-shelby', 'gemini-google', 'custom']
+      .map(function(id) { return {id:id, provider:id} })
+    reports.push({id:'gemini-team-premium', provider:'command', collectorProvider:'gemini', billing:'subscription'},
+                 {id:'gemini-api-plan', provider:'gemini', billing:'api'})
+    reports.forEach(function(record) {
+      record.tierLabel = 'Team Premium'
+      record.limitsFetchedAt = now
+      record.limits = labels.map(function(label) { return {label:label, percent:85} })
+      view.rows = [Agents.parse(JSON.stringify(record), record.id + '.json', now)]
+      var cards = agentCards()
+      compare(cards.length, 2, record.id)
+      cards.forEach(function(card) {
+        var limits = findChild(card, 'agents-limits-repeater')
+        compare(limits.count, card.modelData.kind === 'jev' ? 1 : labels.length, record.id)
+        for (var i = 0; i < limits.count; i++) {
+          var row = limits.itemAt(i)
+          var meter = findChild(row, 'agents-limit-meter')
+          compare(findChild(row, 'agents-limit-percent').text, 'Warning · 85%', record.id)
+          compare(meter.fraction, 0.85, record.id)
+          compare(meter.shown, 0.85, record.id)
+          compare(meter.fill, view.warning, record.id)
+        }
+      })
+    })
   }
   function test_gemini_fleet_tokens_and_missing_day_use_one_card() {
     var now = Date.parse('2099-07-14T22:15:00Z')
@@ -245,7 +276,7 @@ TestCase {
     compare(findChild(card, 'agents-report-age').text.indexOf('partial') >= 0, true)
     compare(findChild(card, 'agents-gemini-cost').text, '7-day USD estimate  $0.12 · partial')
     compare(findChild(card, 'agents-limits-repeater').count, 1)
-    compare(findChild(card, 'agents-limit-percent').text, '63% left')
+    compare(findChild(card, 'agents-limit-percent').text, '37%')
     view.geminiClock = Date.parse('2099-07-15T22:00:00Z')
     compare(findChild(card, 'agents-gemini-today').text, 'Today  —')
     compare(findChild(card, 'agents-report-age').text.indexOf('stale') >= 0, true)

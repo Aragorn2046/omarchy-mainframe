@@ -296,12 +296,11 @@ function parse(text, filename, now, account) {
     if (canonicalGemini && !window) return;
     if (open === false) pct = null;
     var limit = {label:canonicalGemini ? window : safeHelp(l.title) || safeHelp(l.label) || 'Limit', percent:pct, readingPercent:readingPercent, reset:open === false ? 'window ended' : reset(l.resetsAt, now), resetsAt:l.resetsAt, resetMs:resetMs, open:open, stale:meterStale, history:history, level:pct >= 95 ? 'Critical' : pct >= 80 ? 'Warning' : ''};
-    if (canonicalGemini || legacyTeamQuota) limit.remaining = true;
     if (window) {
       limit.geminiWindow = window;
       limit.geminiQuotaAt = meterAt;
     }
-    limit.forecast = meterStale || meterAt === null || open === false ? null : forecastForLimit(limit, now, limit.remaining); limits.push(limit);
+    limit.forecast = meterStale || meterAt === null || open === false ? null : forecastForLimit(limit, now); limits.push(limit);
   });
   ['modelUsage', 'todayTokensByModel'].forEach(function(key) { if (typeof d[key] !== 'object' || Array.isArray(d[key])) d[key] = null; });
   for (k in d.modelUsage) if (Object.prototype.hasOwnProperty.call(d.modelUsage,k)) { v=d.modelUsage[k]; if (!v || typeof v !== 'object') { skippedModel = true; continue; } seenModels[k] = true; models.push({name:modelName(k), input:number(v.inputTokens), output:number(v.outputTokens), cache:number(v.cacheReadInputTokens)+number(v.cacheCreationInputTokens), incomplete:![v.inputTokens, v.outputTokens, v.cacheReadInputTokens, v.cacheCreationInputTokens].every(isCount)}); }
@@ -338,10 +337,9 @@ function parse(text, filename, now, account) {
 function percent(n) { if (n == null || !isFinite(n)) return '—'; return (n > 0 && n < 1 ? Math.max(0.1, Math.round(n * 10) / 10).toFixed(1) : Math.round(n)) + '%'; }
 function reportPercent(n) { return n > 0 && n < 1 ? percent(n) : (Math.round(n * 10) / 10) + '%'; }
 function meterAppearance(limit) {
-  var stale = !!limit.stale, level = limit.level || '';
-  var displayed = limit.percent == null ? null : limit.remaining ? 100 - limit.percent : limit.percent;
-  return {text:(level ? level + ' · ' : '') + (displayed === null ? '—' : (stale ? '≈' : '') + percent(displayed) + (limit.remaining ? ' left' : '') + (stale ? ' · old' : '')),
-    fraction:displayed === null ? null : Math.max(0, Math.min(1, displayed / 100)),
+  var used = limit.percent, stale = !!limit.stale, level = limit.level || '';
+  return {text:(level ? level + ' · ' : '') + (used == null ? '—' : (stale ? '≈' : '') + percent(used) + (stale ? ' · old' : '')),
+    fraction:used == null ? null : Math.max(0, Math.min(1, used / 100)),
     tone:stale ? 'neutral' : level === 'Critical' ? 'critical' : level === 'Warning' ? 'warning' : 'accent',
     critical:!stale && level === 'Critical'};
 }
