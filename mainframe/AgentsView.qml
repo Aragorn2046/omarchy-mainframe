@@ -313,7 +313,7 @@ Item {
                         RowLayout {
                           Layout.fillWidth: true
                           Text { objectName: 'agents-limit-title'; Layout.fillWidth: true; Layout.minimumWidth: 0; text: modelData.label || ''; textFormat: Text.PlainText; color: root.ink; font.family: 'monospace'; font.pixelSize: 11; wrapMode: card.modelData.kind === 'jev' ? Text.Wrap : Text.NoWrap; elide: card.modelData.kind === 'jev' ? Text.ElideNone : Text.ElideRight }
-                          Text { objectName: 'agents-limit-percent'; textFormat: Text.PlainText; text: appearance.text; color: root.ink; font.family: 'monospace'; font.pixelSize: 11 }
+                          Text { objectName: 'agents-limit-percent'; textFormat: Text.PlainText; text: appearance.text; Accessible.name: text; color: root.ink; font.family: 'monospace'; font.pixelSize: 11 }
                         }
                         Meter { objectName: 'agents-limit-meter'; visible: card.modelData.kind !== 'jev' || modelData.percent != null; opacity: modelData.stale ? 0.4 : 1; cyberStyle: root.cyberStyle; Layout.fillWidth: true; implicitHeight: 6; fraction: appearance.fraction === null ? 0 : appearance.fraction; fill: appearance.tone === 'neutral' ? root.mutedInk : appearance.tone === 'critical' ? root.critical : appearance.tone === 'warning' ? root.warning : root.accent; track: root.track; critical: appearance.critical; warningInk: root.ink }
                         RowLayout {
