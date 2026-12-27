@@ -1019,6 +1019,12 @@ test('even rows fill the available width with balanced whole-pixel cells', () =>
   assert.equal(last.x + last.width, 1400);
 });
 
+test('four subscription cards use balanced rows down to the four-card threshold', () => {
+  for (const [width, sizes] of [[1252, [4]], [1110, [4]], [1109, [2, 2]], [412, [1, 1, 1, 1]]]) {
+    assert.deepEqual(A.evenRows(4, width, 270).map(row => row.length), sizes);
+  }
+});
+
 test('account key status accepts only known values', () => {
   for (const status of ['ok', 'no-identity', 'identity-too-large', 'identity-unreadable']) {
     assert.equal(A.parse(JSON.stringify({accountKeysStatus:status}), 'x', now).accountKeysStatus, status);

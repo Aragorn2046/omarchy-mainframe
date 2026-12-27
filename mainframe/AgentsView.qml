@@ -44,8 +44,9 @@ Item {
   readonly property var arrangeItems: Agents.arrangeItems(Agents.sections(displayRows.concat(jevRow ? [jevRow] : []), creditRows, apiCreditAccounts))
   readonly property var hiddenItems: arrangeItems.filter(function(item) { return Arrange.isHidden(item, root.arrangement) })
   readonly property var arranged: Agents.layers(Arrange.visible(arrangeItems, arrangement))
-  readonly property var cardRows: [Agents.evenRows(arranged.upperCount, scrollView.width, 340),
-    Agents.evenRows(arranged.cards.length - arranged.upperCount, scrollView.width, 270)]
+  readonly property int minimumCardWidth: 270
+  readonly property var cardRows: [Agents.evenRows(arranged.upperCount, scrollView.width, minimumCardWidth),
+    Agents.evenRows(arranged.cards.length - arranged.upperCount, scrollView.width, minimumCardWidth)]
   readonly property var hostRows: Agents.evenRows(reportingHosts.length, machineGrid.width, 160)
   readonly property string displayFamily: cyberStyle && cyberStyle.displayFont ? cyberStyle.fontFamily : 'monospace'
   property double geminiClock: Date.now()
@@ -344,15 +345,17 @@ Item {
               Loader { objectName: "cyber-hud-loader"; anchors.fill: parent; active: root.cyberStyle && root.cyberStyle.hudFrames; sourceComponent: Cyber.HudFrame { accent: root.accent } }
               ColumnLayout {
                 id: content; anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 12; spacing: 7
-                RowLayout {
-                  Layout.fillWidth: true
-                  Text { text: card.modelData.name || ''; color: root.ink; textFormat: Text.PlainText; font.family: root.cyberStyle && root.cyberStyle.displayFont ? root.cyberStyle.fontFamily : 'monospace'; font.pixelSize: 15; font.bold: true; elide: Text.ElideRight; Layout.fillWidth: true }
-                  Text { text: card.modelData.tier || ''; color: root.mutedInk; textFormat: Text.PlainText; font.family: 'monospace'; font.pixelSize: 11; elide: Text.ElideRight; Layout.maximumWidth: 130 }
+                GridLayout {
+                  id: cardTitle
+                  Layout.fillWidth: true; rowSpacing: 0
+                  columns: !planName.text || cardName.implicitWidth + columnSpacing + planName.implicitWidth > width ? 1 : 2
+                  Text { id: cardName; objectName: 'agents-card-name'; text: card.modelData.name || ''; color: root.ink; textFormat: Text.PlainText; font.family: root.displayFamily; font.pixelSize: 15; font.bold: true; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                  Text { id: planName; objectName: 'agents-card-plan'; visible: !!text; text: card.modelData.tier || ''; color: root.mutedInk; textFormat: Text.PlainText; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignRight; Layout.fillWidth: cardTitle.columns === 1 }
                 }
                 Text { textFormat: Text.PlainText; visible: !!card.modelData.broken; text: "Can't read this report"; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 12 }
                 Text {
                   objectName: 'agents-report-age'; textFormat: Text.PlainText; visible: !card.modelData.broken && card.modelData.kind !== 'api-credits'
-                  Layout.fillWidth: !!card.gemini; wrapMode: card.gemini ? Text.Wrap : Text.NoWrap
+                  Layout.fillWidth: true; wrapMode: Text.Wrap
                   text: card.gemini ? card.gemini.age + (card.gemini.stale ? ' · stale' : '') + (card.gemini.partial ? ' · partial' : '') : card.modelData.age || ''
                   color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11
                 }
@@ -370,16 +373,20 @@ Item {
                     readonly property var modelData: card.limits[index] || ({label:'', percent:null, reset:''})
                     readonly property var appearance: Agents.meterAppearance(modelData)
                     Layout.fillWidth: true; spacing: 3
-                    RowLayout {
-                      Layout.fillWidth: true
-                      Text { objectName: 'agents-limit-title'; Layout.fillWidth: true; Layout.minimumWidth: 0; text: modelData.label || ''; textFormat: Text.PlainText; color: root.ink; font.family: 'monospace'; font.pixelSize: 11; wrapMode: card.modelData.kind === 'jev' ? Text.Wrap : Text.NoWrap; elide: card.modelData.kind === 'jev' ? Text.ElideNone : Text.ElideRight }
-                      Text { objectName: 'agents-limit-percent'; textFormat: Text.PlainText; text: appearance.text; Accessible.name: text; color: root.ink; font.family: 'monospace'; font.pixelSize: 11 }
+                    GridLayout {
+                      id: limitTitle
+                      Layout.fillWidth: true; rowSpacing: 0
+                      columns: limitName.implicitWidth + columnSpacing + limitPercent.implicitWidth > width ? 1 : 2
+                      Text { id: limitName; objectName: 'agents-limit-title'; Layout.fillWidth: true; text: modelData.label || ''; textFormat: Text.PlainText; color: root.ink; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
+                      Text { id: limitPercent; objectName: 'agents-limit-percent'; textFormat: Text.PlainText; text: appearance.text; Accessible.name: text; color: root.ink; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignRight; Layout.fillWidth: limitTitle.columns === 1 }
                     }
                     Meter { objectName: 'agents-limit-meter'; visible: card.modelData.kind !== 'jev' || modelData.percent != null; opacity: modelData.stale ? 0.4 : 1; cyberStyle: root.cyberStyle; Layout.fillWidth: true; implicitHeight: 6; fraction: appearance.fraction === null ? 0 : appearance.fraction; fill: appearance.tone === 'neutral' ? root.mutedInk : appearance.tone === 'critical' ? root.critical : appearance.tone === 'warning' ? root.warning : root.accent; track: root.track; critical: appearance.critical; warningInk: root.ink }
-                    RowLayout {
-                      Layout.fillWidth: true; visible: !!modelData.reset || !!modelData.forecast; spacing: 0
-                      Text { objectName: 'agents-limit-reset'; textFormat: Text.PlainText; text: modelData.reset || ''; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: Math.max(0, parent.width - (forecastText.visible ? Math.min(parent.width, forecastText.implicitWidth) : 0)) }
-                      Text { id: forecastText; objectName: 'agents-limit-forecast'; textFormat: Text.PlainText; visible: !!modelData.forecast; Layout.minimumWidth: 0; Layout.preferredWidth: Math.min(parent.width, implicitWidth); Layout.maximumWidth: implicitWidth; text: modelData.forecast ? modelData.forecast.text : ''; color: modelData.forecast && modelData.forecast.warn ? root.warning : root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; elide: Text.ElideRight }
+                    GridLayout {
+                      id: limitTiming
+                      Layout.fillWidth: true; visible: !!modelData.reset || !!modelData.forecast; columnSpacing: 0; rowSpacing: 0
+                      columns: !resetText.text || !forecastText.text || resetText.implicitWidth + forecastText.implicitWidth > width ? 1 : 2
+                      Text { id: resetText; objectName: 'agents-limit-reset'; textFormat: Text.PlainText; visible: !!text; text: modelData.reset || ''; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                      Text { id: forecastText; objectName: 'agents-limit-forecast'; textFormat: Text.PlainText; visible: !!text; text: modelData.forecast ? modelData.forecast.text : ''; color: modelData.forecast && modelData.forecast.warn ? root.warning : root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignRight; Layout.fillWidth: limitTiming.columns === 1 }
                     }
                   }
                 }
@@ -438,10 +445,10 @@ Item {
                       MouseArea { id: hover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton; onEntered: card.z = 10; onExited: card.z = 0 }
                       Rectangle {
                         readonly property real cardX: content.x + activityBars.x + parent.x
-                        visible: hover.containsMouse; z: 10; y: -20; width: Math.min(tip.implicitWidth + 8, Math.max(0, card.width)); height: 20; color: root.cardColor; border.color: root.borderColor
+                        visible: hover.containsMouse; z: 10; y: -height; width: Math.min(tip.implicitWidth + 8, Math.max(0, card.width)); height: Math.max(20, tip.implicitHeight + 4); color: root.cardColor; border.color: root.borderColor
                         x: Math.max(-cardX, Math.min(0, card.width - cardX - width))
                         Text {
-                          id: tip; objectName: 'agents-activity-tooltip'; textFormat: Text.PlainText; anchors.centerIn: parent; width: Math.max(0, parent.width - 8); elide: Text.ElideRight; color: root.ink; font.pixelSize: 10
+                          id: tip; objectName: 'agents-activity-tooltip'; textFormat: Text.PlainText; anchors.centerIn: parent; width: Math.max(0, parent.width - 8); wrapMode: Text.Wrap; color: root.ink; font.pixelSize: 10
                           text: (modelData.date || '') + (card.gemini ? ': ' + Agents.geminiTokens({tokens:modelData.tokens}) :
                             card.hasFleet ? ' UTC: ' + Agents.units(modelData.tokens) + ' tokens' : ': ' + (modelData.count || 0))
                         }
@@ -478,7 +485,7 @@ Item {
                     readonly property var modelData: card.models[index] || ({name:''})
                     Layout.fillWidth: true
                     text: (modelData.name || '') + '  ' + (modelData.total !== undefined ? Agents.units(modelData.total) + ' total' : 'in ' + Agents.units(modelData.input) + ' · out ' + Agents.units(modelData.output) + ' · cache ' + Agents.units(modelData.cache))
-                    textFormat: Text.PlainText; color: root.ink; font.family: 'monospace'; font.pixelSize: 10; elide: Text.ElideRight
+                    textFormat: Text.PlainText; color: root.ink; font.family: 'monospace'; font.pixelSize: 10; wrapMode: Text.Wrap
                   }
                 }
                 Loader {
