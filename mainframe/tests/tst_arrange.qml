@@ -46,18 +46,15 @@ TestCase {
   function cardId(name) { return view.arrangeItems.filter(function(item) { return item.name === name })[0].id }
   function settle() {
     waitForRendering(view, 200)
-    tryVerify(function() { return view.packed.blocks.length === view.sectionData.length + 1 && view.checkLayout() === 0 })
+    tryVerify(function() { return findChild(view, 'agents-cards-repeater').count === view.arranged.cards.length && view.checkLayout() === 0 })
   }
   function geometry() {
-    var result = [], sections = findChild(view, 'agents-sections-repeater'), live = findChild(view, 'agents-live-card')
+    var result = [], cards = findChild(view, 'agents-cards-repeater'), live = findChild(view, 'agents-live-card')
     if (live.visible) result.push(['live', live.x, live.y, live.width, live.height])
-    for (var i = 0; i < sections.count; i++) {
-      var section = sections.itemAt(i)
-      result.push([section.headingItem.text, section.x + section.headingItem.x, section.y + section.headingItem.y])
-      for (var j = 0; j < section.cardRepeater.count; j++) {
-        var card = section.cardRepeater.itemAt(j)
-        result.push([card.modelData.name, section.x + card.x, section.y + card.y, card.width, card.height])
-      }
+    for (var i = 0; i < cards.count; i++) {
+      var card = cards.itemAt(i)
+      if (card.showHeading) result.push([card.headingItem.text, card.x, card.y + card.headingItem.y])
+      result.push([card.modelData.name, card.x, card.y, card.width, card.height])
     }
     var value = findChild(view, 'agents-value-card')
     result.push([value.x, value.y, value.width, value.height, view.flick.y, view.flick.contentHeight])
@@ -65,8 +62,8 @@ TestCase {
   }
   function names() { return JSON.parse(geometry()).slice(0, -1).map(function(row) { return row[0] }).join(' ') }
   function test_empty_arrangement_keeps_default_geometry() {
-    var base = Agents.sections(Agents.fold(view.rows), [], {})
-    compare(JSON.stringify(view.sectionData), JSON.stringify(base))
+    compare(view.arranged.cards.map(function(item) { return item.name }), ['Alpha', 'Beta', 'Gamma', 'Delta'])
+    compare(view.arranged.upperCount, 3)
     compare(names(), 'live Anthropic Alpha Beta OpenAI Gamma xAI Delta')
     verify(!findChild(view, 'agents-hidden-line').visible)
     var before = geometry()
@@ -84,18 +81,18 @@ TestCase {
   function test_saved_order_moves_cards_and_headings() {
     view.arrangement = {order:[cardId('Delta'), cardId('Alpha'), cardId('Gamma'), 'live', cardId('Beta')], hidden:[]}
     settle()
-    var sections = findChild(view, 'agents-sections-repeater'), found = []
-    for (var i = 0; i < sections.count; i++) {
-      found.push(sections.itemAt(i).headingItem.text)
-      for (var j = 0; j < sections.itemAt(i).cardRepeater.count; j++) found.push(sections.itemAt(i).cardRepeater.itemAt(j).modelData.name)
-    }
-    compare(found.join(' '), 'xAI Delta Anthropic Alpha OpenAI Gamma Anthropic Beta')
-    compare(view.liveIndex, 3)
-    var widths = [340, 412, 800, 1280, 1800]
-    for (i = 0; i < widths.length; i++) { testCase.width = widths[i]; settle() }
-    testCase.width = 412; settle()
+    compare(names(), 'live Anthropic Alpha OpenAI Gamma Anthropic Beta xAI Delta')
+    compare(view.arranged.upperCount, 3)
     var live = findChild(view, 'agents-live-card')
-    verify(live.y > sections.itemAt(2).y && live.y < sections.itemAt(3).y)
+    var widths = [340, 412, 800, 1280, 1800]
+    for (var i = 0; i < widths.length; i++) {
+      testCase.width = widths[i]; settle()
+      verify(live.y > card('Beta').y + card('Beta').height)
+      verify(live.y + live.height < card('Delta').y)
+    }
+    view.arrangement = Arrange.move(view.arrangement, view.arrangeItems, 'live', 1); settle()
+    verify(live.y > card('Delta').y + card('Delta').height)
+    compare(findChild(view, 'agents-value-card').y, live.y + live.height + 10)
   }
   function test_hidden_cards_leave_a_line_and_keep_totals() {
     var line = findChild(view, 'agents-hidden-line'), totals = findChild(view, 'agents-value-totals-repeater')
@@ -129,7 +126,7 @@ TestCase {
     var card = findChild(view, 'agents-cards-repeater').itemAt(0)
     compare(findChild(card, 'agents-meter-folded').text, 'Weekly: same meter as Grok main (hidden card)')
     view.arrangement = Arrange.move(none, view.arrangeItems, cardId('Grok main'), -2); settle()
-    compare(view.sectionData[0].cards[0].alsoReportedAs[0].name, 'Grok quiet')
+    compare(view.arranged.cards[0].card.alsoReportedAs[0].name, 'Grok quiet')
   }
   function test_folded_note_uses_the_card_not_its_name() {
     view.rows = [{id:'one', name:'Same', provider:'claude'}, {id:'two', name:'Folded', provider:'claude', meterFoldedInto:'Same', meterFoldedIntoId:'', meterFoldedLabels:['Weekly']},
@@ -153,27 +150,26 @@ TestCase {
     })
   }
   function card(name) {
-    var sections = findChild(view, 'agents-sections-repeater')
-    for (var i = 0; i < sections.count; i++) for (var j = 0; j < sections.itemAt(i).cardRepeater.count; j++)
-      if (sections.itemAt(i).cardRepeater.itemAt(j).modelData.name === name) return sections.itemAt(i).cardRepeater.itemAt(j)
+    var cards = findChild(view, 'agents-cards-repeater')
+    for (var i = 0; i < cards.count; i++)
+      if (cards.itemAt(i).modelData.name === name) return cards.itemAt(i)
     return null
   }
   function header(name) { return findChild(card(name), 'agents-models-header') }
   function modelCount(name) { return findChild(card(name), 'agents-models-repeater').count }
-  function packedTight() {
+  function rowsFit() {
     settle()
-    // The place of each card follows from the current heights, so there is no gap and no overlap.
-    tryVerify(function() {
-      return ['Alpha', 'Beta', 'Gamma'].every(function(name) { return Math.abs(card(name).height - card(name).contentHeight) < 0.01 })
+    var cards = ['Alpha', 'Beta', 'Gamma'].map(card)
+    cards.forEach(function(item) {
+      var row = cards.filter(function(other) { return item.y === other.y })
+      compare(item.height, Math.max.apply(null, row.map(function(other) { return other.contentHeight })))
     })
-    var bottom = 0
-    view.packed.blocks.forEach(function(block) { block.cards.forEach(function(place) { bottom = Math.max(bottom, place.y + place.height) }) })
-    compare(findChild(view, 'agents-value-card').y, bottom + 10)
+    compare(findChild(view, 'agents-value-card').y, cards[2].y + cards[2].height + 10)
   }
   function test_model_lists_fold_data() { return [{tag:'phone', size:412}, {tag:'desktop', size:1280}] }
   function test_model_lists_fold(data) {
     testCase.width = data.size
-    view.rows = modelRows(6, 10); packedTight()
+    view.rows = modelRows(6, 10); rowsFit()
     compare(view.compact, data.size === 412)
     var line = header('Alpha'), first = geometry(), closedHeight = card('Alpha').height
     verify(line.visible)
@@ -183,19 +179,19 @@ TestCase {
     compare(line.Accessible.name, 'Models, 6, collapsed')
     compare(findChild(line, 'agents-models-title').mapToItem(line, 0, 0).x, 0)
     verify(view.compact ? line.height >= 44 : line.height <= 24)
-    mouseClick(line, line.width - 3, line.height / 2); packedTight()
+    mouseClick(line, line.width - 3, line.height / 2); rowsFit()
     compare(modelCount('Alpha'), 6); compare(modelCount('Beta'), 0); compare(modelCount('Gamma'), 0)
     compare(findChild(line, 'agents-models-title').text, '▾ Models · 6')
     compare(line.Accessible.name, 'Models, 6, expanded')
     verify(card('Alpha').height > closedHeight + 60)
     compare(stored, JSON.stringify({order:[], hidden:[], expanded:[cardId('Alpha')]}))
-    mouseClick(line, 3, line.height / 2); packedTight()
+    mouseClick(line, 3, line.height / 2); rowsFit()
     compare(modelCount('Alpha'), 0)
     compare(geometry(), first)
     compare(JSON.parse(stored).expanded.length, 0)
   }
   function test_model_list_keyboard() {
-    view.rows = modelRows(3, 10); packedTight()
+    view.rows = modelRows(3, 10); rowsFit()
     pageDown.count = 0
     var line = header('Beta')
     verify(line.activeFocusOnTab || line.focusPolicy & Qt.TabFocus)
@@ -210,8 +206,8 @@ TestCase {
     compare(pageDown.count, 1); compare(modelCount('Beta'), 3)
   }
   function test_model_list_state_survives_a_refresh() {
-    view.rows = modelRows(3, 10); packedTight()
-    mouseClick(header('Beta')); packedTight()
+    view.rows = modelRows(3, 10); rowsFit()
+    mouseClick(header('Beta')); rowsFit()
     var before = geometry(), line = header('Beta'), repeater = findChild(card('Beta'), 'agents-models-repeater'), row = repeater.itemAt(0)
     heights.target = card('Beta'); heights.clear(); removed.target = repeater; removed.clear()
     view.rows = modelRows(3, 20); wait(50)
@@ -219,10 +215,10 @@ TestCase {
     compare(heights.count, 0); compare(removed.count, 0)
     compare(repeater.itemAt(0), row); compare(header('Beta'), line)
     verify(row.text.indexOf('in 20') > 0)
-    view.rows = modelRows(4, 20); packedTight()
+    view.rows = modelRows(4, 20); rowsFit()
     compare(modelCount('Beta'), 4); compare(modelCount('Alpha'), 0)
     compare(findChild(line, 'agents-models-title').text, '▾ Models · 4')
-    view.rows = [{name:'Aaa', provider:'claude', models:modelRows(4, 1)[0].models}].concat(modelRows(4, 20)); packedTight()
+    view.rows = [{name:'Aaa', provider:'claude', models:modelRows(4, 1)[0].models}].concat(modelRows(4, 20)); rowsFit()
     compare(modelCount('Beta'), 4); compare(modelCount('Aaa'), 0); compare(modelCount('Alpha'), 0)
   }
   function test_model_list_is_restored() {
@@ -264,12 +260,12 @@ TestCase {
     var rows = modelRows(1, 10)
     rows[1].models = []
     rows[2].models = modelRows(3, 10)[0].models; rows[2].sharedStatsWith = 'Alpha'
-    view.rows = rows; packedTight()
+    view.rows = rows; rowsFit()
     var counts = {Alpha:1, Beta:0, Gamma:0}
     for (var name in counts) { verify(!header(name).visible); compare(modelCount(name), counts[name]) }
     rows = modelRows(2, 10)
     rows[0].models = [{name:'a', total:5}, {name:'b', input:1, output:1, cache:1}]
-    view.rows = rows; packedTight()
+    view.rows = rows; rowsFit()
     verify(header('Alpha').visible)
     verify(!findChild(header('Alpha'), 'agents-models-total').visible)
   }
@@ -312,6 +308,68 @@ TestCase {
   function row(index) { return findChild(panel, 'arrange-rows').itemAt(index) }
   function part(index, name) { return findChild(row(index), 'arrange-' + name) }
   function order() { return panel.rows.map(function(item) { return item.id }).join('') }
+  function checkVisiblePageOrder(expected) {
+    view.arrangement = panelArrangement
+    settle()
+    compare(panel.rows.filter(function(item) { return !Arrange.isHidden(item, panelArrangement) })
+      .map(function(item) { return item.id }), expected)
+    var live = findChild(view, 'agents-live-card'), cards = findChild(view, 'agents-cards-repeater')
+    var drawn = live.visible ? [{id:'live', x:live.x, y:live.y}] : []
+    for (var i = 0; i < cards.count; i++) {
+      var item = cards.itemAt(i)
+      drawn.push({id:item.entry.id, x:item.x, y:item.y})
+    }
+    compare(drawn.sort(function(a, b) { return a.y - b.y || a.x - b.x }).map(function(item) { return item.id }), expected)
+  }
+  function test_page_and_panel_agree_with_a_hidden_layer_data() {
+    return [
+      {tag:'above, upper hidden', liveAt:0, hiddenLayer:0},
+      {tag:'between, upper hidden', liveAt:1, hiddenLayer:0},
+      {tag:'below, upper hidden', liveAt:2, hiddenLayer:0},
+      {tag:'above, lower hidden', liveAt:0, hiddenLayer:1},
+      {tag:'between, lower hidden', liveAt:1, hiddenLayer:1},
+      {tag:'below, lower hidden', liveAt:2, hiddenLayer:1}
+    ]
+  }
+  function test_page_and_panel_agree_with_a_hidden_layer(data) {
+    pageItems = view.arrangeItems
+    var layers = [[cardId('Alpha'), cardId('Beta'), cardId('Gamma')], [cardId('Delta')]]
+    var hidden = layers[data.hiddenLayer]
+    layers.splice(data.liveAt, 0, ['live'])
+    var savedOrder = [].concat.apply([], layers)
+    panelArrangement = {order:savedOrder, hidden:hidden}
+    openPanel(1280)
+    compare(panel.rows.map(function(item) { return item.id }), savedOrder)
+    var expected = savedOrder.filter(function(id) { return hidden.indexOf(id) < 0 })
+    checkVisiblePageOrder(expected)
+    var bar = savedOrder.indexOf('live'), visibleBar = expected.indexOf('live')
+    compare(part(bar, 'up').enabled, visibleBar > 0)
+    compare(part(bar, 'down').enabled, visibleBar < expected.length - 1)
+  }
+  function test_grouped_panel_arrows_and_drag() {
+    pageItems = view.arrangeItems
+    panelArrangement = {order:[cardId('Alpha'), cardId('Delta'), 'live', cardId('Beta'), cardId('Gamma')],
+      hidden:[cardId('Beta')]}
+    openPanel(1280)
+    var alpha = cardId('Alpha'), gamma = cardId('Gamma'), delta = cardId('Delta')
+    checkVisiblePageOrder([alpha, gamma, 'live', delta])
+    verify(!part(0, 'up').enabled && part(0, 'down').enabled)
+    verify(!part(1, 'up').enabled && !part(1, 'down').enabled)
+    verify(!part(2, 'down').enabled && !part(4, 'up').enabled)
+    mouseClick(part(0, 'down'))
+    checkVisiblePageOrder([gamma, alpha, 'live', delta])
+    mouseClick(part(3, 'up'))
+    checkVisiblePageOrder(['live', gamma, alpha, delta])
+    verify(!part(0, 'up').enabled)
+    mouseClick(part(0, 'down'))
+    checkVisiblePageOrder([gamma, alpha, 'live', delta])
+    var handle = part(3, 'handle').mapToItem(panel, 10, 10)
+    mousePress(panel, handle.x, handle.y)
+    mouseMove(panel, handle.x, handle.y + panel.rowHeight)
+    mouseRelease(panel, handle.x, handle.y + panel.rowHeight)
+    checkVisiblePageOrder([gamma, alpha, delta, 'live'])
+    verify(!part(4, 'down').enabled)
+  }
   function test_buttons_and_drag_agree_data() { return [{tag:'phone', size:412}, {tag:'desktop', size:1280}] }
   function test_buttons_and_drag_agree(data) {
     openPanel(data.size)
@@ -464,7 +522,7 @@ TestCase {
     compare(order(), 'acbde')
   }
   function test_two_changes_in_a_row_both_count() {
-    view.rows = modelRows(3, 10); packedTight()
+    view.rows = modelRows(3, 10); rowsFit()
     var alpha = header('Alpha'), beta = header('Beta')
     alpha.clicked(); beta.clicked()
     compare(view.arrangement.expanded, [cardId('Alpha'), cardId('Beta')])

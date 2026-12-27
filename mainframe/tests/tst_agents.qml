@@ -15,6 +15,7 @@ TestCase {
   AgentsView {
     id: view
     anchors.fill: parent
+    onSaveArrangement: function(saved) { arrangement = saved }
     ink: "white"; mutedInk: "gray"; accent: "blue"; warning: "yellow"; critical: "red"; cardColor: "black"; borderColor: "gray"; track: "gray"
   }
   function valueData(amount, hosts) {
@@ -27,6 +28,7 @@ TestCase {
     view.fleetLiveAgents = {total:0, reporting:0, hostsTotal:0, hosts:[], accounts:[]}
     view.cyberStyle = null
     view.expandedHosts = ({})
+    view.arrangement = ({})
     view.rows = []
     view.accountActivity = AccountActivity.build([], [], Date.now())
     view.valueData = valueData(0, [])
@@ -55,22 +57,11 @@ TestCase {
       incomplete:[], setup:[]}
   }
   function jevCard() {
-    var sections = findChild(view, 'agents-sections-repeater')
-    for (var i = 0; i < sections.count; i++) {
-      var section = sections.itemAt(i)
-      for (var j = 0; j < section.cardRepeater.count; j++) {
-        var card = section.cardRepeater.itemAt(j)
-        if (card.modelData.kind === 'jev') return card
-      }
-    }
-    return null
+    return agentCards().find(function(card) { return card.modelData.kind === 'jev' }) || null
   }
   function agentCards() {
-    var cards = [], sections = findChild(view, 'agents-sections-repeater')
-    for (var i = 0; i < sections.count; i++) {
-      var repeater = sections.itemAt(i).cardRepeater
-      for (var j = 0; j < repeater.count; j++) cards.push(repeater.itemAt(j))
-    }
+    var cards = [], repeater = findChild(view, 'agents-cards-repeater')
+    for (var i = 0; i < repeater.count; i++) cards.push(repeater.itemAt(i))
     return cards
   }
   function agentCard(name) {
@@ -112,7 +103,7 @@ TestCase {
     verify(warning.text.indexOf('expired ' + expiry + ' · old, read ' + oldReading.slice(0, 10)) > 0)
     view.rows = []
     tryVerify(function() { return agentCards().length === 2 && view.checkLayout() === 0 })
-    compare(view.sectionData.map(function(section) { return section.heading }).join(', '), 'Anthropic, OpenAI')
+    compare(agentCards().map(function(card) { return card.entry.subtitle }).join(', '), 'Anthropic, OpenAI')
     verify(!findChild(view, 'agents-empty').visible)
   }
   function creditTexts(name) {
@@ -315,36 +306,43 @@ TestCase {
   }
   function test_jev_absent_and_account_cards_unchanged() {
     view.rows = [{name:'Alpha account',category:'llm',provider:'claude'}, {name:'Beta account',category:'llm',provider:'codex'}]
-    var sections = findChild(view, 'agents-sections-repeater')
-    compare(sections.count, 2)
+    var cards = findChild(view, 'agents-cards-repeater')
+    compare(cards.count, 2)
     compare(jevCard(), null)
     view.jevData = {present:false}
-    compare(sections.count, 2)
+    compare(cards.count, 2)
     compare(jevCard(), null)
-    compare(sections.itemAt(0).cardRepeater.itemAt(0).rowIndex, 0)
-    compare(sections.itemAt(1).cardRepeater.itemAt(0).rowIndex, 1)
+    compare(cards.itemAt(0).rowIndex, 0)
+    compare(cards.itemAt(1).rowIndex, 1)
     view.jevData = jevSample()
-    compare(sections.count, 3)
+    compare(cards.count, 3)
     verify(jevCard() !== null)
-    compare(sections.itemAt(0).cardRepeater.itemAt(0).rowIndex, 0)
-    compare(sections.itemAt(1).cardRepeater.itemAt(0).rowIndex, 1)
+    compare(cards.itemAt(0).rowIndex, 0)
+    compare(cards.itemAt(1).rowIndex, 1)
     compare(jevCard().rowIndex, -1)
     view.jevData = null
-    compare(sections.count, 2)
+    compare(cards.count, 2)
     tryVerify(function() { return view.checkLayout() === 0 })
   }
   function test_paid_allowance_uses_existing_cards_and_only_capped_bars() {
     var now = Date.now()
     function row(name, provider, allowance) {
       allowance.fetched_at = now
-      return Agents.parse(JSON.stringify({name:name, provider:provider, updatedAt:new Date(now).toISOString(), paidAllowance:allowance}), name, now)
+      return Agents.parse(JSON.stringify({name:name, provider:provider, ready:false, updatedAt:new Date(now).toISOString(), paidAllowance:allowance}), name, now)
     }
+    var balance = {remaining:1234.5, currency:'credits'}
+    var service = {name:'Service', provider:'other', ready:true, limits:[], balance:balance}
+    var fresh = Agents.parse(JSON.stringify(Object.assign({}, service, {updatedAt:new Date(now).toISOString()})), 'service', now)
+    var old = Agents.parse(JSON.stringify(Object.assign({}, service, {name:'Other service'})), 'other-service', now)
     view.rows = [row('Account A', 'claude', {state:'cap_reached',spent_minor:1125,cap_minor:1000,exponent:2,currency:'USD'}),
-                 row('Account B', 'claude', {state:'off'}), row('Account C', 'codex', {state:'active',balance:'630.03125',stale:true})]
-    var sections = findChild(view, 'agents-sections-repeater')
-    var cards = sections.itemAt(0).cardRepeater
-    compare(cards.count, 2)
-    var capped = cards.itemAt(0), off = cards.itemAt(1), credits = sections.itemAt(1).cardRepeater.itemAt(0)
+                 row('Account B', 'claude', {state:'off'}), row('Account C', 'codex', {state:'active',balance:'630.03125',stale:true}), fresh, old]
+    var cards = agentCards()
+    compare(cards.length, 5)
+    compare(view.arranged.upperCount, 3)
+    compare(cards.slice(0, 3).map(function(card) { return card.modelData.name }), ['Account A', 'Account B', 'Account C'])
+    var capped = cards.find(function(card) { return card.modelData.name === 'Account A' })
+    var off = cards.find(function(card) { return card.modelData.name === 'Account B' })
+    var credits = cards.find(function(card) { return card.modelData.name === 'Account C' })
     compare(findChild(capped, 'agents-paid-allowance').text, 'Extra usage · $11.25 / $10.00 · Cap reached')
     verify(findChild(capped, 'agents-paid-meter').visible)
     compare(findChild(capped, 'agents-paid-meter').fraction, 1)
@@ -352,16 +350,21 @@ TestCase {
     verify(!findChild(off, 'agents-paid-meter').visible)
     compare(findChild(credits, 'agents-paid-allowance').text, 'Credits · 630.03 · Last known')
     verify(!findChild(credits, 'agents-paid-meter').visible)
+    var serviceLine = findChild(agentCard('Service'), 'agents-paid-allowance')
+    compare(serviceLine.text, 'Credits · 1234.50')
+    compare(serviceLine.color, view.ink)
+    var oldLine = findChild(agentCard('Other service'), 'agents-paid-allowance')
+    compare(oldLine.text, 'Credits · 1234.50 · Last known')
+    compare(oldLine.color, view.mutedInk)
   }
   function test_jev_card_content_and_layout() {
     view.rows = []
     verify(findChild(view, 'agents-empty').visible)
     view.jevData = jevSample()
-    var section = findChild(view, 'agents-sections-repeater').itemAt(0)
-    compare(section.modelData.heading, 'Other')
-    compare(section.cardRepeater.count, 1)
     var card = jevCard()
     verify(card !== null)
+    compare(card.headingItem.text, 'Other')
+    compare(agentCards().length, 1)
     compare(card.modelData.name, 'Jev')
     compare(card.modelData.tier, 'decisions')
     compare(card.modelData.age, 'Updated 2 min ago')
@@ -628,6 +631,44 @@ TestCase {
       }
     }
   }
+  function test_activity_tooltip_bounds_after_resize() {
+    var now = Date.parse('2026-11-28T12:00:00Z')
+    var days = Array.from({length:7}, function(_, i) {
+      return {date:'2026-11-' + (22 + i), count:i + 1, tokens:i + 1}
+    })
+    var key = 'codex:dir:0123456789abcdef', buckets = {}
+    days.forEach(function(day) { buckets[day.date + 'T12'] = {[key]:{input:day.tokens}} })
+    var gemini = {id:'gemini-team-premium', provider:'google', geminiUsage:{schema:1,
+      generated_at:new Date(now).toISOString(), timezone:'Europe/Amsterdam', days:days, partial:false, missing:[]}}
+    view.rows = [
+      {name:'Plain', provider:'claude', showLocalStats:true, activity:days},
+      {name:'Fleet', provider:'codex', accountKeys:[key]},
+      Agents.parse(JSON.stringify(gemini), gemini.id + '.json', now)
+    ]
+    view.geminiClock = now
+    view.accountActivity = AccountActivity.build([{host:'Local', local:true,
+      usage:{accounts:buckets, scanned_at:new Date(now).toISOString()}}], view.rows, now)
+    var cards = [agentCard('Plain'), agentCard('Fleet'), agentCard('Gemini')]
+    for (var width of [332, 412, 1100, 1748]) {
+      testCase.width = width
+      tryVerify(function() { return view.flick.width === width && view.checkLayout() === 0 })
+      wait(0)
+      cards.forEach(function(card) {
+        var body = findChild(card, 'agents-card-body')
+        var bars = findChild(card, 'agents-activity-repeater')
+        compare(bars.count, days.length)
+        for (var i = 0; i < bars.count; i++) {
+          var bar = bars.itemAt(i)
+          verify(findChild(bar, 'agents-activity-bar').visible)
+          var tip = findChild(bar, 'agents-activity-tooltip').parent
+          var pos = tip.mapToItem(body, 0, 0)
+          var label = card.modelData.name + ' bar ' + i + ' at ' + width + ' px'
+          verify(pos.x >= -0.01 && pos.x + tip.width <= body.width + 0.01, label)
+          verify(pos.y >= -0.01 && pos.y + tip.height <= body.height + 0.01, label)
+        }
+      })
+    }
+  }
   function test_live_card() {
     compare(view.checkLayout(), 0)
     view.rows = [{name:'Agent', category:'llm'}]
@@ -652,17 +693,20 @@ TestCase {
     var host = {host:'A long reporting machine name that must fit inside this card', count:1, cap:2, over:false, headless:1, providers:[{provider:'codex', count:1}], sessions:[], status:'reporting'}
     var unavailable = function(name) { return {host:name, status:'not reporting'} }
     view.fleetLiveAgents = {total:1, reporting:1, hostsTotal:4, providers:[{provider:'codex', count:1}], hosts:[host, unavailable('Host A'), unavailable('Host B'), unavailable('Host C')], accounts:[{label:'An unusually long account label that must wrap inside the card', count:1}]}
-    tryVerify(function() { return live.width === card.width && live.width < view.flick.width && view.checkLayout() === 0 })
+    tryVerify(function() { return live.width === view.flick.width && view.checkLayout() === 0 })
     compare(findChild(view, 'agents-live-hosts').count, 1)
     compare(missing.text, 'Not reporting: Host\u00a0A · Host\u00a0B · Host\u00a0C')
     verify(missing.visible)
     verify(!findChild(view, 'agents-live-providers').visible)
+    var hostRow = findChild(view, 'agents-live-hosts').itemAt(0)
+    var hostProviders = findChild(hostRow, 'agents-live-host-providers')
+    verify(hostProviders.visible)
+    compare(hostProviders.text, 'codex\u00a01')
     compare(findChild(view, 'agents-live-reporting').text, '1/4 reporting')
     var livePosition = live.mapToItem(view.flick.contentItem, 0, 0)
     var cardPosition = card.mapToItem(view.flick.contentItem, 0, 0)
-    verify(Math.abs(livePosition.y - cardPosition.y) <= 1 ||
-           (cardPosition.y >= livePosition.y && cardPosition.y <= livePosition.y + live.height))
-    verify(livePosition.x + live.width <= cardPosition.x + 1)
+    compare(cardPosition.x, livePosition.x)
+    verify(cardPosition.y >= livePosition.y + live.height)
     testCase.width = 350
     tryVerify(function() { return live.width === view.flick.width && card.width === live.width && view.checkLayout() === 0 })
     compare(live.mapToItem(view.flick.contentItem, 0, 0).y, 0)
@@ -686,14 +730,14 @@ TestCase {
     view.fleetLiveAgents = {total:1, truncated:true, reporting:2, hostsTotal:3, providers:providers, hosts:[host, Object.assign({}, host, {host:'other'}), {host:'A long missing host name ' + 'm'.repeat(100), status:'not reporting'}], accounts:[{label:session.account, count:1}]}
     var live = findChild(view, 'agents-live-card')
     var rows = findChild(view, 'agents-live-hosts')
-    var line = findChild(rows.itemAt(0), 'agents-live-host-row')
+    var line = rows.itemAt(0)
     tryVerify(function() { return view.checkLayout() === 0 && line.width > 0 })
     verify(findChild(view, 'agents-live-providers').visible)
     compare(findChild(view, 'agents-live-reporting').text, '2/3 reporting')
     compare(findChild(rows.itemAt(0), 'agents-live-host-count').color, view.critical)
     var oldHeight = live.height
     var oldContentHeight = view.flick.contentHeight
-    mouseClick(line, 5, 5)
+    mouseClick(line, 5, line.height - 2)
     tryVerify(function() { return findChild(rows.itemAt(0), 'agents-live-session') !== null && live.height > oldHeight && view.flick.contentHeight > oldContentHeight && view.checkLayout() === 0 })
     var detail = findChild(rows.itemAt(0), 'agents-live-session')
     verify(detail.text.indexOf('codex · ') === 0 && detail.text.indexOf('headless · 1 MB') >= 0)
@@ -712,13 +756,13 @@ TestCase {
     verifyTextGeometry(live)
   }
   function test_live_host_rows_and_word_wrapping() {
-    testCase.width = 1600
+    testCase.width = 412
     var providers = [{provider:'claude', count:13}, {provider:'codex', count:1}, {provider:'grok', count:1}, {provider:'another-provider', count:2}, {provider:'one more provider', count:3}]
-    var host = {host:'this machine', count:17, cap:20, over:false, headless:0, providers:providers, sessions:[], status:'reporting'}
+    var host = {host:'host', count:17, cap:20, over:false, headless:0, providers:providers, sessions:[], status:'reporting'}
     view.fleetLiveAgents = {total:17, reporting:2, hostsTotal:3, providers:providers, hosts:[host, Object.assign({}, host, {host:'another machine'}), {host:'A machine that is not reporting', status:'not reporting'}], accounts:[{label:'first account',count:13}, {label:'second account on this machine',count:1}]}
     var live = findChild(view, 'agents-live-card')
     var rows = findChild(view, 'agents-live-hosts')
-    var row = findChild(rows.itemAt(0), 'agents-live-host-row')
+    var row = rows.itemAt(0)
     var name = findChild(rows.itemAt(0), 'agents-live-host-name')
     var count = findChild(rows.itemAt(0), 'agents-live-host-count')
     var hostProviders = findChild(rows.itemAt(0), 'agents-live-host-providers')
@@ -729,11 +773,15 @@ TestCase {
     compare(count.text, '17 / 20')
     compare(count.color, findChild(view, 'agents-live-total').color)
     verify(count.font.bold)
-    verify(Math.abs(count.x + count.width - row.width) < 1)
-    verify(name.x + name.width <= count.x)
-    verify(hostProviders.y >= row.y + row.height)
+    compare(name.mapToItem(row, 0, 0).x, 12)
+    compare(count.mapToItem(row, count.width, 0).x, row.width - 12)
+    compare(fleetProviders.parent.mapToItem(live, 0, 0).x, 12)
+    compare(missing.mapToItem(live, 0, 0).x, 12)
+    compare(accounts.mapToItem(live, 0, 0).x, 12)
+    verify(name.x + name.width <= count.x && count.font.pixelSize === 20)
+    verify(hostProviders.y >= count.mapToItem(row, 0, count.height).y)
     compare(hostProviders.color, view.mutedInk)
-    verify(hostProviders.x + hostProviders.width <= live.width - 12)
+    verify(hostProviders.x + hostProviders.width <= row.width)
     compare(hostProviders.text, 'claude\u00a013 · codex\u00a01 · grok\u00a01 · another-provider\u00a02 · one\u00a0more\u00a0provider\u00a03')
     compare(fleetProviders.text, hostProviders.text)
     compare(accounts.text, 'first\u00a0account\u00a013 · second\u00a0account\u00a0on\u00a0this\u00a0machine\u00a01')
@@ -757,41 +805,20 @@ TestCase {
     compare(fleetProviders.wrapMode, Text.Wrap)
   }
   function test_live_cyber_style() {
-    var style = Qt.createQmlObject('import QtQuick; QtObject { property bool hudFrames: true; property bool displayFont: true; property string fontFamily: "monospace" }', testCase)
+    var style = Qt.createQmlObject('import QtQuick; QtObject { property bool hudFrames: true; property bool displayFont: true; property string fontFamily: "serif"; property bool segmentedMeters: false; property bool neonGlow: false }', testCase)
     view.cyberStyle = style
     view.rows = [{name:'Agent', category:'llm'}]
     view.fleetLiveAgents = {total:1, reporting:1, hostsTotal:1, hosts:[{host:'host', count:1, cap:null, over:false, headless:0, providers:[{provider:'codex',count:1}], sessions:[], status:'reporting'}], accounts:[]}
     var live = findChild(view, 'agents-live-card')
     tryVerify(function() { return findChild(live, 'cyber-hud-loader').active && live.height === live.contentHeight && view.checkLayout() === 0 })
+    compare(findChild(live, 'agents-live-host-name').font.family, style.fontFamily)
+    compare(findChild(live, 'agents-live-host-count').font.family, style.fontFamily)
     view.cyberStyle = null
     tryVerify(function() { return !findChild(live, 'cyber-hud-loader').active })
     style.destroy()
   }
-  function test_live_leaves_columns_for_usage() {
-    testCase.width = 1600
-    var rows = []
-    for (var i = 0; i < 5; i++) rows.push({name:'Agent ' + i, category:'llm'})
-    view.rows = rows
-    tryVerify(function() { return view.packed.columns === 4 && view.packed.blocks.length === 2 && view.checkLayout() === 0 })
-    var live = view.packed.blocks[0].cards[0]
-    var usage = view.packed.blocks[1].cards[0]
-    verify(usage.x > live.x)
-    verify(usage.y >= live.y && usage.y < live.y + live.height)
-  }
-  function test_live_two_column_packing() {
-    testCase.width = 900
-    var rows = []
-    for (var i = 0; i < 6; i++) rows.push({name:'Agent ' + i, category:'llm'})
-    view.rows = rows
-    tryVerify(function() { return view.packed.columns === 2 && view.packed.blocks.length === 2 && view.checkLayout() === 0 })
-    var cards = view.packed.blocks[1].cards
-    verify(cards.some(function(card) { return card.x === 0 }))
-    verify(cards.some(function(card) { return card.x > 0 }))
-    var height = cards[0].height
-    verify(cards.every(function(card) { return card.height === height }))
-    verify(Math.max.apply(null, cards.map(function(card) { return card.y + card.height })) <= 4 * (height + 10) + 30)
-  }
   function test_host_expansion_survives_refresh_and_missing_host() {
+    failOnWarning(/TypeError/)
     var session = {provider:'codex', account:'account', project:'project'}
     function entry(name, valid) {
       return {host:name, live:valid ? {supported:true, sessions:[session]} : null, receivedMs:1000}
@@ -802,8 +829,8 @@ TestCase {
     refresh(true, true, true)
     var rows = findChild(view, 'agents-live-hosts')
     compare(rows.count, view.fleetLiveAgents.reporting)
-    var row = findChild(rows.itemAt(1), 'agents-live-host-row')
-    tryVerify(function() { return row.width > 0 && rows.itemAt(1).y >= rows.itemAt(0).y + rows.itemAt(0).height && view.checkLayout() === 0 })
+    var row = rows.itemAt(1)
+    tryVerify(function() { return row.width > 0 && rows.itemAt(1).y === rows.itemAt(0).y && rows.itemAt(1).x > rows.itemAt(0).x && view.checkLayout() === 0 })
     mouseClick(row, 5, 5)
     tryVerify(function() { return rows.itemAt(1).expanded && findChild(rows.itemAt(1), 'agents-live-session') !== null })
     refresh(true, true, true)
@@ -818,6 +845,15 @@ TestCase {
     tryVerify(function() { return rows.itemAt(0).expanded && findChild(rows.itemAt(0), 'agents-live-session') !== null })
     verify(!rows.itemAt(1).expanded)
     tryVerify(function() { return view.checkLayout() === 0 })
+    var fleet = view.fleetLiveAgents
+    view.fleetLiveAgents = Object.assign({}, fleet, {hosts:fleet.hosts.map(function(host) {
+      return host.host === 'second' ? Object.assign({}, host, {sessions:[]}) : host
+    })})
+    tryVerify(function() { return findChild(rows.itemAt(0), 'agents-live-session') === null })
+    view.fleetLiveAgents = fleet
+    tryVerify(function() { return findChild(rows.itemAt(0), 'agents-live-session') !== null })
+    view.fleetLiveAgents = Object.assign({}, fleet, {hosts:[]})
+    compare(rows.count, 0)
   }
   function test_duplicate_account_labels() {
     view.fleetLiveAgents = {total:4, reporting:1, hostsTotal:1, hosts:[], accounts:[
@@ -845,11 +881,12 @@ TestCase {
     view.valueData = {totals:{today:12,seven:65,thirty:240}, providers:{claude:{today:8,seven:42,thirty:150},codex:{today:4,seven:23,thirty:90}}, hosts:[{host:'dawn',totals:{today:12,seven:65,thirty:240}}], unpriced:[], unpricedTokens:{}, partial:false, excluded:0}
     compare(view.checkLayout(), 0)
     view.rows = rows
-    var sections = findChild(view, 'agents-sections-repeater')
+    var cards = findChild(view, 'agents-cards-repeater')
     var valueCard = findChild(view, 'agents-value-card')
-    compare(sections.count, 5)
+    compare(cards.count, rows.length)
     tryVerify(function() {
-      return view.packed.blocks.length === 6 && view.packed.height > 0 && valueCard.y === view.packed.height + 10 && view.checkLayout() === 0
+      var last = cards.itemAt(cards.count - 1)
+      return valueCard.y === last.y + last.height + 10 && view.checkLayout() === 0
     })
     compare(view.checkLayout(), 0)
     verify(view.flick.contentHeight > view.flick.height)
@@ -885,43 +922,315 @@ TestCase {
     tryCompare(repeater, 'count', 4)
     compare(repeater.itemAt(3).text, 'Host A  ' + note + ' · $1.00  /  $1.00  /  $1.00')
   }
-  function test_provider_sections_share_space() {
-    testCase.width = 1750
-    var rows = []
-    for (var i = 0; i < 6; i++) rows.push({name:'Claude ' + i, provider:'claude', age:''})
-    rows.push({name:'Codex', provider:'codex', age:''})
-    rows.push({name:'Gemini', provider:'gemini', age:''})
-    view.rows = rows
-    tryVerify(function() { return view.packed.columns === 5 && view.packed.blocks.length === 4 && view.checkLayout() === 0 })
-    var video = view.packed.blocks[2].cards[0]
-    var voice = view.packed.blocks[3].cards[0]
-    verify(video.x !== voice.x)
-    verify(Math.abs(video.y - voice.y) <= 1)
+  function test_machine_bar_and_card_layers_at_multiple_widths() {
+    var names = ['this machine', 'Host B', 'Host A', 'Host C']
+    var sessions = [{provider:'claude', project:'A project name that wraps inside its machine cell', interactive:false}]
+    view.fleetLiveAgents = LiveAgents.summarize(names.map(function(name) {
+      return {host:name, cap:2, live:{supported:true, sessions:sessions}, receivedMs:1000}
+    }).concat({host:'Host D', live:null}), [], 1000)
+    view.rows = [
+      {name:'Claude A', provider:'claude', models:[{name:'first', input:4}, {name:'second', input:7}]},
+      {name:'Claude B', provider:'claude'}, {name:'Codex', provider:'codex'}, {name:'Gemini', provider:'gemini'},
+      {name:'Grok A', provider:'grok'}, {name:'Grok B', provider:'grok'}, {name:'Grok C', provider:'grok'},
+      {name:'ElevenLabs'}, {name:'Higgsfield'}, {name:'Other'},
+    ]
+    var bar = findChild(view, 'agents-live-card'), hosts = findChild(bar, 'agents-live-hosts')
+    var cards = agentCards(), upper = cards.slice(0, 4), lower = cards.slice(4)
+    compare(upper.map(function(card) { return card.modelData.name }), ['Claude A', 'Claude B', 'Codex', 'Gemini'])
+    compare(hosts.count, 4)
+    compare(findChild(bar, 'agents-live-reporting').text, '4/5 reporting')
+    for (var i = 0; i < hosts.count; i++) compare(hosts.itemAt(i).modelData.host, names[i])
+    var widths = [412, 700, 1100, 1400, 1548, 1748, 2508]
+    widths.forEach(function(width) {
+      testCase.width = width
+      tryVerify(function() { return bar.width === width && view.checkLayout() === 0 })
+      compare(bar.y, 0)
+      verify(upper[0].y > bar.height)
+      verify(lower[0].y > upper[3].y + upper[3].height)
+      compare(findChild(view, 'agents-value-card').y, lower[5].y + lower[5].height + 10)
+      if (width >= 1400) {
+        verify(upper.every(function(card) {
+          return card.y === upper[0].y && Math.abs(card.width - upper[0].width) <= 1 && card.height === upper[0].height
+        }))
+        compare(upper[0].headingItem.y, upper[2].headingItem.y)
+      }
+      if (width === 412) {
+        compare(hosts.itemAt(0).y, hosts.itemAt(1).y)
+        verify(hosts.itemAt(2).y > hosts.itemAt(0).y)
+        compare(hosts.itemAt(2).y, hosts.itemAt(3).y)
+        verify(cards.every(function(card) { return card.width === width }))
+      }
+      if (width === 1748) {
+        upper.forEach(function(card, index) {
+          var host = hosts.itemAt(index)
+          compare(host.mapToItem(bar, 0, 0).x, card.x)
+          compare(host.width, card.width)
+        })
+      }
+      compare(upper[0].showHeading, true)
+      compare(upper[1].showHeading, false)
+      compare(upper[2].showHeading, true)
+      compare(lower[0].showHeading, true)
+      compare(lower[1].showHeading, false)
+      compare(lower[2].showHeading, width !== 412 && lower[2].y !== lower[1].y)
+      compare(lower[3].showHeading, true)
+      var oldBar = bar.height, oldCard = upper[0].height
+      view.toggleHost(names[0])
+      view.toggleModelLists()
+      tryVerify(function() {
+        return bar.height > oldBar && upper[0].height > oldCard && view.checkLayout() === 0
+      })
+      verify(findChild(hosts.itemAt(0), 'agents-live-session') !== null)
+      verify(findChild(hosts.itemAt(1), 'agents-live-session') === null)
+      if (width >= 1400) compare(upper[3].height, upper[0].height)
+      view.toggleHost(names[0])
+      view.toggleModelLists()
+      tryVerify(function() { return bar.height === oldBar && upper[0].height === oldCard && view.checkLayout() === 0 })
+    })
   }
-  function test_band_heading_and_card_alignment() {
-    testCase.width = 1600
-    view.rows = [{name:'First', provider:'claude'}, {name:'Second', provider:'gemini'}]
-    tryVerify(function() { return view.packed.columns === 4 && view.packed.blocks.length === 3 && view.checkLayout() === 0 })
-    var sections = findChild(view, 'agents-sections-repeater')
-    var first = sections.itemAt(0), second = sections.itemAt(1)
-    var live = findChild(view, 'agents-live-card')
-    var firstCard = first.cardRepeater.itemAt(0), secondCard = second.cardRepeater.itemAt(0)
-    compare(first.headingItem.mapToItem(view.flick.contentItem, 0, 0).y, second.headingItem.mapToItem(view.flick.contentItem, 0, 0).y)
-    compare(firstCard.mapToItem(view.flick.contentItem, 0, 0).y, secondCard.mapToItem(view.flick.contentItem, 0, 0).y)
-    compare(live.mapToItem(view.flick.contentItem, 0, 0).y, firstCard.mapToItem(view.flick.contentItem, 0, 0).y)
-    compare(view.checkLayout(), 0)
+  function test_machine_bar_phone_sizes() {
+    var hosts = findChild(view, 'agents-live-hosts')
+    var widths = [330, 332, 384], counts = [2, 4]
+    widths.forEach(function(width) {
+      testCase.width = width
+      counts.forEach(function(count) {
+        var reporting = Array.from({length:count}, function(_, index) {
+          return {host:'Shared machine name with a long common prefix ' + index, count:12, cap:20, status:'reporting'}
+        })
+        view.fleetLiveAgents = {total:12 * count, reporting:count, hostsTotal:count, hosts:reporting}
+        tryVerify(function() { return view.flick.width === width && hosts.count === count && view.checkLayout() === 0 })
+        for (var index = 0; index < count; index += 2) {
+          var left = hosts.itemAt(index), right = hosts.itemAt(index + 1)
+          compare(left.x, 0)
+          compare(left.y, right.y)
+          compare(left.width, (width - 10) / 2)
+          compare(right.x + right.width, width)
+          verify(left.height >= 44 && right.height >= 44)
+          if (width === 330) {
+            var name = findChild(left, 'agents-live-host-name'), other = findChild(right, 'agents-live-host-name')
+            var number = findChild(left, 'agents-live-host-count')
+            compare(left.width, 160)
+            verify(!name.truncated && !other.truncated && name.text.endsWith(String(index)) && other.text.endsWith(String(index + 1)))
+            compare(number.text, '12 / 20')
+            verify(!number.truncated && number.y >= name.y + name.height)
+          }
+          if (index) verify(left.y > hosts.itemAt(0).y)
+          var divider = findChild(right, 'agents-live-host-divider')
+          verify(divider.visible)
+          compare(right.x + divider.x + divider.width / 2, left.width + 5)
+          verify(!findChild(left, 'agents-live-host-divider').visible)
+        }
+      })
+    })
+    var cell = hosts.itemAt(1)
+    mouseClick(cell, cell.width - 1, 43)
+    tryVerify(function() { return cell.expanded })
   }
-  function test_packing_updates_after_content_and_width_change() {
+  function geometryProblem(hostCount, upperCount, lowerCount, columns, liveAt) {
+    var area = view.flick.contentItem, width = view.width
+    var bar = findChild(view, 'agents-live-card'), hosts = findChild(bar, 'agents-live-hosts')
+    var value = findChild(view, 'agents-value-card'), cards = agentCards()
+    if (hosts.count !== hostCount || cards.length !== upperCount + lowerCount) return 'wrong item count'
+    function box(item) {
+      var first = item.mapToItem(area, 0, 0), last = item.mapToItem(area, item.width, item.height)
+      return {x:first.x, y:first.y, right:last.x, bottom:last.y, name:item.objectName || item.toString()}
+    }
+    function contains(outer, inner) {
+      return inner.x >= outer.x - 1 && inner.y >= outer.y - 1 &&
+        inner.right <= outer.right + 1 && inner.bottom <= outer.bottom + 1
+    }
+    function inspect(item, bounds, skip) {
+      if (!item.visible || item === skip || (item.width === 0 && item.height === 0)) return ''
+      if (!contains(bounds, box(item))) return (item.objectName || item.toString()) + ' exceeds ' + bounds.name
+      if (typeof item.paintedWidth === 'number' &&
+          (item.paintedWidth > item.width + 1 || item.paintedHeight > item.height + 1)) return 'text exceeds its box: ' + item.text
+      for (var i = 0; i < item.children.length; i++) {
+        var problem = inspect(item.children[i], bounds, skip)
+        if (problem) return problem
+      }
+      return ''
+    }
+    function overlaps(boxes) {
+      for (var i = 0; i < boxes.length; i++) {
+        for (var j = i + 1; j < boxes.length; j++) {
+          var a = boxes[i], b = boxes[j]
+          if (a.x < b.right - 0.01 && b.x < a.right - 0.01 && a.y < b.bottom - 0.01 && b.y < a.bottom - 0.01)
+            return a.name + ' overlaps ' + b.name
+        }
+      }
+      return ''
+    }
+    function rows(boxes, capacity) {
+      if (!boxes.length) return ''
+      var lengths = Array(Math.ceil(boxes.length / capacity)).fill(0)
+      boxes.forEach(function(_, i) { lengths[i % lengths.length]++ })
+      var start = 0, bottom = -1
+      for (var i = 0; i < lengths.length; i++) {
+        var row = boxes.slice(start, start + lengths[i])
+        if (Math.abs(row[0].x) > 1 || Math.abs(row[row.length - 1].right - width) > 1 || row[0].y <= bottom)
+          return row[0].name + ' does not fill its expected row'
+        for (var j = 0; j < row.length; j++) {
+          if (j && row[j].x <= row[j - 1].right) return row[j].name + ' is out of row order'
+          for (var k = j + 1; k < row.length; k++) {
+            if (Math.abs(row[j].y - row[k].y) > 1 ||
+                Math.abs((row[j].bottom - row[j].y) - (row[k].bottom - row[k].y)) > 1 ||
+                Math.abs((row[j].right - row[j].x) - (row[k].right - row[k].x)) > 1)
+              return row[j].name + ' is out of alignment'
+          }
+        }
+        bottom = Math.max.apply(null, row.map(function(item) { return item.bottom }))
+        start += row.length
+      }
+      return ''
+    }
+    if (bar.visible !== (liveAt >= 0)) return 'wrong bar visibility'
+    var valueBox = box(value)
+    if (!value.visible || valueBox.x !== 0 || valueBox.right !== width) return 'value card is out of position'
+    var problem = inspect(value, valueBox)
+    if (problem) return problem
+    var machines = [], cardBoxes = [], layers = [[], []]
+    var barBox = bar.visible ? box(bar) : null
+    if (barBox) {
+      if (barBox.x !== 0 || barBox.right !== width) return 'bar does not fill the page width'
+      problem = inspect(bar, barBox)
+      if (problem) return problem
+      for (var hostIndex = 0; hostIndex < hostCount; hostIndex++) {
+        var host = hosts.itemAt(hostIndex), hostBox = box(host)
+        if (!contains(barBox, hostBox)) return 'machine is outside the bar'
+        problem = inspect(host, hostBox, findChild(host, 'agents-live-host-divider'))
+        if (problem) return problem
+        machines.push(hostBox)
+      }
+    }
+    for (var cardIndex = 0; cardIndex < cards.length; cardIndex++) {
+      var card = cards[cardIndex], cardBox = box(card), heading = card.headingItem
+      var cardLayer = layers[cardIndex < upperCount ? 0 : 1]
+      problem = inspect(card, cardBox, heading)
+      if (problem) return problem
+      if (heading.visible) {
+        var headingBox = box(heading)
+        if (headingBox.bottom >= cardBox.y ||
+            headingBox.x !== cardBox.x || headingBox.right !== cardBox.right) return 'provider heading is out of position'
+        problem = inspect(heading, headingBox)
+        if (problem) return problem
+        cardLayer.push(headingBox)
+      }
+      cardBoxes.push(cardBox)
+      cardLayer.push(cardBox)
+    }
+    if (barBox) layers.splice(liveAt, 0, [barBox])
+    layers.push([valueBox])
+    var nextTop = 0
+    for (var i = 0; i < layers.length; i++) {
+      var layer = layers[i]
+      if (!layer.length) continue
+      var top = Math.min.apply(null, layer.map(function(item) { return item.y }))
+      if (Math.abs(top - nextTop) > 1) return layer[0].name + ' is out of position'
+      nextTop = Math.max.apply(null, layer.map(function(item) { return item.bottom })) + 10
+    }
+    return overlaps([].concat.apply([], layers)) || overlaps(machines) || rows(machines, columns[0]) ||
+      rows(cardBoxes.slice(0, upperCount), columns[1]) || rows(cardBoxes.slice(upperCount), columns[2])
+  }
+  function verifyGeometry(hostCount, upperCount, lowerCount, columns, liveAt, label) {
+    var problem
+    for (var i = 0; i < 10; i++) {
+      wait(1)
+      problem = geometryProblem(hostCount, upperCount, lowerCount, columns, liveAt)
+      if (!problem) break
+    }
+    compare(problem, '', label)
+  }
+  function test_independent_bar_and_card_geometry() {
+    var hostPrefix = 'Shared machine name with a long common prefix '
+    var longName = 'A long agent name that fills the card and must stay in its slot'
+    var session = {provider:'codex', account:'A long session account', project:'project'.repeat(12), interactive:false}
+    var machines = Array.from({length:8}, function(_, i) {
+      return {host:hostPrefix + (i + 1), status:'reporting', count:12, cap:20, headless:1,
+        providers:[{provider:'codex', count:12}], sessions:[session]}
+    })
+    var reports = ['claude', 'grok', 'codex', 'other', 'gemini', 'other', 'claude', 'grok'].map(function(provider, i) {
+      return {id:'agent-' + i, provider:provider, name:longName + ' ' + i,
+        stale:i === 0, showLocalStats:true, prompts:999900, sessions:999900, tokens:999900000,
+        activity:[{date:'2026-01-01', count:2}], accountKeysStatus:'no-identity',
+        models:i === 0 ? [{name:longName, total:4}, {name:'second model', total:7}] : []}
+    })
+    var cardCounts = [[0, 0], [1, 1], [4, 2], [5, 3], [8, 4]]
+    var hostCounts = [0, 1, 2, 3, 5, 8]
+    var layouts = [[332, 2, 1, 1], [412, 2, 1, 1], [830, 4, 2, 3], [1100, 6, 3, 3], [1748, 10, 5, 6], [2600, 15, 7, 9]]
+    view.valueData = valueData(1000, [{name:hostPrefix + 'with cached usage', totals:{today:1000,seven:1000,thirty:1000}}])
+    view.toggleHost(machines[0].host)
+    cardCounts.forEach(function(counts) {
+      var count = counts[0], upper = counts[1]
+      view.rows = reports.slice(0, count)
+      if (count && !view.arrangement.expanded) view.toggleModelLists()
+      hostCounts.forEach(function(hostCount) {
+        view.fleetLiveAgents = {total:12 * hostCount, reporting:hostCount, hostsTotal:hostCount, hosts:machines.slice(0, hostCount)}
+        layouts.forEach(function(layout) {
+          testCase.width = layout[0]
+          verifyGeometry(hostCount, upper, count - upper, layout.slice(1), 0,
+            layout[0] + ' px, ' + hostCount + ' machines, ' + count + ' cards')
+          if (layout[0] === 332 && hostCount === 2 && count === 1) {
+            var hosts = findChild(view, 'agents-live-hosts'), card = agentCards()[0]
+            verify(findChild(hosts.itemAt(0), 'agents-live-session').visible)
+            compare(findChild(card, 'agents-models-repeater').count, 2)
+            compare(card.opacity, 1)
+            compare(findChild(card, 'agents-card-body').opacity, 0.55)
+            verify(card.headingItem.visible && card.headingItem.opacity === 1)
+            var labels = ['agents-local-stats', 'agents-activity-label']
+            labels.forEach(function(id) {
+              var label = findChild(card, id)
+              verify(label.visible && label.lineCount > 1 && !label.truncated)
+            })
+          }
+        })
+      })
+    })
+  }
+  function test_independent_geometry_at_other_bar_positions_data() {
+    var cases = []
+    for (var width of [412, 1748]) {
+      var columns = width === 412 ? [2, 1, 1] : [10, 5, 6]
+      cases.push({tag:width + ' px, between', width:width, columns:columns, liveAt:1},
+        {tag:width + ' px, below', width:width, columns:columns, liveAt:2},
+        {tag:width + ' px, hidden', width:width, columns:columns, liveAt:-1})
+    }
+    return cases
+  }
+  function test_independent_geometry_at_other_bar_positions(data) {
+    testCase.width = data.width
+    view.rows = [
+      {name:'Alpha', provider:'claude'}, {name:'Beta', provider:'codex'},
+      {name:'Gamma', provider:'grok'}, {name:'Delta', provider:'other'}
+    ]
+    view.fleetLiveAgents = {total:2, reporting:2, hostsTotal:2, hosts:[
+      {host:'Host A', status:'reporting', count:1}, {host:'Host B', status:'reporting', count:1}
+    ]}
+    var order = view.arrangeItems.slice(1).map(function(item) { return item.id })
+    order.splice(data.liveAt === 2 ? order.length : 2, 0, 'live')
+    view.arrangement = {order:order, hidden:data.liveAt < 0 ? ['live'] : []}
+    verifyGeometry(2, 2, 2, data.columns, data.liveAt, data.tag)
+  }
+  function test_layout_updates_after_content_and_width_change() {
     testCase.width = 900
     view.rows = [{name:'Agent', category:'other', age:'', limits:[]}]
-    var section = findChild(view, 'agents-sections-repeater').itemAt(0)
-    var card = findChild(section, 'agents-cards-repeater').itemAt(0)
-    tryVerify(function() { return view.packed.blocks.length === 2 && card.height === card.contentHeight })
+    var card = agentCard('Agent')
+    tryVerify(function() { return card.height === card.contentHeight && view.checkLayout() === 0 })
     var oldHeight = card.height
     view.rows = [{name:'Agent', category:'other', age:'', limits:[{label:'Limit', percent:50}]}]
     tryVerify(function() { return card.height > oldHeight && card.height === card.contentHeight && view.checkLayout() === 0 })
     testCase.width = 350
-    tryVerify(function() { return view.packed.columns === 1 && card.width === view.flick.width && view.checkLayout() === 0 })
+    tryVerify(function() { return card.width === view.flick.width && view.checkLayout() === 0 })
+  }
+  function test_check_layout_counts_heading_overlap_and_overflow() {
+    view.rows = [{name:'First', provider:'claude'}, {name:'Second', provider:'codex'}]
+    var first = agentCard('First'), second = agentCard('Second')
+    tryVerify(function() { return first.headingItem.visible && second.headingItem.visible && view.checkLayout() === 0 })
+    first.headingItem.x = second.x - first.x
+    compare(view.checkLayout(), 1)
+    first.headingItem.x += 1
+    compare(view.checkLayout(), 2)
+    first.headingItem.x = 0
+    compare(view.checkLayout(), 0)
   }
   function test_value_card_marks_minimum_and_missing_prices() {
     var totals = findChild(view, 'agents-value-totals-repeater')
@@ -1042,7 +1351,7 @@ TestCase {
     var rows = [{name:'A',category:'llm',provider:'claude',accountKeys:[a],showLocalStats:true,activity:[{count:5}]}, {name:'B',category:'llm',provider:'claude',showLocalStats:true,activity:[{count:2}]}, {name:'C',category:'llm',provider:'codex',accountKeys:[x],showLocalStats:true,activity:[]}]
     var accounts = {}; accounts[b] = {input:1}; accounts[x] = {input:2}
     view.rows = rows
-    compare(view.sectionData[0].cards[0], rows[0])
+    compare(agentCards()[0].modelData, rows[0])
     view.accountActivity = AccountActivity.build([{host:'Day',local:true,usage:{accounts:{'2026-11-28T12':accounts},scanned_at:new Date(now).toISOString()}}], rows, now)
     var repeater = findChild(view, 'agents-cards-repeater')
     compare(findChild(repeater.itemAt(0), 'agents-activity-label').text, 'TOKENS · 1 DAYS (UTC) · THIS MACHINE ONLY')
@@ -1255,7 +1564,7 @@ TestCase {
     compare(limits.count, 0)
     compare(models.count, 0)
     view.rows = []
-    compare(findChild(view, 'agents-sections-repeater').count, 0)
+    compare(agentCards().length, 0)
   }
   function test_same_count_refresh_updates_visible_values() {
     function row(percent, modelTotal, activityCount) {

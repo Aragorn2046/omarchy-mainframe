@@ -27,7 +27,14 @@ FocusScope {
   property real dragStart: 0
   property bool dragMoved: false
   readonly property real dragY: !dragMoved ? dragFrom * rowHeight : Math.max(0, Math.min((rows.length - 1) * rowHeight, list.contentY + dragPointer - dragGrab))
-  readonly property int dragTo: dragFrom < 0 ? -1 : Math.round(dragY / rowHeight)
+  readonly property var dragTargets: Arrange.moveTargets(rows, arrangement, dragFrom)
+  readonly property int dragTo: {
+    var closest = dragFrom, wanted = Math.round(dragY / rowHeight)
+    dragTargets.forEach(function(index) {
+      if (Math.abs(index - wanted) < Math.abs(closest - wanted)) closest = index
+    })
+    return closest
+  }
   function shiftedIndex(index) {
     if (dragFrom < 0 || index === dragFrom) return index
     if (index > dragFrom && index <= dragTo) return index - 1
@@ -36,13 +43,15 @@ FocusScope {
   }
   function move(id, delta) { changed(Arrange.move(arrangement, entries, id, delta)) }
   function moveFrom(index, delta, control) {
-    move(rows[index].id, delta)
-    var row = repeater.itemAt(Math.max(0, Math.min(rows.length - 1, index + delta)))
+    var id = rows[index].id, targets = Arrange.moveTargets(rows, arrangement, index)
+    if (targets[targets.indexOf(index) + delta] === undefined) return
+    move(id, delta)
+    var row = repeater.itemAt(Arrange.find(rows, id))
     if (row) row.focusControl(control)
   }
   function drop() {
     if (dragFrom < 0) return
-    var id = dragId, delta = dragTo - dragFrom
+    var id = dragId, delta = dragTargets.indexOf(dragTo) - dragTargets.indexOf(dragFrom)
     dragId = ''
     if (delta !== 0) move(id, delta)
   }
@@ -90,9 +99,10 @@ FocusScope {
             readonly property var item: root.rows[index]
             readonly property bool dragging: root.dragFrom === index
             readonly property bool shown: !root.canHide || !Arrange.isHidden(item, root.arrangement)
+            readonly property var targets: Arrange.moveTargets(root.rows, root.arrangement, index)
             property alias handleItem: handle
             function focusControl(name) {
-              var control = name === 'handle' ? handle : name === 'up' && up.enabled || !down.enabled ? up : down
+              var control = name === 'handle' || (!up.enabled && !down.enabled) ? handle : name === 'up' && up.enabled || !down.enabled ? up : down
               control.forceActiveFocus(Qt.TabFocusReason)
             }
             width: list.width; height: root.rowHeight; z: dragging ? 1 : 0
@@ -136,7 +146,7 @@ FocusScope {
                 ink: root.ink; mutedInk: root.mutedInk; accent: root.accent; cardColor: root.cardColor; borderColor: root.borderColor
                 Layout.preferredWidth: root.controlSize; Layout.preferredHeight: root.controlSize
                 focusPolicy: Qt.StrongFocus
-                text: '↑'; enabled: row.index > 0; Accessible.name: 'Move ' + row.item.name + ' up'
+                text: '↑'; enabled: row.index > row.targets[0]; Accessible.name: 'Move ' + row.item.name + ' up'
                 onActiveFocusChanged: if (activeFocus) root.showRow(row.index)
                 onClicked: root.moveFrom(row.index, -1, 'up')
               }
@@ -145,7 +155,7 @@ FocusScope {
                 ink: root.ink; mutedInk: root.mutedInk; accent: root.accent; cardColor: root.cardColor; borderColor: root.borderColor
                 Layout.preferredWidth: root.controlSize; Layout.preferredHeight: root.controlSize
                 focusPolicy: Qt.StrongFocus
-                text: '↓'; enabled: row.index < root.rows.length - 1; Accessible.name: 'Move ' + row.item.name + ' down'
+                text: '↓'; enabled: row.index < row.targets[row.targets.length - 1]; Accessible.name: 'Move ' + row.item.name + ' down'
                 onActiveFocusChanged: if (activeFocus) root.showRow(row.index)
                 onClicked: root.moveFrom(row.index, 1, 'down')
               }

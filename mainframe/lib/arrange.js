@@ -23,13 +23,19 @@ function apply(items, saved, idOf) {
   }
   var entries = items.map(function(item, index) { return {item:item, index:index, rank:rank(item)}; });
   var result = entries.filter(function(entry) { return entry.rank >= 0; }).sort(function(a, b) { return a.rank - b.rank || a.index - b.index; });
-  if (!result.length) return items.slice();
-  entries.forEach(function(entry, index) {
+  if (result.length) entries.forEach(function(entry, index) {
     if (entry.rank >= 0) return;
     if (index > 0) result.splice(result.indexOf(entries[index - 1]) + 1, 0, entry);
     else result.splice(result.indexOf(entries.filter(function(other) { return other.rank >= 0; })[0]), 0, entry);
   });
-  return result.map(function(entry) { return entry.item; });
+  var ordered = result.length ? result.map(function(entry) { return entry.item; }) : items.slice();
+  if (!ordered.some(function(item) { return item.group !== undefined || item.groupBreak; })) return ordered;
+  var upper = ordered.filter(function(item) { return item.group === 0; });
+  var lower = ordered.filter(function(item) { return item.group === 1; });
+  var at = ordered.findIndex(function(item) { return item.groupBreak; });
+  if (at < 0) return upper.concat(lower);
+  var bar = [ordered[at]];
+  return at === 0 ? bar.concat(upper, lower) : at === ordered.length - 1 ? upper.concat(lower, bar) : upper.concat(bar, lower);
 }
 // An item is hidden only when every report on it is hidden, so a visible report never disappears into a hidden card.
 function isHidden(item, saved, idOf) {
@@ -79,13 +85,45 @@ function completeOrder(order, shown) {
   });
   return order;
 }
+function moveTargets(rows, saved, from) {
+  var item = rows[from];
+  if (!item) return [];
+  if (item.group === undefined && !item.groupBreak) return rows.map(function(_, i) { return i; });
+  var targets = [from];
+  if (isHidden(item, saved)) return targets;
+  if (item.groupBreak) {
+    [0, 1].forEach(function(group) {
+      var first = -1, last = -1, visible = false;
+      rows.forEach(function(row, i) {
+        if (row.group !== group) return;
+        if (first < 0) first = i;
+        last = i;
+        if (!isHidden(row, saved)) visible = true;
+      });
+      if (visible) targets.push(last < from ? first : last);
+    });
+  } else {
+    rows.forEach(function(row, i) {
+      if (i !== from && row.group === item.group && !isHidden(row, saved)) targets.push(i);
+    });
+  }
+  return targets.sort(function(a, b) { return a - b; });
+}
 function move(saved, items, id, delta) {
   var next = clean(saved), shown = apply(items, next), from = find(shown, id);
   if (from < 0) return next;
-  var to = Math.max(0, Math.min(shown.length - 1, from + delta));
+  var targets = moveTargets(shown, next, from);
+  var to = targets[Math.max(0, Math.min(targets.length - 1, targets.indexOf(from) + delta))];
   if (to === from) return next;
   var ids = idList(itemIds(shown[from]));
-  var order = completeOrder(next.order, shown).filter(function(other) { return ids.indexOf(other) < 0; });
+  var order = completeOrder(next.order, shown);
+  if (shown[from].group !== undefined || shown[from].groupBreak) {
+    var present = order.map(function(id, index) { return {id:id, index:index, rank:find(shown, id)}; })
+      .filter(function(entry) { return entry.rank >= 0; });
+    var ranked = present.slice().sort(function(a, b) { return a.rank - b.rank || a.index - b.index; });
+    present.forEach(function(entry, i) { order[entry.index] = ranked[i].id; });
+  }
+  order = order.filter(function(other) { return ids.indexOf(other) < 0; });
   order.splice.apply(order, [firstRank(order, shown[to]) + (to > from ? 1 : 0), 0].concat(ids));
   next.order = limit(order, allIds(shown));
   return next;
@@ -106,5 +144,5 @@ function isExpanded(item, saved, idOf) {
   return itemIds(item, idOf).some(function(id) { return expanded.indexOf(id) >= 0; });
 }
 function reset(saved) { return {order:[], hidden:[], expanded:clean(saved).expanded}; }
-var api = {clean:clean, apply:apply, visible:visible, isHidden:isHidden, group:group, find:find, move:move, setHidden:setHidden, isExpanded:isExpanded, setExpanded:setExpanded, reset:reset};
+var api = {clean:clean, apply:apply, visible:visible, isHidden:isHidden, group:group, find:find, move:move, moveTargets:moveTargets, setHidden:setHidden, isExpanded:isExpanded, setExpanded:setExpanded, reset:reset};
 if (typeof module !== 'undefined' && module.exports) module.exports = api;

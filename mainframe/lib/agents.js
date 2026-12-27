@@ -220,9 +220,22 @@ function legacyGeminiStats(record) {
   }).map(function(field) { return units(record[field[0]]) + ' ' + field[1]; }).join(' · ');
 }
 function paidAllowance(d, now) {
-  var a = d.paidAllowance;
-  if (!a || typeof a !== 'object' || Array.isArray(a)) return null;
+  var a = d.paidAllowance, balance = null;
   var provider = d.provider || String(d.id || '').split('-')[0];
+  var valid = a && typeof a === 'object' && !Array.isArray(a);
+  if (provider === 'claude' || provider === 'codex') {
+    if (!valid) return null;
+  } else {
+    if (d.ready !== true) return null;
+    if (valid && a.state === 'active' && (a.currency === undefined || a.currency === 'credits')) {
+      balance = isCount(a.balance) ? a.balance : credits(a.balance);
+    }
+    if (balance === null) {
+      if (!d.balance || d.balance.currency !== 'credits' || !isCount(d.balance.remaining)) return null;
+      balance = d.balance.remaining;
+      a = {state:'active', fetched_at:d.updatedAt};
+    }
+  }
   var state = a.state, text = '', fraction = null;
   var stamp = fetchTime(a.fetched_at, now);
   var stale = a.stale === true || stamp === null || now - stamp > 7200000;
@@ -246,16 +259,15 @@ function paidAllowance(d, now) {
       if (spent && cap && a.cap_minor > 0) fraction = Math.min(1, a.spent_minor / a.cap_minor);
     }
     text = 'Extra usage · ' + (spent ? spent + (cap ? ' / ' + cap : '') + ' · ' : '') + states[state];
-  } else if (provider === 'codex') {
-    if (state === 'unlimited') text = 'Credits · Unlimited';
-    else if (state === 'none') text = 'Credits · None';
-    else if (state === 'active') {
-      var balance = credits(a.balance), creditCap = credits(a.credit_cap);
-      if (balance === null) return null;
-      text = 'Credits · ' + balance.toFixed(2) + (creditCap ? ' / ' + creditCap.toFixed(2) : '');
-      if (creditCap) fraction = Math.min(1, balance / creditCap);
-    } else return null;
-  } else return null;
+  } else if (state === 'active') {
+    if (balance === null) balance = credits(a.balance);
+    if (balance === null) return null;
+    var creditCap = credits(a.credit_cap);
+    text = 'Credits · ' + balance.toFixed(2) + (creditCap ? ' / ' + creditCap.toFixed(2) : '');
+    if (creditCap) fraction = Math.min(1, balance / creditCap);
+  } else if (provider === 'codex' && state === 'unlimited') text = 'Credits · Unlimited';
+  else if (provider === 'codex' && state === 'none') text = 'Credits · None';
+  else return null;
   var resetAt = Date.parse(a.resets_at);
   return {text:text + (stale ? ' · Last known' : ''), fraction:fraction, critical:critical && !stale,
     muted:stale || state === 'off' || state === 'none', reset:isFinite(resetAt) ? 'Reset ' + new Date(resetAt).toLocaleString() : ''};
@@ -669,7 +681,7 @@ function apiCreditLine(row, now) {
   return {text:parts.join(' · '), tone:warned ? 'warning' : muted ? 'muted' : 'normal'};
 }
 function sections(items, apiCredits, creditAccounts) {
-  var labels = [['anthropic','Anthropic'],['openai','OpenAI'],['xai','xAI'],['google','Google'],['other','Other']];
+  var labels = [['anthropic','Anthropic'],['openai','OpenAI'],['google','Google'],['xai','xAI'],['other','Other']];
   function rank(card) {
     if (card.kind === 'api-credits' || apiBilling(card)) return 2;
     return card.paidAllowance && !(card.limits || []).length ? 1 : 0;
@@ -698,98 +710,48 @@ function sections(items, apiCredits, creditAccounts) {
       credits:cards.map(function(card) { return credits.filter(function(row, index) { return owners[index] === card; }); })};
   }).filter(function(section) { return section.cards.length > 0; });
 }
+function mainProvider(key) { return key === 'anthropic' || key === 'openai' || key === 'google'; }
+function mainSubscription(item) { return mainProvider(item.key) && item.rank < 2; }
 function arrangeItems(sections) {
-  var items = [{id:'live', ids:['live'], name:'Running now', subtitle:'All machines'}];
+  var live = {id:'live', ids:['live'], name:'Running now', subtitle:'All machines', groupBreak:true};
+  var upper = [], lower = [], api = [];
   sections.forEach(function(section) {
     section.cards.forEach(function(card, index) {
       var ids = section.ids[index];
-      items.push({id:ids[0], ids:ids, name:card.name || '', subtitle:section.heading,
-        key:section.key, card:card, rank:section.ranks[index], credits:section.credits[index]});
+      var item = {id:ids[0], ids:ids, name:card.name || '', subtitle:section.heading,
+        key:section.key, card:card, rank:section.ranks[index], credits:section.credits[index]};
+      item.group = mainSubscription(item) ? 0 : 1;
+      var list = item.group === 0 ? upper : mainProvider(item.key) ? api : lower;
+      list.push(item);
     });
   });
-  return items;
+  return [live].concat(upper, lower, api);
 }
-// The live card stands before section liveIndex.
-function sectionRuns(items, reordered) {
-  var sections = [], liveIndex = -1, run = null;
-  items.forEach(function(item) {
-    if (!item.card) { liveIndex = sections.length; run = null; return; }
-    if (!run || run.key !== item.key) {
-      run = {key:item.key, heading:item.subtitle, cards:[], ids:[], ranks:[], credits:[]};
-      sections.push(run);
+function layers(items) {
+  var cards = items.filter(function(item) { return !!item.card; });
+  var upper = cards.filter(mainSubscription);
+  var live = items.findIndex(function(item) { return item.id === 'live'; });
+  return {cards:upper.concat(cards.filter(function(item) { return !mainSubscription(item); })), upperCount:upper.length,
+    liveAt:live <= 0 ? live : live === cards.length ? 2 : 1};
+}
+function evenRows(count, width, minimum) {
+  if (!count) return [];
+  var gap = 10, rows = [], max = Math.max(1, Math.floor((width + gap) / (minimum + gap)));
+  var rowCount = Math.ceil(count / max);
+  width = Math.max(0, Math.floor(width));
+  for (var i = 0; i < rowCount; i++) {
+    var size = Math.floor(count / rowCount) + (i < count % rowCount ? 1 : 0);
+    var available = width - (size - 1) * gap, base = Math.floor(available / size), rest = available % size;
+    var row = [], x = 0;
+    for (var j = 0; j < size; j++) {
+      var cellWidth = base + (j < rest ? 1 : 0);
+      row.push({x:x, width:cellWidth});
+      x += cellWidth + gap;
     }
-    run.cards.push(item.card);
-    run.ids.push(item.ids);
-    run.ranks.push(reordered ? 0 : item.rank);
-    run.credits.push(item.credits);
-  });
-  return {sections:sections, liveIndex:liveIndex};
-}
-// Place sections in horizontal bands, then pack cards within their columns.
-function pack(blocks, width, options) {
-  options = options || {};
-  var gap = options.gap === undefined ? 10 : options.gap;
-  var pixelGap = Math.floor(gap);
-  var minWidth = options.minCardWidth === undefined ? 340 : options.minCardWidth;
-  var maxColumns = options.maxColumns === undefined ? 6 : options.maxColumns;
-  width = isFinite(width) ? Math.max(0, Math.floor(width)) : 0;
-  var columns = Math.max(1, Math.min(maxColumns, Math.floor((width + gap) / (minWidth + gap))));
-  var available = width - (columns - 1) * pixelGap;
-  var columnWidth = Math.floor(available / columns), extra = available - columnWidth * columns;
-  var starts = [], widths = [], result = [], bands = [], band = null, i, nextX = 0;
-  for (i = 0; i < columns; i++) {
-    starts.push(nextX); widths.push(columnWidth + (i < extra ? 1 : 0));
-    nextX += widths[i] + pixelGap;
+    rows.push(row);
   }
-  blocks.forEach(function(block, index) {
-    var desired = Math.min(block.cardHeights.length, columns);
-    if (!desired) {
-      result[index] = {key:block.key, x:0, y:0, width:0, heading:{x:0, y:0, width:0}, cards:[]};
-      return;
-    }
-    if (!band || columns - band.used < Math.ceil(desired / 2)) {
-      band = {used:0, headingHeight:0, hasHeading:false, sections:[]};
-      bands.push(band);
-    }
-    var span = Math.min(desired, columns - band.used);
-    band.sections.push({block:block, index:index, start:band.used, span:span});
-    band.used += span;
-    if (!block.noHeading) {
-      band.hasHeading = true;
-      band.headingHeight = Math.max(band.headingHeight, number(block.headingHeight));
-    }
-  });
-  var top = 0, bottom = 0;
-  bands.forEach(function(current) {
-    var cardTop = top + (current.hasHeading ? current.headingHeight + gap : 0), skyline = [], liveColumn = -1;
-    for (var c = 0; c < columns; c++) skyline.push(cardTop);
-    current.sections.forEach(function(section) {
-      var block = section.block, start = section.start, last = start + section.span - 1;
-      var headingX = starts[start], headingWidth = starts[last] + widths[last] - headingX;
-      var cards = [], minColumn = start, maxColumn = last;
-      block.cardHeights.forEach(function(height, index) {
-        height = number(height);
-        if (block.cardRanks && index > 0 && block.cardRanks[index] !== block.cardRanks[index - 1]) {
-          var nextRow = Math.max.apply(null, skyline.slice(start, last + 1));
-          for (var c = start; c <= last; c++) skyline[c] = nextRow;
-        }
-        var chosen = start;
-        for (var k = start + 1; k <= last; k++) if (skyline[k] < skyline[chosen]) chosen = k;
-        if (block.flowAround && liveColumn >= 0 && skyline[liveColumn] < skyline[chosen]) chosen = liveColumn;
-        cards.push({x:starts[chosen], y:skyline[chosen], width:widths[chosen], height:height});
-        minColumn = Math.min(minColumn, chosen); maxColumn = Math.max(maxColumn, chosen);
-        bottom = Math.max(bottom, skyline[chosen] + height);
-        skyline[chosen] += height + gap;
-      });
-      liveColumn = block.noHeading && section.span === 1 && block.cardHeights.length === 1 ? start : -1;
-      result[section.index] = {key:block.key, x:starts[minColumn], y:top,
-        width:starts[maxColumn] + widths[maxColumn] - starts[minColumn],
-        heading:{x:headingX, y:top, width:headingWidth}, cards:cards};
-    });
-    top = bottom + gap;
-  });
-  return {columns:columns, columnWidth:columnWidth, height:bottom, blocks:result};
+  return rows;
 }
 function sorted(items) { return items.slice().sort(function(a,b) { return a.name.localeCompare(b.name, undefined, {sensitivity:'base'}); }); }
-var api = {modelsTotal:modelsTotal, percent:percent, reportPercent:reportPercent, meterAppearance:meterAppearance, visible:visible, sharedStatsName:sharedStatsName, parse:parse, sorted:sorted, age:age, reset:reset, units:units, activity:activity, safeHelp:safeHelp, category:category, displayName:displayName, sameLimit:sameLimit, fold:fold, sections:sections, arrangeItems:arrangeItems, sectionRuns:sectionRuns, pack:pack, geminiSummary:geminiSummary, geminiTokens:geminiTokens, normalizeApiCredits:normalizeApiCredits, apiCreditsAfterRead:apiCreditsAfterRead, apiCreditLine:apiCreditLine};
+var api = {modelsTotal:modelsTotal, percent:percent, reportPercent:reportPercent, meterAppearance:meterAppearance, visible:visible, sharedStatsName:sharedStatsName, parse:parse, sorted:sorted, age:age, reset:reset, units:units, activity:activity, safeHelp:safeHelp, category:category, displayName:displayName, sameLimit:sameLimit, fold:fold, sections:sections, arrangeItems:arrangeItems, layers:layers, evenRows:evenRows, geminiSummary:geminiSummary, geminiTokens:geminiTokens, normalizeApiCredits:normalizeApiCredits, apiCreditsAfterRead:apiCreditsAfterRead, apiCreditLine:apiCreditLine};
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
