@@ -106,15 +106,50 @@ test("the arrangement of folded agent cards survives a change of the shown repor
   assert.deepEqual(Arrange.visible(second, Arrange.setHidden(none, first, first[1].id, true)).map(i => i.id), ["live"]);
 });
 
-test("card runs equal the default sections and split where the provider changes", () => {
-  const cards = [{ name: "A", provider: "claude" }, { name: "B", provider: "claude", billing: "api" }, { name: "C", provider: "codex" }];
-  const sections = Agents.sections(cards, [], {}), page = Agents.arrangeItems(sections);
-  assert.deepEqual(Agents.sectionRuns(page, false), { sections, liveIndex: 0 });
+test("default layers put subscriptions first and separate API credits with the API cards", () => {
+  const cards = [
+    { name: "Claude API", provider: "claude", billing: "api" },
+    { name: "Claude plan", provider: "claude" },
+    { name: "Codex", provider: "codex", paidAllowance: {} },
+    { name: "Gemini", provider: "gemini" },
+    { name: "Gemini API", provider: "gemini", billing: "api" },
+    { name: "Grok", provider: "grok" },
+    { name: "Voice", provider: "other" },
+  ];
+  const credits = [{ pool: "claude-1" }, { pool: "openai-1" }];
+  const page = Agents.arrangeItems(Agents.sections(cards, credits, {}));
+  assert.deepEqual(page.map(item => item.name), ["Running now", "Claude plan", "Codex", "Gemini",
+    "Grok", "Voice", "API credits", "Claude API", "API credits", "Gemini API"]);
+  assert.deepEqual(page.slice(1, 4).map(item => item.rank), [0, 1, 0]);
+  assert.strictEqual(page.find(item => item.id === "credits:anthropic").credits[0], credits[0]);
+  assert.strictEqual(page.find(item => item.id === "credits:openai").credits[0], credits[1]);
+  assert.deepEqual(Agents.layers(page), { cards: page.slice(1), upperCount: 3, liveAt: 0 });
+});
+
+test("visible user order fills the subscription slots and places the bar", () => {
+  const cards = [
+    { name: "A", provider: "claude" }, { name: "B", provider: "codex" },
+    { name: "C", provider: "gemini" }, { name: "D", provider: "grok" }, { name: "E", provider: "other" },
+  ];
+  const page = Agents.arrangeItems(Agents.sections(cards, [], {}));
   const id = name => page.find(item => item.name === name).id;
-  const order = [id("A"), id("C"), "live", id("B")];
-  const runs = Agents.sectionRuns(Arrange.apply(page, { order }), true);
-  assert.deepEqual(runs.sections.map(s => s.heading), ["Anthropic", "OpenAI", "Anthropic"]);
-  assert.equal(runs.liveIndex, 2);
+  const order = [id("A"), id("D"), "live", id("B"), id("C"), id("E")];
+  const layout = (order, hidden = []) => Agents.layers(Arrange.visible(page, { order, hidden }));
+  const names = items => items.map(item => item.name);
+  const middle = layout(order);
+  assert.deepEqual(names(middle.cards.slice(0, middle.upperCount)), ["A", "D", "B"]);
+  assert.deepEqual(names(middle.cards.slice(middle.upperCount)), ["C", "E"]);
+  assert.equal(middle.liveAt, 1);
+  assert.equal(layout(["live", ...order.filter(id => id !== "live")]).liveAt, 0);
+  assert.equal(layout([...order.filter(id => id !== "live"), "live"]).liveAt, 2);
+  assert.equal(layout(order, ["live"]).liveAt, -1);
+  const hidden = layout(order, [id("A"), id("E")]);
+  assert.equal(hidden.upperCount, 2);
+  assert.deepEqual(names(hidden.cards), ["D", "B", "C"]);
+  assert.equal(hidden.liveAt, 1);
+  assert.equal(layout(order, [id("A"), id("D")]).liveAt, 0);
+  assert.equal(layout(order, [id("B"), id("C"), id("E")]).liveAt, 2);
+  assert.deepEqual(layout(order, cards.map(card => id(card.name))), { cards: [], upperCount: 0, liveAt: 0 });
 });
 
 const now = Date.now();

@@ -588,9 +588,9 @@ test('sections group providers and sort the exact cards', () => {
     {name:'B subscription', provider:'gemini', id:'gemini-api-plan', billing:'subscription'},
   ];
   const sections = A.sections(records.map(record => A.parse(JSON.stringify(record), 'fixture', now)));
-  assert.deepEqual(sections.map(section => section.heading), ['Anthropic', 'OpenAI', 'xAI', 'Google', 'Other']);
+  assert.deepEqual(sections.map(section => section.heading), ['Anthropic', 'OpenAI', 'Google', 'xAI', 'Other']);
   assert.deepEqual(sections.map(section => section.cards.map(card => card.name)), [
-    ['alice@', 'bob@'], ['Codex'], ['Grok'], ['B subscription', 'A API'], ['ElevenLabs', 'Higgsfield', 'Image custom', 'Unknown']
+    ['alice@', 'bob@'], ['Codex'], ['B subscription', 'A API'], ['Grok'], ['ElevenLabs', 'Higgsfield', 'Image custom', 'Unknown']
   ]);
   assert.equal(A.category({provider:'unknown', id:'user-higgsfield', name:'Claude'}), 'video');
   assert.equal(A.category({provider:'Claude', category:'VOICE'}), 'voice');
@@ -921,230 +921,35 @@ test('category recognizes provider in full account id', () => {
 });
 
 
-test('band packing uses available columns and preserves masonry', () => {
-  const opts = {minCardWidth:340, gap:10, maxColumns:6};
-  assert.equal(A.pack([], 300, opts).columns, 1);
-  assert.deepEqual(A.pack([], 1750, opts), {columns:5, columnWidth:342, height:0, blocks:[]});
-  const blocks = [
-    {key:'llm', headingHeight:15, cardHeights:[100, 180, 100, 100, 180, 100]},
-    {key:'video', headingHeight:15, cardHeights:[80]},
-    {key:'voice', headingHeight:15, cardHeights:[90]},
-  ];
-  const packed = A.pack(blocks, 1750, opts);
-  const [llm, video, voice] = packed.blocks;
-  assert.equal(video.y, voice.y);
-  assert.notEqual(video.x, voice.x);
-  assert.equal(llm.cards[0].height, 100);
-  assert.equal(llm.cards[1].height, 180);
-  assert.equal(llm.cards[5].y, llm.cards[0].y + llm.cards[0].height + 10);
-  const rectangles = packed.blocks.flatMap((block, index) => [
-    {...block.heading, height:blocks[index].headingHeight}, ...block.cards
-  ]);
-  for (const [i, a] of rectangles.entries()) {
-    assert.ok(a.x >= 0 && a.x + a.width <= 1750);
-    for (const b of rectangles.slice(i + 1))
-      assert.ok(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y);
-  }
-  assert.equal(packed.height, Math.max(...rectangles.map(rect => rect.y + rect.height)));
-});
-
-test('packing distributes whole pixels across columns', () => {
-  const blocks = [
-    {key:'first', headingHeight:15, cardHeights:[100]},
-    {key:'middle', headingHeight:15, cardHeights:[100, 100]},
-    {key:'last', headingHeight:15, cardHeights:[100]},
-    {key:'extra', headingHeight:15, cardHeights:[100]},
-  ];
-  for (const width of [1476, 1750, 1476.75]) {
-    const packed = A.pack(blocks, width);
-    const cards = packed.blocks.flatMap(block => block.cards);
-    const columnCards = cards.filter(card => card.y === 25).sort((a, b) => a.x - b.x);
-    const available = Math.floor(width) - (packed.columns - 1) * 10;
-    const base = Math.floor(available / packed.columns);
-    const extra = available - base * packed.columns;
-    assert.equal(packed.columnWidth, base);
-    assert.deepEqual(columnCards.map(card => card.width), Array.from({length:packed.columns}, (_, i) => base + (i < extra ? 1 : 0)));
-    assert.equal(columnCards.at(-1).x + columnCards.at(-1).width, Math.floor(width));
-    for (const block of packed.blocks) {
-      for (const rect of [block, block.heading, ...block.cards]) {
-        assert.ok(Number.isInteger(rect.x));
-        assert.ok(Number.isInteger(rect.width));
+test('even rows fill the available width with balanced whole-pixel cells', () => {
+  for (const minimum of [190, 340, 270]) {
+    for (let count = 0; count <= 8; count++) {
+      for (let width = 300; width <= 2600; width++) {
+        const rows = A.evenRows(count, width, minimum);
+        const max = Math.max(1, Math.floor((width + 10) / (minimum + 10)));
+        assert.equal(rows.length, Math.ceil(count / max));
+        assert.equal(rows.flat().length, count);
+        if (!rows.length) continue;
+        const sizes = rows.map(row => row.length);
+        assert.ok(Math.max(...sizes) - Math.min(...sizes) <= 1);
+        rows.forEach(row => {
+          assert.ok(row.length <= max);
+          const widths = row.map(cell => cell.width);
+          assert.ok(Math.max(...widths) - Math.min(...widths) <= 1);
+          let x = 0;
+          row.forEach(cell => {
+            assert.equal(cell.x, x);
+            assert.ok(Number.isInteger(cell.width) && cell.width >= Math.min(width, minimum));
+            x += cell.width + 10;
+          });
+          assert.equal(x - 10, width);
+        });
       }
-      assert.equal(block.heading.x, block.x);
-      assert.equal(block.heading.width, block.width);
-      assert.equal(block.width, Math.max(...block.cards.map(card => card.x + card.width)) - block.x);
-    }
-    for (const [i, a] of cards.entries()) for (const b of cards.slice(i + 1))
-      assert.ok(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y);
-  }
-  const fractionalGap = A.pack(blocks, 1476, {gap:10.5});
-  const cards = fractionalGap.blocks.flatMap(block => block.cards);
-  assert.ok(cards.every(card => Number.isInteger(card.x) && Number.isInteger(card.width)));
-  assert.equal(Math.max(...cards.map(card => card.x + card.width)), 1476);
-  assert.equal(cards[0].y, 25.5);
-});
-
-test('usage flows around the live card and recovers every column', () => {
-  const blocks = [
-    {key:'live', headingHeight:0, noHeading:true, cardHeights:[120]},
-    {key:'usage', headingHeight:15, cardHeights:Array(6).fill(100), flowAround:true},
-  ];
-  for (const width of [350, 900, 1600]) {
-    const packed = A.pack(blocks, width);
-    const live = packed.blocks[0].cards[0], usage = packed.blocks[1].cards;
-    assert.equal(live.y, packed.columns === 1 ? 0 : usage[0].y);
-    if (packed.columns === 2) {
-      assert.equal(new Set(usage.map(card => card.x)).size, 2);
-      assert.ok(Math.max(...usage.map(card => card.y + card.height)) <= 4 * 110 + 25);
-    }
-    if (packed.columns === 4) {
-      assert.ok(usage[0].x > live.x);
-      assert.ok(usage[0].y < live.y + live.height);
-    }
-    const rects = [live, {...packed.blocks[1].heading, height:15}, ...usage];
-    for (const [i, a] of rects.entries()) for (const b of rects.slice(i + 1))
-      assert.ok(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y);
-  }
-});
-
-
-test('band headings and card rows align with their owned columns', () => {
-  const blocks = [
-    {key:'live', noHeading:true, headingHeight:0, cardHeights:[100]},
-    {key:'usage', headingHeight:15, cardHeights:[90, 100, 110, 120, 130], flowAround:true},
-    {key:'video', headingHeight:12, cardHeights:[70]},
-    {key:'voice', headingHeight:20, cardHeights:[80]},
-    {key:'other', headingHeight:16, cardHeights:[80, 90]},
-  ];
-  const packed = A.pack(blocks, 1600);
-  const [live, usage, video, voice, other] = packed.blocks;
-  assert.equal(packed.columns, 4);
-  assert.equal(live.y, usage.y);
-  assert.equal(live.cards[0].y, usage.cards[0].y);
-  assert.deepEqual(usage.cards.slice(0, 3).map(card => card.y), Array(3).fill(live.cards[0].y));
-  assert.equal(video.y, voice.y);
-  assert.equal(voice.y, other.y);
-  assert.equal(video.cards[0].y, voice.cards[0].y);
-  assert.equal(voice.cards[0].y, other.cards[0].y);
-  assert.equal(other.cards[0].y, other.cards[1].y);
-  for (const block of [usage, video, voice, other]) {
-    const ownCards = block.cards.filter(card => card.x >= block.heading.x && card.x < block.heading.x + block.heading.width);
-    assert.equal(block.heading.width, Math.max(...ownCards.map(card => card.x + card.width)) - block.heading.x);
-  }
-  assert.equal(usage.heading.x, usage.cards[0].x);
-  assert.equal(usage.heading.width, 1600 - usage.heading.x);
-});
-
-test('joining bands requires at least half of desired columns', () => {
-  const single = {key:'single', headingHeight:15, cardHeights:[30]};
-  const three = {key:'three', headingHeight:15, cardHeights:[30, 30, 30]};
-  const five = {key:'five', headingHeight:15, cardHeights:[30, 30, 30, 30, 30]};
-  let packed = A.pack([three, {...three, key:'another-three'}], 1600);
-  assert.ok(packed.blocks[1].y > packed.blocks[0].y);
-  packed = A.pack([single, five], 1600);
-  assert.equal(packed.blocks[0].y, packed.blocks[1].y);
-  assert.equal(new Set(packed.blocks[1].cards.map(card => card.x)).size, 3);
-  const two = {key:'two', headingHeight:15, cardHeights:[30, 30]};
-  const four = {key:'four', headingHeight:15, cardHeights:[30, 30, 30, 30]};
-  packed = A.pack([two, four], 1600);
-  assert.equal(packed.blocks[0].y, packed.blocks[1].y);
-  assert.equal(new Set(packed.blocks[1].cards.map(card => card.x)).size, 2);
-});
-
-test('invalid dimensions become zero without affecting later bands', () => {
-  for (const invalid of [undefined, NaN, -1, Infinity, -Infinity]) {
-    const blocks = [
-      {key:'first', headingHeight:invalid, cardHeights:[invalid, 20]},
-      {key:'second', headingHeight:12, cardHeights:[30]},
-    ];
-    const packed = A.pack(blocks, 350);
-    assert.deepEqual(packed.blocks[0].cards.map(card => card.height), [0, 20]);
-    assert.equal(packed.blocks[0].cards[0].y, 10);
-    assert.equal(packed.blocks[1].y, 50);
-    assert.equal(packed.height, 102);
-    for (const block of packed.blocks) for (const rect of [block, block.heading, ...block.cards])
-      for (const value of Object.values(rect)) if (typeof value === 'number') assert.ok(Number.isFinite(value));
-  }
-  const zeroWidth = A.pack([{key:'card', headingHeight:NaN, cardHeights:[undefined]}], NaN);
-  assert.equal(zeroWidth.columns, 1);
-  assert.equal(zeroWidth.columnWidth, 0);
-  assert.equal(zeroWidth.blocks[0].cards[0].width, 0);
-  assert.equal(zeroWidth.height, 10);
-});
-
-test('empty blocks consume no space between non-empty blocks', () => {
-  const first = {key:'first', headingHeight:12, cardHeights:[30]};
-  const empty = {key:'empty', headingHeight:999, cardHeights:[]};
-  const second = {key:'second', headingHeight:15, cardHeights:[40]};
-  for (const width of [350, 900]) {
-    const packed = A.pack([first, empty, second], width);
-    const withoutEmpty = A.pack([first, second], width);
-    assert.deepEqual([packed.blocks[0], packed.blocks[2]], withoutEmpty.blocks);
-    assert.deepEqual(packed.blocks[1], {key:'empty', x:0, y:0, width:0, heading:{x:0, y:0, width:0}, cards:[]});
-    assert.equal(packed.height, withoutEmpty.height);
-  }
-});
-
-test('flow around never borrows from a non-adjacent headingless section', () => {
-  const blocks = [
-    {key:'live', noHeading:true, cardHeights:[0]},
-    {key:'middle', headingHeight:15, cardHeights:[100]},
-    {key:'flow', headingHeight:15, cardHeights:[100, 100, 100, 100], flowAround:true},
-  ];
-  const packed = A.pack(blocks, 1600);
-  const [live, middle, flow] = packed.blocks;
-  assert.equal(live.y, flow.y);
-  assert.equal(middle.y, flow.y);
-  assert.equal(flow.x, flow.heading.x);
-  assert.ok(flow.cards.every(card => card.x >= flow.heading.x));
-  assert.ok(flow.x >= middle.x + middle.width);
-});
-
-test('flow around live uses both columns and is no taller than one free column', () => {
-  const live = {key:'live', noHeading:true, headingHeight:0, cardHeights:[120]};
-  const usage = {key:'usage', headingHeight:15, cardHeights:Array(6).fill(100), flowAround:true};
-  const packed = A.pack([live, usage], 900);
-  const alternative = A.pack([live, {...usage, flowAround:false}], 900);
-  const [livePlacement, section] = packed.blocks;
-  assert.equal(new Set(section.cards.map(card => card.x)).size, 2);
-  assert.ok(packed.height <= alternative.height);
-  assert.equal(section.x, livePlacement.x);
-  assert.equal(section.width, 900);
-  assert.ok(section.heading.x > section.x);
-  assert.ok(section.cards.filter(card => card.x === livePlacement.x).every(card => card.y >= livePlacement.cards[0].y + livePlacement.cards[0].height));
-});
-
-test('bands stay in bounds and headings protect their columns at representative widths', () => {
-  const blocks = [
-    {key:'live', noHeading:true, headingHeight:0, cardHeights:[155]},
-    {key:'usage', headingHeight:15, cardHeights:[110, 140, 90, 120, 130], flowAround:true},
-    {key:'video', headingHeight:20, cardHeights:[100]},
-    {key:'voice', headingHeight:12, cardHeights:[95]},
-    {key:'other', headingHeight:17, cardHeights:[130, 85]},
-  ];
-  for (const width of [350, 900, 1600, 2576]) {
-    const packed = A.pack(blocks, width);
-    const rects = packed.blocks.flatMap((block, i) => [
-      ...(!blocks[i].noHeading ? [{...block.heading, height:blocks[i].headingHeight}] : []), ...block.cards
-    ]);
-    for (const [i, a] of rects.entries()) {
-      assert.ok(a.x >= 0 && a.x + a.width <= width);
-      for (const b of rects.slice(i + 1))
-        assert.ok(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y, `overlap at width ${width}`);
-    }
-    assert.equal(packed.height, Math.max(...rects.map(rect => rect.y + rect.height)));
-    for (const block of packed.blocks) for (const rect of [block.heading, ...block.cards]) {
-      assert.ok(rect.x >= block.x && rect.x + rect.width <= block.x + block.width, `block bounds at width ${width}`);
-    }
-    for (const [i, block] of packed.blocks.entries()) for (const card of block.cards) {
-      const inOwnColumns = card.x >= block.heading.x && card.x + card.width <= block.heading.x + block.heading.width;
-      const inLiveColumn = blocks[i].flowAround && card.x === packed.blocks[0].cards[0].x && card.y >= packed.blocks[0].cards[0].y + packed.blocks[0].cards[0].height;
-      assert.ok(inOwnColumns || inLiveColumn);
     }
   }
-  const empty = A.pack([{key:'empty', headingHeight:20, cardHeights:[]}], 900);
-  assert.deepEqual(empty.blocks[0], {key:'empty', x:0, y:0, width:0, heading:{x:0, y:0, width:0}, cards:[]});
-  assert.equal(empty.height, 0);
+  assert.deepEqual(A.evenRows(6, 1750, 340).map(row => row.length), [3, 3]);
+  const last = A.evenRows(4, 1400.75, 340)[0].at(-1);
+  assert.equal(last.x + last.width, 1400);
 });
 
 test('account key status accepts only known values', () => {
