@@ -221,12 +221,21 @@ function legacyGeminiStats(record) {
 }
 function paidAllowance(d, now) {
   var a = d.paidAllowance, balance = null;
-  if (a == null && d.balance && d.balance.currency === 'credits' && isCount(d.balance.remaining)) {
-    balance = d.balance.remaining;
-    a = {state:'active', fetched_at:d.updatedAt};
-  }
-  if (!a || typeof a !== 'object' || Array.isArray(a)) return null;
   var provider = d.provider || String(d.id || '').split('-')[0];
+  var valid = a && typeof a === 'object' && !Array.isArray(a);
+  if (provider === 'claude' || provider === 'codex') {
+    if (!valid) return null;
+  } else {
+    if (d.ready !== true) return null;
+    if (valid && a.state === 'active' && (a.currency === undefined || a.currency === 'credits')) {
+      balance = isCount(a.balance) ? a.balance : credits(a.balance);
+    }
+    if (balance === null) {
+      if (!d.balance || d.balance.currency !== 'credits' || !isCount(d.balance.remaining)) return null;
+      balance = d.balance.remaining;
+      a = {state:'active', fetched_at:d.updatedAt};
+    }
+  }
   var state = a.state, text = '', fraction = null;
   var stamp = fetchTime(a.fetched_at, now);
   var stale = a.stale === true || stamp === null || now - stamp > 7200000;
@@ -240,7 +249,7 @@ function paidAllowance(d, now) {
   function credits(value) {
     return typeof value === 'string' && /^\d{1,12}(?:\.\d{1,16})?$/.test(value) ? Number(value) : null;
   }
-  if (provider === 'claude' && balance === null) {
+  if (provider === 'claude') {
     var states = {off:'Off', active:'Active', cap_reached:'Cap reached', blocked:'Blocked until reset'};
     if (!Object.prototype.hasOwnProperty.call(states, state)) return null;
     var spent = '', cap = '';
@@ -251,7 +260,6 @@ function paidAllowance(d, now) {
     }
     text = 'Extra usage · ' + (spent ? spent + (cap ? ' / ' + cap : '') + ' · ' : '') + states[state];
   } else if (state === 'active') {
-    if (d.ready === false && (balance !== null || provider !== 'codex')) return null;
     if (balance === null) balance = credits(a.balance);
     if (balance === null) return null;
     var creditCap = credits(a.credit_cap);
@@ -705,14 +713,15 @@ function sections(items, apiCredits, creditAccounts) {
 function mainProvider(key) { return key === 'anthropic' || key === 'openai' || key === 'google'; }
 function mainSubscription(item) { return mainProvider(item.key) && item.rank < 2; }
 function arrangeItems(sections) {
-  var live = {id:'live', ids:['live'], name:'Running now', subtitle:'All machines'};
+  var live = {id:'live', ids:['live'], name:'Running now', subtitle:'All machines', groupBreak:true};
   var upper = [], lower = [], api = [];
   sections.forEach(function(section) {
     section.cards.forEach(function(card, index) {
       var ids = section.ids[index];
       var item = {id:ids[0], ids:ids, name:card.name || '', subtitle:section.heading,
         key:section.key, card:card, rank:section.ranks[index], credits:section.credits[index]};
-      var list = mainSubscription(item) ? upper : mainProvider(item.key) ? api : lower;
+      item.group = mainSubscription(item) ? 0 : 1;
+      var list = item.group === 0 ? upper : mainProvider(item.key) ? api : lower;
       list.push(item);
     });
   });
@@ -720,8 +729,9 @@ function arrangeItems(sections) {
 }
 function layers(items) {
   var cards = items.filter(function(item) { return !!item.card; });
+  var upper = cards.filter(mainSubscription);
   var live = items.findIndex(function(item) { return item.id === 'live'; });
-  return {cards:cards, upperCount:cards.filter(mainSubscription).length,
+  return {cards:upper.concat(cards.filter(function(item) { return !mainSubscription(item); })), upperCount:upper.length,
     liveAt:live <= 0 ? live : live === cards.length ? 2 : 1};
 }
 function evenRows(count, width, minimum) {

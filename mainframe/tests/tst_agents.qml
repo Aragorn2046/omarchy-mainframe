@@ -716,7 +716,7 @@ TestCase {
   function test_live_host_rows_and_word_wrapping() {
     testCase.width = 412
     var providers = [{provider:'claude', count:13}, {provider:'codex', count:1}, {provider:'grok', count:1}, {provider:'another-provider', count:2}, {provider:'one more provider', count:3}]
-    var host = {host:'this machine', count:17, cap:20, over:false, headless:0, providers:providers, sessions:[], status:'reporting'}
+    var host = {host:'host', count:17, cap:20, over:false, headless:0, providers:providers, sessions:[], status:'reporting'}
     view.fleetLiveAgents = {total:17, reporting:2, hostsTotal:3, providers:providers, hosts:[host, Object.assign({}, host, {host:'another machine'}), {host:'A machine that is not reporting', status:'not reporting'}], accounts:[{label:'first account',count:13}, {label:'second account on this machine',count:1}]}
     var live = findChild(view, 'agents-live-card')
     var rows = findChild(view, 'agents-live-hosts')
@@ -776,6 +776,7 @@ TestCase {
     style.destroy()
   }
   function test_host_expansion_survives_refresh_and_missing_host() {
+    failOnWarning(/TypeError/)
     var session = {provider:'codex', account:'account', project:'project'}
     function entry(name, valid) {
       return {host:name, live:valid ? {supported:true, sessions:[session]} : null, receivedMs:1000}
@@ -802,6 +803,15 @@ TestCase {
     tryVerify(function() { return rows.itemAt(0).expanded && findChild(rows.itemAt(0), 'agents-live-session') !== null })
     verify(!rows.itemAt(1).expanded)
     tryVerify(function() { return view.checkLayout() === 0 })
+    var fleet = view.fleetLiveAgents
+    view.fleetLiveAgents = Object.assign({}, fleet, {hosts:fleet.hosts.map(function(host) {
+      return host.host === 'second' ? Object.assign({}, host, {sessions:[]}) : host
+    })})
+    tryVerify(function() { return findChild(rows.itemAt(0), 'agents-live-session') === null })
+    view.fleetLiveAgents = fleet
+    tryVerify(function() { return findChild(rows.itemAt(0), 'agents-live-session') !== null })
+    view.fleetLiveAgents = Object.assign({}, fleet, {hosts:[]})
+    compare(rows.count, 0)
   }
   function test_duplicate_account_labels() {
     view.fleetLiveAgents = {total:4, reporting:1, hostsTotal:1, hosts:[], accounts:[
@@ -938,14 +948,14 @@ TestCase {
   }
   function test_machine_bar_phone_sizes() {
     var hosts = findChild(view, 'agents-live-hosts')
-    var widths = [332, 384], counts = [2, 4]
+    var widths = [330, 332, 384], counts = [2, 4]
     widths.forEach(function(width) {
       testCase.width = width
       counts.forEach(function(count) {
         var reporting = Array.from({length:count}, function(_, index) {
-          return {host:'Host ' + index, count:0, status:'reporting'}
+          return {host:'Shared machine name with a long common prefix ' + index, count:12, cap:20, status:'reporting'}
         })
-        view.fleetLiveAgents = {total:0, reporting:count, hostsTotal:count, hosts:reporting}
+        view.fleetLiveAgents = {total:12 * count, reporting:count, hostsTotal:count, hosts:reporting}
         tryVerify(function() { return view.flick.width === width && hosts.count === count && view.checkLayout() === 0 })
         for (var index = 0; index < count; index += 2) {
           var left = hosts.itemAt(index), right = hosts.itemAt(index + 1)
@@ -954,6 +964,14 @@ TestCase {
           compare(left.width, (width - 10) / 2)
           compare(right.x + right.width, width)
           verify(left.height >= 44 && right.height >= 44)
+          if (width === 330) {
+            var name = findChild(left, 'agents-live-host-name'), other = findChild(right, 'agents-live-host-name')
+            var number = findChild(left, 'agents-live-host-count')
+            compare(left.width, 160)
+            verify(!name.truncated && !other.truncated && name.text.endsWith(String(index)) && other.text.endsWith(String(index + 1)))
+            compare(number.text, '12 / 20')
+            verify(!number.truncated && number.y >= name.y + name.height)
+          }
           if (index) verify(left.y > hosts.itemAt(0).y)
           var divider = findChild(right, 'agents-live-host-divider')
           verify(divider.visible)
@@ -965,6 +983,149 @@ TestCase {
     var cell = hosts.itemAt(1)
     mouseClick(cell, cell.width - 1, 43)
     tryVerify(function() { return cell.expanded })
+  }
+  function geometryProblem(hostCount, upperCount, lowerCount, columns) {
+    var area = view.flick.contentItem, width = view.width
+    var bar = findChild(view, 'agents-live-card'), hosts = findChild(bar, 'agents-live-hosts')
+    var value = findChild(view, 'agents-value-card'), cards = agentCards()
+    if (hosts.count !== hostCount || cards.length !== upperCount + lowerCount) return 'wrong item count'
+    function box(item) {
+      var first = item.mapToItem(area, 0, 0), last = item.mapToItem(area, item.width, item.height)
+      return {x:first.x, y:first.y, right:last.x, bottom:last.y, name:item.objectName || item.toString()}
+    }
+    function contains(outer, inner) {
+      return inner.x >= outer.x - 1 && inner.y >= outer.y - 1 &&
+        inner.right <= outer.right + 1 && inner.bottom <= outer.bottom + 1
+    }
+    function inspect(item, bounds, skip) {
+      if (!item.visible || item === skip || (item.width === 0 && item.height === 0)) return ''
+      if (!contains(bounds, box(item))) return (item.objectName || item.toString()) + ' exceeds ' + bounds.name
+      if (typeof item.paintedWidth === 'number' &&
+          (item.paintedWidth > item.width + 1 || item.paintedHeight > item.height + 1)) return 'text exceeds its box: ' + item.text
+      for (var i = 0; i < item.children.length; i++) {
+        var problem = inspect(item.children[i], bounds, skip)
+        if (problem) return problem
+      }
+      return ''
+    }
+    function overlaps(boxes) {
+      for (var i = 0; i < boxes.length; i++) {
+        for (var j = i + 1; j < boxes.length; j++) {
+          var a = boxes[i], b = boxes[j]
+          if (a.x < b.right - 0.01 && b.x < a.right - 0.01 && a.y < b.bottom - 0.01 && b.y < a.bottom - 0.01)
+            return a.name + ' overlaps ' + b.name
+        }
+      }
+      return ''
+    }
+    function rows(boxes, capacity) {
+      if (!boxes.length) return ''
+      var lengths = Array(Math.ceil(boxes.length / capacity)).fill(0)
+      boxes.forEach(function(_, i) { lengths[i % lengths.length]++ })
+      var start = 0, bottom = -1
+      for (var i = 0; i < lengths.length; i++) {
+        var row = boxes.slice(start, start + lengths[i])
+        if (Math.abs(row[0].x) > 1 || Math.abs(row[row.length - 1].right - width) > 1 || row[0].y <= bottom)
+          return row[0].name + ' does not fill its expected row'
+        for (var j = 0; j < row.length; j++) {
+          if (j && row[j].x <= row[j - 1].right) return row[j].name + ' is out of row order'
+          for (var k = j + 1; k < row.length; k++) {
+            if (Math.abs(row[j].y - row[k].y) > 1 ||
+                Math.abs((row[j].bottom - row[j].y) - (row[k].bottom - row[k].y)) > 1 ||
+                Math.abs((row[j].right - row[j].x) - (row[k].right - row[k].x)) > 1)
+              return row[j].name + ' is out of alignment'
+          }
+        }
+        bottom = Math.max.apply(null, row.map(function(item) { return item.bottom }))
+        start += row.length
+      }
+      return ''
+    }
+    var barBox = box(bar), valueBox = box(value)
+    if (!bar.visible || !value.visible || barBox.x !== 0 || barBox.right !== width ||
+        valueBox.x !== 0 || valueBox.right !== width || barBox.y !== 0 || valueBox.y <= barBox.bottom)
+      return 'bar or value card is out of position'
+    var problem = inspect(bar, barBox) || inspect(value, valueBox)
+    if (problem) return problem
+    var machines = [], cardBoxes = [], page = [barBox, valueBox]
+    for (var i = 0; i < hostCount; i++) {
+      var host = hosts.itemAt(i), hostBox = box(host)
+      if (!contains(barBox, hostBox)) return 'machine is outside the bar'
+      problem = inspect(host, hostBox, findChild(host, 'agents-live-host-divider'))
+      if (problem) return problem
+      machines.push(hostBox)
+    }
+    var previousLayerBottom = barBox.bottom
+    for (i = 0; i < cards.length; i++) {
+      var card = cards[i], cardBox = box(card), heading = card.headingItem
+      if (i === upperCount && i > 0) previousLayerBottom = cardBoxes[i - 1].bottom
+      if (cardBox.y <= previousLayerBottom || cardBox.bottom >= valueBox.y) return 'card is outside its layer'
+      problem = inspect(card, cardBox, heading)
+      if (problem) return problem
+      if (heading.visible) {
+        var headingBox = box(heading)
+        if (headingBox.y < previousLayerBottom || headingBox.bottom >= cardBox.y ||
+            headingBox.x !== cardBox.x || headingBox.right !== cardBox.right) return 'provider heading is out of position'
+        problem = inspect(heading, headingBox)
+        if (problem) return problem
+        page.push(headingBox)
+      }
+      cardBoxes.push(cardBox)
+      page.push(cardBox)
+    }
+    return overlaps(page) || overlaps(machines) || rows(machines, columns[0]) ||
+      rows(cardBoxes.slice(0, upperCount), columns[1]) || rows(cardBoxes.slice(upperCount), columns[2])
+  }
+  function test_independent_bar_and_card_geometry() {
+    var hostPrefix = 'Shared machine name with a long common prefix '
+    var longName = 'A long agent name that fills the card and must stay in its slot'
+    var session = {provider:'codex', account:'A long session account', project:'project'.repeat(12), interactive:false}
+    var machines = Array.from({length:8}, function(_, i) {
+      return {host:hostPrefix + (i + 1), status:'reporting', count:12, cap:20, headless:1,
+        providers:[{provider:'codex', count:12}], sessions:[session]}
+    })
+    var reports = ['claude', 'grok', 'codex', 'other', 'gemini', 'other', 'claude', 'grok'].map(function(provider, i) {
+      return {id:'agent-' + i, provider:provider, name:longName + ' ' + i,
+        stale:i === 0, showLocalStats:true, prompts:999900, sessions:999900, tokens:999900000,
+        activity:[{date:'2026-01-01', count:2}], accountKeysStatus:'no-identity',
+        models:i === 0 ? [{name:longName, total:4}, {name:'second model', total:7}] : []}
+    })
+    var cardCounts = [[0, 0], [1, 1], [4, 2], [5, 3], [8, 4]]
+    var hostCounts = [0, 1, 2, 3, 5, 8]
+    var layouts = [[332, 2, 1, 1], [412, 2, 1, 1], [830, 4, 2, 3], [1100, 6, 3, 3], [1748, 10, 5, 6], [2600, 15, 7, 9]]
+    view.valueData = valueData(1000, [{name:hostPrefix + 'with cached usage', totals:{today:1000,seven:1000,thirty:1000}}])
+    view.toggleHost(machines[0].host)
+    cardCounts.forEach(function(counts) {
+      var count = counts[0], upper = counts[1]
+      view.rows = reports.slice(0, count)
+      if (count && !view.arrangement.expanded) view.toggleModelLists()
+      hostCounts.forEach(function(hostCount) {
+        view.fleetLiveAgents = {total:12 * hostCount, reporting:hostCount, hostsTotal:hostCount, hosts:machines.slice(0, hostCount)}
+        layouts.forEach(function(layout) {
+          testCase.width = layout[0]
+          var problem
+          for (var i = 0; i < 10; i++) {
+            wait(1)
+            problem = geometryProblem(hostCount, upper, count - upper, layout.slice(1))
+            if (!problem) break
+          }
+          compare(problem, '', layout[0] + ' px, ' + hostCount + ' machines, ' + count + ' cards')
+          if (layout[0] === 332 && hostCount === 2 && count === 1) {
+            var hosts = findChild(view, 'agents-live-hosts'), card = agentCards()[0]
+            verify(findChild(hosts.itemAt(0), 'agents-live-session').visible)
+            compare(findChild(card, 'agents-models-repeater').count, 2)
+            compare(card.opacity, 1)
+            compare(findChild(card, 'agents-card-body').opacity, 0.55)
+            verify(card.headingItem.visible && card.headingItem.opacity === 1)
+            var labels = ['agents-local-stats', 'agents-activity-label']
+            labels.forEach(function(id) {
+              var label = findChild(card, id)
+              verify(label.visible && label.lineCount > 1 && !label.truncated)
+            })
+          }
+        })
+      })
+    })
   }
   function test_layout_updates_after_content_and_width_change() {
     testCase.width = 900

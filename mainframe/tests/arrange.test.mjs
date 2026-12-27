@@ -126,37 +126,39 @@ test("default layers put subscriptions first and separate API credits with the A
   assert.deepEqual(Agents.layers(page), { cards: page.slice(1), upperCount: 3, liveAt: 0 });
 });
 
-test("visible user order fills the subscription slots and places the bar", () => {
+test("legacy orders sort within layers and place the bar using only visible cards", () => {
   const cards = [
     { name: "A", provider: "claude" }, { name: "B", provider: "codex" },
     { name: "C", provider: "gemini" }, { name: "D", provider: "grok" }, { name: "E", provider: "other" },
   ];
   const page = Agents.arrangeItems(Agents.sections(cards, [], {}));
   const id = name => page.find(item => item.name === name).id;
-  const order = [id("A"), id("D"), "live", id("B"), id("C"), id("E")];
-  const layout = (order, hidden = []) => Agents.layers(Arrange.visible(page, { order, hidden }));
+  const order = [id("C"), id("E"), "live", id("B"), id("D"), id("A")];
+  const layout = (order, hidden = []) => Agents.layers(Arrange.visibleInSavedOrder(page, { order, hidden }));
   const names = items => items.map(item => item.name);
   const middle = layout(order);
-  assert.deepEqual(names(middle.cards.slice(0, middle.upperCount)), ["A", "D", "B"]);
-  assert.deepEqual(names(middle.cards.slice(middle.upperCount)), ["C", "E"]);
+  assert.deepEqual(names(middle.cards.slice(0, middle.upperCount)), ["C", "B", "A"]);
+  assert.deepEqual(names(middle.cards.slice(middle.upperCount)), ["E", "D"]);
+  assert.deepEqual(names(Arrange.apply(page, { order })), ["C", "B", "A", "Running now", "E", "D"]);
   assert.equal(middle.liveAt, 1);
   assert.equal(layout(["live", ...order.filter(id => id !== "live")]).liveAt, 0);
   assert.equal(layout([...order.filter(id => id !== "live"), "live"]).liveAt, 2);
   assert.equal(layout(order, ["live"]).liveAt, -1);
   const hidden = layout(order, [id("A"), id("E")]);
   assert.equal(hidden.upperCount, 2);
-  assert.deepEqual(names(hidden.cards), ["D", "B", "C"]);
+  assert.deepEqual(names(hidden.cards), ["C", "B", "D"]);
   assert.equal(hidden.liveAt, 1);
-  assert.equal(layout(order, [id("A"), id("D")]).liveAt, 0);
-  assert.equal(layout(order, [id("B"), id("C"), id("E")]).liveAt, 2);
+  assert.equal(layout(order, [id("C"), id("E")]).liveAt, 0);
+  assert.equal(layout(order, [id("A"), id("B"), id("D")]).liveAt, 2);
+  assert.equal(layout(order, [id("D"), id("E")]).liveAt, 1);
   assert.deepEqual(layout(order, cards.map(card => id(card.name))), { cards: [], upperCount: 0, liveAt: 0 });
 });
 
-test("Codex credits stay in the subscription layer and Higgsfield can move into it", () => {
+test("Codex credits stay in the subscription layer and other balances stay below it", () => {
   const records = [
     { name: "Claude", provider: "claude", limits: [{ percent: 20 }] },
     { name: "Codex", provider: "codex", ready: false, paidAllowance: { state: "active", balance: "15", fetched_at: now } },
-    { name: "Higgsfield", provider: "higgsfield", balance: { remaining: 10, currency: "credits" } },
+    { name: "Higgsfield", provider: "higgsfield", ready: true, balance: { remaining: 10, currency: "credits" } },
   ];
   const cards = records.map(record => Agents.parse(JSON.stringify(record), record.name, now));
   const page = Agents.arrangeItems(Agents.sections(Agents.visible(cards, false)));
@@ -164,9 +166,33 @@ test("Codex credits stay in the subscription layer and Higgsfield can move into 
   assert.equal(Agents.layers(page).upperCount, 2);
 
   const saved = Arrange.move(none, page, page[3].id, -2);
-  const layout = Agents.layers(Arrange.visible(page, saved));
+  assert.deepEqual(saved, none);
+  const layout = Agents.layers(Arrange.visibleInSavedOrder(page, saved));
   assert.equal(layout.upperCount, 2);
-  assert.deepEqual(layout.cards.map(item => item.name), ["Higgsfield", "Claude", "Codex"]);
+  assert.deepEqual(layout.cards.map(item => item.name), ["Claude", "Codex", "Higgsfield"]);
+});
+
+test("grouped moves skip hidden cards and move the bar across whole visible layers", () => {
+  const page = [{id:"live", groupBreak:true},
+    {id:"a", group:0}, {id:"b", group:0}, {id:"c", group:0}, {id:"d", group:1}, {id:"e", group:1}];
+  const visible = saved => Arrange.visible(page, saved).map(item => item.id);
+  const move = (saved, id, step) => Arrange.move(saved, page, id, step);
+  const saved = {order:["d", "a", "away", "live", "b", "c", "e"], hidden:["b", "d"], expanded:["a"]};
+  assert.deepEqual(visible(saved), ["a", "c", "live", "e"]);
+  const reordered = move(saved, "a", 1);
+  assert.deepEqual(visible(reordered), ["c", "a", "live", "e"]);
+  assert.ok(reordered.order.includes("away"));
+  assert.deepEqual(reordered.expanded, ["a"]);
+  assert.deepEqual(reordered.hidden, ["b", "d"]);
+  assert.deepEqual(move(reordered, "a", 1), reordered);
+  assert.deepEqual(move(reordered, "b", -1), reordered);
+  assert.deepEqual(visible(move(reordered, "live", -1)), ["live", "c", "a", "e"]);
+  const bottom = move(reordered, "live", 1);
+  assert.deepEqual(visible(bottom), ["c", "a", "e", "live"]);
+  assert.deepEqual(visible(move(bottom, "live", -2)), ["live", "c", "a", "e"]);
+  const upperOnly = {...saved, hidden:["b", "d", "e"]};
+  assert.deepEqual(move(upperOnly, "live", 1), upperOnly);
+  assert.deepEqual(visible(move(upperOnly, "live", -1)), ["live", "a", "c"]);
 });
 
 const now = Date.now();

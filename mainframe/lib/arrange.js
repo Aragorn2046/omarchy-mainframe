@@ -15,8 +15,7 @@ function itemIds(item, idOf) {
   var ids = idOf ? idOf(item) : typeof item === 'string' ? item : item.ids && item.ids.length ? item.ids : item.id;
   return Array.isArray(ids) ? ids : [ids];
 }
-function apply(items, saved, idOf) {
-  var order = clean(saved).order;
+function orderedItems(items, order, idOf) {
   function rank(item) {
     var ranks = itemIds(item, idOf).map(function(id) { return order.indexOf(id); }).filter(function(i) { return i >= 0; });
     return ranks.length ? Math.min.apply(null, ranks) : -1;
@@ -31,6 +30,18 @@ function apply(items, saved, idOf) {
   });
   return result.map(function(entry) { return entry.item; });
 }
+function apply(items, saved, idOf) {
+  var ordered = orderedItems(items, clean(saved).order, idOf);
+  if (!ordered.some(function(item) { return item.group !== undefined || item.groupBreak; })) return ordered;
+  var upper = ordered.filter(function(item) { return item.group === 0; });
+  var lower = ordered.filter(function(item) { return item.group === 1; });
+  var at = ordered.findIndex(function(item) { return item.groupBreak; });
+  if (at < 0) return upper.concat(lower);
+  var before = ordered.slice(0, at).some(function(item) { return !isHidden(item, saved, idOf); });
+  var after = ordered.slice(at + 1).some(function(item) { return !isHidden(item, saved, idOf); });
+  var bar = [ordered[at]];
+  return !before ? bar.concat(upper, lower) : !after ? upper.concat(lower, bar) : upper.concat(bar, lower);
+}
 // An item is hidden only when every report on it is hidden, so a visible report never disappears into a hidden card.
 function isHidden(item, saved, idOf) {
   var hidden = clean(saved).hidden, ids = itemIds(item, idOf);
@@ -38,6 +49,9 @@ function isHidden(item, saved, idOf) {
 }
 function visible(items, saved, idOf) {
   return apply(items, saved, idOf).filter(function(item) { return !isHidden(item, saved, idOf); });
+}
+function visibleInSavedOrder(items, saved, idOf) {
+  return orderedItems(items, clean(saved).order, idOf).filter(function(item) { return !isHidden(item, saved, idOf); });
 }
 function allIds(items) {
   return idList(items.reduce(function(ids, item) { return ids.concat(itemIds(item)); }, []));
@@ -79,13 +93,45 @@ function completeOrder(order, shown) {
   });
   return order;
 }
+function moveTargets(rows, saved, from) {
+  var item = rows[from];
+  if (!item) return [];
+  if (item.group === undefined && !item.groupBreak) return rows.map(function(_, i) { return i; });
+  var targets = [from];
+  if (isHidden(item, saved)) return targets;
+  if (item.groupBreak) {
+    [0, 1].forEach(function(group) {
+      var first = -1, last = -1, visible = false;
+      rows.forEach(function(row, i) {
+        if (row.group !== group) return;
+        if (first < 0) first = i;
+        last = i;
+        if (!isHidden(row, saved)) visible = true;
+      });
+      if (visible) targets.push(last < from ? first : last);
+    });
+  } else {
+    rows.forEach(function(row, i) {
+      if (i !== from && row.group === item.group && !isHidden(row, saved)) targets.push(i);
+    });
+  }
+  return targets.sort(function(a, b) { return a - b; });
+}
 function move(saved, items, id, delta) {
   var next = clean(saved), shown = apply(items, next), from = find(shown, id);
   if (from < 0) return next;
-  var to = Math.max(0, Math.min(shown.length - 1, from + delta));
+  var targets = moveTargets(shown, next, from);
+  var to = targets[Math.max(0, Math.min(targets.length - 1, targets.indexOf(from) + delta))];
   if (to === from) return next;
   var ids = idList(itemIds(shown[from]));
-  var order = completeOrder(next.order, shown).filter(function(other) { return ids.indexOf(other) < 0; });
+  var order = completeOrder(next.order, shown);
+  if (shown[from].group !== undefined || shown[from].groupBreak) {
+    var present = order.map(function(id, index) { return {id:id, index:index, rank:find(shown, id)}; })
+      .filter(function(entry) { return entry.rank >= 0; });
+    var ranked = present.slice().sort(function(a, b) { return a.rank - b.rank || a.index - b.index; });
+    present.forEach(function(entry, i) { order[entry.index] = ranked[i].id; });
+  }
+  order = order.filter(function(other) { return ids.indexOf(other) < 0; });
   order.splice.apply(order, [firstRank(order, shown[to]) + (to > from ? 1 : 0), 0].concat(ids));
   next.order = limit(order, allIds(shown));
   return next;
@@ -106,5 +152,5 @@ function isExpanded(item, saved, idOf) {
   return itemIds(item, idOf).some(function(id) { return expanded.indexOf(id) >= 0; });
 }
 function reset(saved) { return {order:[], hidden:[], expanded:clean(saved).expanded}; }
-var api = {clean:clean, apply:apply, visible:visible, isHidden:isHidden, group:group, find:find, move:move, setHidden:setHidden, isExpanded:isExpanded, setExpanded:setExpanded, reset:reset};
+var api = {clean:clean, apply:apply, visible:visible, visibleInSavedOrder:visibleInSavedOrder, isHidden:isHidden, group:group, find:find, move:move, moveTargets:moveTargets, setHidden:setHidden, isExpanded:isExpanded, setExpanded:setExpanded, reset:reset};
 if (typeof module !== 'undefined' && module.exports) module.exports = api;

@@ -43,7 +43,7 @@ Item {
   }
   readonly property var arrangeItems: Agents.arrangeItems(Agents.sections(displayRows.concat(jevRow ? [jevRow] : []), creditRows, apiCreditAccounts))
   readonly property var hiddenItems: arrangeItems.filter(function(item) { return Arrange.isHidden(item, root.arrangement) })
-  readonly property var arranged: Agents.layers(Arrange.visible(arrangeItems, arrangement))
+  readonly property var arranged: Agents.layers(Arrange.visibleInSavedOrder(arrangeItems, arrangement))
   readonly property var cardRows: [Agents.evenRows(arranged.upperCount, scrollView.width, 340),
     Agents.evenRows(arranged.cards.length - arranged.upperCount, scrollView.width, 270)]
   readonly property var hostRows: Agents.evenRows(reportingHosts.length, machineGrid.width, 160)
@@ -251,10 +251,12 @@ Item {
                   TapHandler { onTapped: root.toggleHost(liveHost.modelData.host) }
                   ColumnLayout {
                     id: hostContent; anchors.left: parent.left; anchors.right: parent.right; anchors.margins: 12; spacing: 3
-                    RowLayout {
+                    Flow {
+                      id: hostHeading
                       Layout.fillWidth: true; spacing: 5
-                      Text { textFormat: Text.PlainText; objectName: 'agents-live-host-name'; text: (liveHost.expanded ? '▾ ' : '▸ ') + (liveHost.modelData.host || ''); color: root.ink; font.family: root.displayFamily; font.pixelSize: 12; Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideRight }
-                      Text { textFormat: Text.PlainText; objectName: 'agents-live-host-count'; text: String(liveHost.modelData.count || 0) + (liveHost.modelData.truncated ? '+' : '') + (liveHost.modelData.cap == null ? '' : ' / ' + liveHost.modelData.cap); color: liveHost.modelData.over ? root.critical : root.ink; font.family: root.displayFamily; font.pixelSize: 20; font.bold: true; Layout.maximumWidth: Math.floor(liveHost.width * 0.65); elide: Text.ElideRight }
+                      readonly property bool stacked: hostName.implicitWidth + spacing + hostCount.implicitWidth > width
+                      Text { id: hostName; textFormat: Text.PlainText; objectName: 'agents-live-host-name'; text: (liveHost.expanded ? '▾ ' : '▸ ') + (liveHost.modelData.host || ''); color: root.ink; font.family: root.displayFamily; font.pixelSize: 12; width: hostHeading.stacked ? parent.width : parent.width - hostHeading.spacing - hostCount.width; height: hostHeading.stacked ? implicitHeight : Math.max(implicitHeight, hostCount.implicitHeight); wrapMode: Text.Wrap; verticalAlignment: Text.AlignVCenter }
+                      Text { id: hostCount; textFormat: Text.PlainText; objectName: 'agents-live-host-count'; text: String(liveHost.modelData.count || 0) + (liveHost.modelData.truncated ? '+' : '') + (liveHost.modelData.cap == null ? '' : ' / ' + liveHost.modelData.cap); color: liveHost.modelData.over ? root.critical : root.ink; font.family: root.displayFamily; font.pixelSize: 20; font.bold: true; width: hostHeading.stacked ? parent.width : implicitWidth; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignRight }
                     }
                     Text { textFormat: Text.PlainText; objectName: 'agents-live-host-providers'; Layout.fillWidth: true; text: root.providerText(liveHost.modelData.providers); visible: text !== ''; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
                     Text { textFormat: Text.PlainText; Layout.fillWidth: true; visible: liveHost.modelData.headless > 0; text: liveHost.modelData.headless + ' headless'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; elide: Text.ElideRight }
@@ -263,9 +265,10 @@ Item {
                       delegate: Text {
                         objectName: 'agents-live-session'
                         required property int index
-                        readonly property var session: liveHost.modelData.sessions[index]
+                        readonly property var session: (liveHost.modelData.sessions || [])[index] || null
                         Layout.fillWidth: true; textFormat: Text.PlainText; wrapMode: Text.Wrap
-                        text: (session.label || session.provider) + ' · ' + session.account + ' · ' + (session.project || '—') + ' · ' + root.liveAge(session.age_s) + ' · ' + (session.interactive === true ? 'interactive' : session.interactive === false ? 'headless' : 'unknown') + ' · ' + root.liveMemory(session.rss)
+                        visible: session !== null
+                        text: session ? (session.label || session.provider) + ' · ' + session.account + ' · ' + (session.project || '—') + ' · ' + root.liveAge(session.age_s) + ' · ' + (session.interactive === true ? 'interactive' : session.interactive === false ? 'headless' : 'unknown') + ' · ' + root.liveMemory(session.rss) : ''
                         color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11
                       }
                     }
@@ -281,7 +284,7 @@ Item {
           id: cardRepeater; objectName: 'agents-cards-repeater'; model: root.arranged.cards.length
           onItemAdded: root.scheduleLayout()
           onItemRemoved: root.scheduleLayout()
-          delegate: Rectangle {
+          delegate: Item {
             id: card; objectName: 'agents-card'
             required property int index
             readonly property var entry: root.arranged.cards[index] || ({})
@@ -310,11 +313,13 @@ Item {
             property alias headingItem: heading
             property bool showHeading: false
             onContentHeightChanged: root.scheduleLayout()
-            radius: root.cyberStyle && root.cyberStyle.hudFrames ? 0 : 10; color: root.cardColor; border.width: root.cyberStyle && root.cyberStyle.hudFrames ? 0 : 1; border.color: root.borderColor; opacity: (gemini ? gemini.stale && !limits.length : modelData.stale) ? 0.55 : 1
             Text { id: heading; objectName: 'agents-provider-heading'; visible: card.showHeading; y: -height - 10; width: parent.width; text: root.cyberStyle && root.cyberStyle.hudFrames ? (card.entry.subtitle || '').toUpperCase() : (card.entry.subtitle || ''); textFormat: Text.PlainText; color: root.mutedInk; font.family: root.displayFamily; font.pixelSize: 12; elide: Text.ElideRight; onImplicitHeightChanged: root.scheduleLayout() }
-            Loader { objectName: "cyber-hud-loader"; anchors.fill: parent; active: root.cyberStyle && root.cyberStyle.hudFrames; sourceComponent: Cyber.HudFrame { accent: root.accent } }
-            Item {
+            Rectangle {
+              objectName: 'agents-card-body'
               anchors.fill: parent; clip: true
+              radius: root.cyberStyle && root.cyberStyle.hudFrames ? 0 : 10; color: root.cardColor; border.width: root.cyberStyle && root.cyberStyle.hudFrames ? 0 : 1; border.color: root.borderColor
+              opacity: (card.gemini ? card.gemini.stale && !card.limits.length : card.modelData.stale) ? 0.55 : 1
+              Loader { objectName: "cyber-hud-loader"; anchors.fill: parent; active: root.cyberStyle && root.cyberStyle.hudFrames; sourceComponent: Cyber.HudFrame { accent: root.accent } }
               ColumnLayout {
                 id: content; anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 12; spacing: 7
                 RowLayout {
@@ -381,12 +386,12 @@ Item {
                 Text { objectName: 'agents-shared-stats'; textFormat: Text.PlainText; visible: !!card.modelData.sharedStatsWith; Layout.fillWidth: true; text: 'Local stats shared with ' + Agents.sharedStatsName(card.modelData, root.rows) + (card.modelData.sharedProjectsFolder ? ' (same projects folder)' : ''); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
                 Text { objectName: 'agents-same-account'; textFormat: Text.PlainText; visible: !!card.fleetAlias && card.hasFleet; Layout.fillWidth: true; text: 'Same account as ' + (card.fleetAlias ? card.fleetAlias.sameAccountAs : ''); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
                 Text {
-                  objectName: 'agents-local-stats'; textFormat: Text.PlainText; Layout.fillWidth: true
+                  objectName: 'agents-local-stats'; textFormat: Text.PlainText; Layout.fillWidth: true; Layout.minimumWidth: 0
                   visible: !card.modelData.broken && !card.modelData.sharedStatsWith &&
                     (card.modelData.legacyGemini ? !!card.modelData.geminiReportedStats : !!card.modelData.showLocalStats)
                   text: card.modelData.legacyGemini ? 'Reported  ' + (card.modelData.geminiReportedStats || '') :
                     'Today  ' + Agents.units(card.modelData.prompts) + ' prompts · ' + Agents.units(card.modelData.sessions) + ' sessions · ' + Agents.units(card.modelData.tokens) + ' tokens'
-                  color: root.ink; font.family: 'monospace'; font.pixelSize: 11; elide: Text.ElideRight
+                  color: root.ink; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap
                 }
                 ColumnLayout {
                   visible: !!card.gemini; Layout.fillWidth: true; spacing: 4
@@ -395,7 +400,7 @@ Item {
                   Text { objectName: 'agents-gemini-limits'; textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; text: card.limits.length ? 'Google plan limits apply separately.' : 'Google quota readings are unavailable.'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10 }
                   Text { objectName: 'agents-gemini-cost'; textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; visible: !!text; text: card.gemini && card.gemini.costUsd !== null ? '7-day USD estimate  ' + UsageValue.money(card.gemini.costUsd) + (card.gemini.partial ? ' · partial' : '') : ''; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10 }
                 }
-                Text { objectName: 'agents-activity-label'; textFormat: Text.PlainText; visible: card.showActivity; text: card.gemini ? 'TOKENS · 7 DAYS · AMSTERDAM' : card.hasFleet ? 'TOKENS · ' + card.activity.length + ' DAYS (UTC) · ' + root.accountActivity.scope.short : 'MESSAGES · ' + card.activity.length + ' DAYS · THIS MACHINE' + (card.modelData.accountKeysStatus && card.modelData.accountKeysStatus !== 'ok' ? ' · no account identity' : ''); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10 }
+                Text { objectName: 'agents-activity-label'; textFormat: Text.PlainText; Layout.fillWidth: true; Layout.minimumWidth: 0; wrapMode: Text.Wrap; visible: card.showActivity; text: card.gemini ? 'TOKENS · 7 DAYS · AMSTERDAM' : card.hasFleet ? 'TOKENS · ' + card.activity.length + ' DAYS (UTC) · ' + root.accountActivity.scope.short : 'MESSAGES · ' + card.activity.length + ' DAYS · THIS MACHINE' + (card.modelData.accountKeysStatus && card.modelData.accountKeysStatus !== 'ok' ? ' · no account identity' : ''); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10 }
                 Row {
                   id: activityBars
                   visible: card.showActivity; Layout.fillWidth: true; Layout.preferredHeight: 25; spacing: 3

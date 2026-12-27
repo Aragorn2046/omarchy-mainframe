@@ -81,17 +81,17 @@ TestCase {
   function test_saved_order_moves_cards_and_headings() {
     view.arrangement = {order:[cardId('Delta'), cardId('Alpha'), cardId('Gamma'), 'live', cardId('Beta')], hidden:[]}
     settle()
-    compare(names(), 'live xAI Delta Anthropic Alpha OpenAI Gamma Anthropic Beta')
+    compare(names(), 'live Anthropic Alpha OpenAI Gamma Anthropic Beta xAI Delta')
     compare(view.arranged.upperCount, 3)
     var live = findChild(view, 'agents-live-card')
     var widths = [340, 412, 800, 1280, 1800]
     for (var i = 0; i < widths.length; i++) {
       testCase.width = widths[i]; settle()
-      verify(live.y > card('Gamma').y + card('Gamma').height)
-      verify(live.y + live.height < card('Beta').y)
+      verify(live.y > card('Beta').y + card('Beta').height)
+      verify(live.y + live.height < card('Delta').y)
     }
     view.arrangement = Arrange.move(view.arrangement, view.arrangeItems, 'live', 1); settle()
-    verify(live.y > card('Beta').y + card('Beta').height)
+    verify(live.y > card('Delta').y + card('Delta').height)
     compare(findChild(view, 'agents-value-card').y, live.y + live.height + 10)
   }
   function test_hidden_cards_leave_a_line_and_keep_totals() {
@@ -308,6 +308,43 @@ TestCase {
   function row(index) { return findChild(panel, 'arrange-rows').itemAt(index) }
   function part(index, name) { return findChild(row(index), 'arrange-' + name) }
   function order() { return panel.rows.map(function(item) { return item.id }).join('') }
+  function test_grouped_panel_arrows_and_drag() {
+    pageItems = view.arrangeItems
+    panelArrangement = {order:[cardId('Alpha'), cardId('Delta'), 'live', cardId('Beta'), cardId('Gamma')],
+      hidden:[cardId('Beta')]}
+    openPanel(1280)
+    function check(expected) {
+      view.arrangement = panelArrangement
+      settle()
+      compare(panel.rows.filter(function(item) { return !Arrange.isHidden(item, panelArrangement) })
+        .map(function(item) { return item.id }), expected)
+      var live = findChild(view, 'agents-live-card'), cards = findChild(view, 'agents-cards-repeater')
+      var drawn = [{id:'live', x:0, y:live.y}]
+      for (var i = 0; i < cards.count; i++) {
+        var item = cards.itemAt(i)
+        drawn.push({id:item.entry.id, x:item.x, y:item.y})
+      }
+      compare(drawn.sort(function(a, b) { return a.y - b.y || a.x - b.x }).map(function(item) { return item.id }), expected)
+    }
+    var alpha = cardId('Alpha'), gamma = cardId('Gamma'), delta = cardId('Delta')
+    check([alpha, gamma, 'live', delta])
+    verify(!part(0, 'up').enabled && part(0, 'down').enabled)
+    verify(!part(1, 'up').enabled && !part(1, 'down').enabled)
+    verify(!part(2, 'down').enabled && !part(4, 'up').enabled)
+    mouseClick(part(0, 'down'))
+    check([gamma, alpha, 'live', delta])
+    mouseClick(part(3, 'up'))
+    check(['live', gamma, alpha, delta])
+    verify(!part(0, 'up').enabled)
+    mouseClick(part(0, 'down'))
+    check([gamma, alpha, 'live', delta])
+    var handle = part(3, 'handle').mapToItem(panel, 10, 10)
+    mousePress(panel, handle.x, handle.y)
+    mouseMove(panel, handle.x, handle.y + panel.rowHeight)
+    mouseRelease(panel, handle.x, handle.y + panel.rowHeight)
+    check([gamma, alpha, delta, 'live'])
+    verify(!part(4, 'down').enabled)
+  }
   function test_buttons_and_drag_agree_data() { return [{tag:'phone', size:412}, {tag:'desktop', size:1280}] }
   function test_buttons_and_drag_agree(data) {
     openPanel(data.size)

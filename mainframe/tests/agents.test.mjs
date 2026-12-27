@@ -937,12 +937,14 @@ test('services report credit balances without plan limits', () => {
     assert.equal(row.paidAllowance.text, 'Credits · 1234.50 · Last known');
     assert.equal(row.paidAllowance.muted, true);
   }
-  for (const changes of [{ready:false}, {provider:'codex', ready:false}, {balance:{...balance, currency:'USD'}},
-    ...[-1, '12', null, Infinity].map(remaining => ({balance:{...balance, remaining}}))]) {
+  for (const changes of [{ready:false}, {ready:undefined}, {ready:1}, {balance:{...balance, currency:'USD'}},
+    {balance:{remaining:1234.5}}, ...[-1, '12', null].map(remaining => ({balance:{...balance, remaining}}))]) {
     const row = parse(changes);
     assert.equal(row.paidAllowance, null);
     assert.deepEqual(A.visible([row], false), []);
   }
+  const infinite = A.parse('{"ready":true,"balance":{"remaining":1e999,"currency":"credits"}}', 'service', now);
+  assert.equal(infinite.paidAllowance, null);
 });
 
 test('service allowances use the Codex credit format and require a ready report', () => {
@@ -950,17 +952,38 @@ test('service allowances use the Codex credit format and require a ready report'
   const parse = (provider, changes) => A.parse(JSON.stringify({provider, ready:true, limits:[], paidAllowance, ...changes}), 'service', now);
   for (const provider of ['openai', 'gemini', 'other']) {
     assert.equal(parse(provider).paidAllowance.text, 'Credits · 1234.50');
+    assert.equal(parse(provider, {paidAllowance:{...paidAllowance, balance:1234.5, currency:'credits'}}).paidAllowance.text, 'Credits · 1234.50');
     assert.equal(parse(provider, {paidAllowance:{...paidAllowance, stale:true}}).paidAllowance.muted, true);
-    const unavailable = parse(provider, {ready:false});
-    assert.equal(unavailable.paidAllowance, null);
-    assert.equal(unavailable.unavailable, true);
+    for (const ready of [false, undefined, 'true']) {
+      const unavailable = parse(provider, {ready});
+      assert.equal(unavailable.paidAllowance, null);
+      assert.equal(unavailable.unavailable, true);
+    }
   }
+  const balance = {remaining:10, currency:'credits'};
+  for (const unusable of [null, [], {...paidAllowance, currency:'USD'}, {...paidAllowance, currency:null},
+    {...paidAllowance, state:'unlimited'}, {...paidAllowance, balance:-1}, {...paidAllowance, balance:'bad'}]) {
+    assert.equal(parse('other', {paidAllowance:unusable}).paidAllowance, null);
+    assert.equal(parse('other', {paidAllowance:unusable, balance, updatedAt:new Date(now).toISOString()}).paidAllowance.text, 'Credits · 10.00');
+  }
+  const raw = '{"ready":true,"paidAllowance":{"state":"active","balance":1e999}';
+  assert.equal(A.parse(raw + '}', 'service', now).paidAllowance, null);
+  assert.equal(A.parse(raw + ',"balance":{"remaining":10,"currency":"credits"}}', 'service', now).paidAllowance.text,
+    'Credits · 10.00 · Last known');
   const codex = parse('codex', {ready:false});
   assert.equal(codex.paidAllowance.text, 'Credits · 1234.50');
   assert.equal(codex.unavailable, false);
   const claude = parse('claude', {ready:false});
   assert.equal(claude.paidAllowance.text, 'Extra usage · Active');
   assert.equal(claude.unavailable, false);
+  for (const provider of ['claude', 'codex']) {
+    assert.equal(parse(provider, {paidAllowance:undefined, balance}).paidAllowance, null);
+    assert.equal(parse(provider, {paidAllowance:[], balance}).paidAllowance, null);
+  }
+  assert.equal(parse('codex', {paidAllowance:{...paidAllowance, currency:'USD', credit_cap:'2500'}}).paidAllowance.text, 'Credits · 1234.50 / 2500.00');
+  assert.equal(parse('codex', {paidAllowance:{...paidAllowance, balance:1234.5}, balance}).paidAllowance, null);
+  assert.equal(parse('codex', {paidAllowance:{...paidAllowance, state:'unlimited'}}).paidAllowance.text, 'Credits · Unlimited');
+  assert.equal(parse('codex', {paidAllowance:{...paidAllowance, state:'none'}}).paidAllowance.text, 'Credits · None');
   assert.equal(parse('other', {balance:{remaining:1234.5, currency:'credits'}, paidAllowance:{...paidAllowance, balance:'0'}})
     .paidAllowance.text, 'Credits · 0.00');
 });
