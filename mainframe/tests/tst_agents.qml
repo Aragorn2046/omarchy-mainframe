@@ -328,12 +328,18 @@ TestCase {
     var now = Date.now()
     function row(name, provider, allowance) {
       allowance.fetched_at = now
-      return Agents.parse(JSON.stringify({name:name, provider:provider, updatedAt:new Date(now).toISOString(), paidAllowance:allowance}), name, now)
+      return Agents.parse(JSON.stringify({name:name, provider:provider, ready:false, updatedAt:new Date(now).toISOString(), paidAllowance:allowance}), name, now)
     }
+    var balance = {remaining:1234.5, currency:'credits'}
+    var service = {name:'Service', provider:'other', ready:true, limits:[], balance:balance}
+    var fresh = Agents.parse(JSON.stringify(Object.assign({}, service, {updatedAt:new Date(now).toISOString()})), 'service', now)
+    var old = Agents.parse(JSON.stringify(Object.assign({}, service, {name:'Other service'})), 'other-service', now)
     view.rows = [row('Account A', 'claude', {state:'cap_reached',spent_minor:1125,cap_minor:1000,exponent:2,currency:'USD'}),
-                 row('Account B', 'claude', {state:'off'}), row('Account C', 'codex', {state:'active',balance:'630.03125',stale:true})]
+                 row('Account B', 'claude', {state:'off'}), row('Account C', 'codex', {state:'active',balance:'630.03125',stale:true}), fresh, old]
     var cards = agentCards()
-    compare(cards.length, 3)
+    compare(cards.length, 5)
+    compare(view.arranged.upperCount, 3)
+    compare(cards.slice(0, 3).map(function(card) { return card.modelData.name }), ['Account A', 'Account B', 'Account C'])
     var capped = cards.find(function(card) { return card.modelData.name === 'Account A' })
     var off = cards.find(function(card) { return card.modelData.name === 'Account B' })
     var credits = cards.find(function(card) { return card.modelData.name === 'Account C' })
@@ -344,6 +350,12 @@ TestCase {
     verify(!findChild(off, 'agents-paid-meter').visible)
     compare(findChild(credits, 'agents-paid-allowance').text, 'Credits · 630.03 · Last known')
     verify(!findChild(credits, 'agents-paid-meter').visible)
+    var serviceLine = findChild(agentCard('Service'), 'agents-paid-allowance')
+    compare(serviceLine.text, 'Credits · 1234.50')
+    compare(serviceLine.color, view.ink)
+    var oldLine = findChild(agentCard('Other service'), 'agents-paid-allowance')
+    compare(oldLine.text, 'Credits · 1234.50 · Last known')
+    compare(oldLine.color, view.mutedInk)
   }
   function test_jev_card_content_and_layout() {
     view.rows = []
@@ -719,7 +731,11 @@ TestCase {
     compare(count.text, '17 / 20')
     compare(count.color, findChild(view, 'agents-live-total').color)
     verify(count.font.bold)
-    verify(Math.abs(count.x + count.width - row.width) < 1)
+    compare(name.mapToItem(row, 0, 0).x, 12)
+    compare(count.mapToItem(row, count.width, 0).x, row.width - 12)
+    compare(fleetProviders.parent.mapToItem(live, 0, 0).x, 12)
+    compare(missing.mapToItem(live, 0, 0).x, 12)
+    compare(accounts.mapToItem(live, 0, 0).x, 12)
     verify(name.x + name.width <= count.x && count.font.pixelSize === 20)
     verify(hostProviders.y >= count.mapToItem(row, 0, count.height).y)
     compare(hostProviders.color, view.mutedInk)
@@ -892,9 +908,20 @@ TestCase {
         compare(hosts.itemAt(2).y, hosts.itemAt(3).y)
         verify(cards.every(function(card) { return card.width === width }))
       }
-      compare(upper[1].showHeading, upper[1].y !== upper[0].y)
-      compare(lower[1].showHeading, lower[1].y !== lower[0].y)
-      compare(lower[2].showHeading, lower[2].y !== lower[1].y)
+      if (width === 1748) {
+        upper.forEach(function(card, index) {
+          var host = hosts.itemAt(index)
+          compare(host.mapToItem(bar, 0, 0).x, card.x)
+          compare(host.width, card.width)
+        })
+      }
+      compare(upper[0].showHeading, true)
+      compare(upper[1].showHeading, false)
+      compare(upper[2].showHeading, true)
+      compare(lower[0].showHeading, true)
+      compare(lower[1].showHeading, false)
+      compare(lower[2].showHeading, width !== 412 && lower[2].y !== lower[1].y)
+      compare(lower[3].showHeading, true)
       var oldBar = bar.height, oldCard = upper[0].height
       view.toggleHost(names[0])
       view.toggleModelLists()
@@ -908,6 +935,36 @@ TestCase {
       view.toggleModelLists()
       tryVerify(function() { return bar.height === oldBar && upper[0].height === oldCard && view.checkLayout() === 0 })
     })
+  }
+  function test_machine_bar_phone_sizes() {
+    var hosts = findChild(view, 'agents-live-hosts')
+    var widths = [332, 384], counts = [2, 4]
+    widths.forEach(function(width) {
+      testCase.width = width
+      counts.forEach(function(count) {
+        var reporting = Array.from({length:count}, function(_, index) {
+          return {host:'Host ' + index, count:0, status:'reporting'}
+        })
+        view.fleetLiveAgents = {total:0, reporting:count, hostsTotal:count, hosts:reporting}
+        tryVerify(function() { return view.flick.width === width && hosts.count === count && view.checkLayout() === 0 })
+        for (var index = 0; index < count; index += 2) {
+          var left = hosts.itemAt(index), right = hosts.itemAt(index + 1)
+          compare(left.x, 0)
+          compare(left.y, right.y)
+          compare(left.width, (width - 10) / 2)
+          compare(right.x + right.width, width)
+          verify(left.height >= 44 && right.height >= 44)
+          if (index) verify(left.y > hosts.itemAt(0).y)
+          var divider = findChild(right, 'agents-live-host-divider')
+          verify(divider.visible)
+          compare(right.x + divider.x + divider.width / 2, left.width + 5)
+          verify(!findChild(left, 'agents-live-host-divider').visible)
+        }
+      })
+    })
+    var cell = hosts.itemAt(1)
+    mouseClick(cell, cell.width - 1, 43)
+    tryVerify(function() { return cell.expanded })
   }
   function test_layout_updates_after_content_and_width_change() {
     testCase.width = 900

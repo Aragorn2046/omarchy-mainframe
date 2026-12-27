@@ -921,8 +921,52 @@ test('category recognizes provider in full account id', () => {
 });
 
 
+test('services report credit balances without plan limits', () => {
+  const updatedAt = new Date(now).toISOString();
+  const balance = {remaining:1234.5, funded:0, spent:0, currency:'credits', estimated:false};
+  const record = {provider:'other', ready:true, limits:[], updatedAt, balance};
+  const parse = changes => A.parse(JSON.stringify({...record, ...changes}), 'service', now);
+  const fresh = parse({});
+  assert.deepEqual(A.visible([fresh], false), [fresh]);
+  assert.equal(fresh.paidAllowance.text, 'Credits · 1234.50');
+  assert.equal(fresh.paidAllowance.fraction, null);
+  assert.equal(fresh.paidAllowance.muted, false);
+  assert.equal(parse({balance:{...balance, remaining:0}}).paidAllowance.text, 'Credits · 0.00');
+  for (const updatedAt of [undefined, new Date(now - 7200001).toISOString()]) {
+    const row = parse({updatedAt});
+    assert.equal(row.paidAllowance.text, 'Credits · 1234.50 · Last known');
+    assert.equal(row.paidAllowance.muted, true);
+  }
+  for (const changes of [{ready:false}, {provider:'codex', ready:false}, {balance:{...balance, currency:'USD'}},
+    ...[-1, '12', null, Infinity].map(remaining => ({balance:{...balance, remaining}}))]) {
+    const row = parse(changes);
+    assert.equal(row.paidAllowance, null);
+    assert.deepEqual(A.visible([row], false), []);
+  }
+});
+
+test('service allowances use the Codex credit format and require a ready report', () => {
+  const paidAllowance = {state:'active', balance:'1234.5', fetched_at:now, stale:false};
+  const parse = (provider, changes) => A.parse(JSON.stringify({provider, ready:true, limits:[], paidAllowance, ...changes}), 'service', now);
+  for (const provider of ['openai', 'gemini', 'other']) {
+    assert.equal(parse(provider).paidAllowance.text, 'Credits · 1234.50');
+    assert.equal(parse(provider, {paidAllowance:{...paidAllowance, stale:true}}).paidAllowance.muted, true);
+    const unavailable = parse(provider, {ready:false});
+    assert.equal(unavailable.paidAllowance, null);
+    assert.equal(unavailable.unavailable, true);
+  }
+  const codex = parse('codex', {ready:false});
+  assert.equal(codex.paidAllowance.text, 'Credits · 1234.50');
+  assert.equal(codex.unavailable, false);
+  const claude = parse('claude', {ready:false});
+  assert.equal(claude.paidAllowance.text, 'Extra usage · Active');
+  assert.equal(claude.unavailable, false);
+  assert.equal(parse('other', {balance:{remaining:1234.5, currency:'credits'}, paidAllowance:{...paidAllowance, balance:'0'}})
+    .paidAllowance.text, 'Credits · 0.00');
+});
+
 test('even rows fill the available width with balanced whole-pixel cells', () => {
-  for (const minimum of [190, 340, 270]) {
+  for (const minimum of [160, 340, 270]) {
     for (let count = 0; count <= 8; count++) {
       for (let width = 300; width <= 2600; width++) {
         const rows = A.evenRows(count, width, minimum);

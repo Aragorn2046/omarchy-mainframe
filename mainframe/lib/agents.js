@@ -220,7 +220,11 @@ function legacyGeminiStats(record) {
   }).map(function(field) { return units(record[field[0]]) + ' ' + field[1]; }).join(' · ');
 }
 function paidAllowance(d, now) {
-  var a = d.paidAllowance;
+  var a = d.paidAllowance, balance = null;
+  if (a == null && d.balance && d.balance.currency === 'credits' && isCount(d.balance.remaining)) {
+    balance = d.balance.remaining;
+    a = {state:'active', fetched_at:d.updatedAt};
+  }
   if (!a || typeof a !== 'object' || Array.isArray(a)) return null;
   var provider = d.provider || String(d.id || '').split('-')[0];
   var state = a.state, text = '', fraction = null;
@@ -236,7 +240,7 @@ function paidAllowance(d, now) {
   function credits(value) {
     return typeof value === 'string' && /^\d{1,12}(?:\.\d{1,16})?$/.test(value) ? Number(value) : null;
   }
-  if (provider === 'claude') {
+  if (provider === 'claude' && balance === null) {
     var states = {off:'Off', active:'Active', cap_reached:'Cap reached', blocked:'Blocked until reset'};
     if (!Object.prototype.hasOwnProperty.call(states, state)) return null;
     var spent = '', cap = '';
@@ -246,16 +250,16 @@ function paidAllowance(d, now) {
       if (spent && cap && a.cap_minor > 0) fraction = Math.min(1, a.spent_minor / a.cap_minor);
     }
     text = 'Extra usage · ' + (spent ? spent + (cap ? ' / ' + cap : '') + ' · ' : '') + states[state];
-  } else if (provider === 'codex') {
-    if (state === 'unlimited') text = 'Credits · Unlimited';
-    else if (state === 'none') text = 'Credits · None';
-    else if (state === 'active') {
-      var balance = credits(a.balance), creditCap = credits(a.credit_cap);
-      if (balance === null) return null;
-      text = 'Credits · ' + balance.toFixed(2) + (creditCap ? ' / ' + creditCap.toFixed(2) : '');
-      if (creditCap) fraction = Math.min(1, balance / creditCap);
-    } else return null;
-  } else return null;
+  } else if (state === 'active') {
+    if (d.ready === false && (balance !== null || provider !== 'codex')) return null;
+    if (balance === null) balance = credits(a.balance);
+    if (balance === null) return null;
+    var creditCap = credits(a.credit_cap);
+    text = 'Credits · ' + balance.toFixed(2) + (creditCap ? ' / ' + creditCap.toFixed(2) : '');
+    if (creditCap) fraction = Math.min(1, balance / creditCap);
+  } else if (provider === 'codex' && state === 'unlimited') text = 'Credits · Unlimited';
+  else if (provider === 'codex' && state === 'none') text = 'Credits · None';
+  else return null;
   var resetAt = Date.parse(a.resets_at);
   return {text:text + (stale ? ' · Last known' : ''), fraction:fraction, critical:critical && !stale,
     muted:stale || state === 'off' || state === 'none', reset:isFinite(resetAt) ? 'Reset ' + new Date(resetAt).toLocaleString() : ''};

@@ -152,6 +152,23 @@ test("visible user order fills the subscription slots and places the bar", () =>
   assert.deepEqual(layout(order, cards.map(card => id(card.name))), { cards: [], upperCount: 0, liveAt: 0 });
 });
 
+test("Codex credits stay in the subscription layer and Higgsfield can move into it", () => {
+  const records = [
+    { name: "Claude", provider: "claude", limits: [{ percent: 20 }] },
+    { name: "Codex", provider: "codex", ready: false, paidAllowance: { state: "active", balance: "15", fetched_at: now } },
+    { name: "Higgsfield", provider: "higgsfield", balance: { remaining: 10, currency: "credits" } },
+  ];
+  const cards = records.map(record => Agents.parse(JSON.stringify(record), record.name, now));
+  const page = Agents.arrangeItems(Agents.sections(Agents.visible(cards, false)));
+  assert.deepEqual(page.map(item => item.name), ["Running now", "Claude", "Codex", "Higgsfield"]);
+  assert.equal(Agents.layers(page).upperCount, 2);
+
+  const saved = Arrange.move(none, page, page[3].id, -2);
+  const layout = Agents.layers(Arrange.visible(page, saved));
+  assert.equal(layout.upperCount, 2);
+  assert.deepEqual(layout.cards.map(item => item.name), ["Higgsfield", "Claude", "Codex"]);
+});
+
 const now = Date.now();
 const cardItems = cards => Agents.arrangeItems(Agents.sections(cards, [], {})).slice(1);
 const report = (record, account) => Agents.parse(JSON.stringify({ provider: "claude", todayPrompts: 1, ...record }), record.id + ".json", now, account);

@@ -439,6 +439,7 @@ python3 mainframe/config_manager.py refresh
 | Running now | Process scan on each reporting machine |
 
 The Agents page starts with a full-width Running now bar. Anthropic, OpenAI Codex and Google Gemini subscriptions fill the next layer. Grok, other services, pay-per-token accounts and separate API credits fill the layer below. Each layer uses balanced rows. Paid allowance rows sit below the plan meters on their account cards. A failed check keeps the last reading and marks it as last known.
+Credit balances can appear without plan meters. Mainframe marks balances older than two hours or of unknown age as `Last known`.
 
 When multiple reports match the same meter, Mainframe shows the meter once and names the other reports and their values on the card. Every report grouped on a card must match every other report in that group. A report with local activity keeps its own card and names its meters and the card that shows them. A card named as another visible card's shared-stats partner stays visible and takes priority as the meter's primary card when it covers the matching reports. A match requires the same family and category, the same warning level band, a matching future reset, and fresh readings taken within 15 minutes that agree. Two whole-number readings must match exactly. A whole-number and a fractional reading agree when the whole number is the fractional value rounded or rounded down. Two fractional readings may differ by at most 0.1 percentage point. Older or stale readings stay on their own cards with their age.
 

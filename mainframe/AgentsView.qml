@@ -46,7 +46,7 @@ Item {
   readonly property var arranged: Agents.layers(Arrange.visible(arrangeItems, arrangement))
   readonly property var cardRows: [Agents.evenRows(arranged.upperCount, scrollView.width, 340),
     Agents.evenRows(arranged.cards.length - arranged.upperCount, scrollView.width, 270)]
-  readonly property var hostRows: Agents.evenRows(reportingHosts.length, machineGrid.width, 190)
+  readonly property var hostRows: Agents.evenRows(reportingHosts.length, machineGrid.width, 160)
   readonly property string displayFamily: cyberStyle && cyberStyle.displayFont ? cyberStyle.fontFamily : 'monospace'
   property double geminiClock: Date.now()
   onVisibleChanged: if (visible) geminiClock = Date.now()
@@ -105,15 +105,16 @@ Item {
   onCardRowsChanged: scheduleLayout()
   onHostRowsChanged: scheduleLayout()
   function placeRows(rows, repeater, first, top) {
+    var singleColumn = rows.length > 0 && rows[0].length === 1, previousKey
     rows.forEach(function(row) {
-      var height = 0, headingHeight = 0, previousKey
+      var height = 0, headingHeight = 0
       row.forEach(function(slot, column) {
         var item = repeater.itemAt(first + column)
         if (!item) return
         item.x = slot.x; item.width = slot.width
         height = Math.max(height, item.contentHeight)
         if (item.headingItem) {
-          item.showHeading = column === 0 || item.entry.key !== previousKey
+          item.showHeading = (column === 0 && !singleColumn) || item.entry.key !== previousKey
           previousKey = item.entry.key
           if (item.showHeading) headingHeight = Math.max(headingHeight, item.headingItem.height)
         }
@@ -141,6 +142,7 @@ Item {
     var failures = 0
     function differs(a, b) { return Math.abs(a - b) > 0.01 }
     function checkRows(rows, repeater, first, top) {
+      var singleColumn = rows.length > 0 && rows[0].length === 1, previousKey
       rows.forEach(function(row) {
         var items = row.map(function(slot, column) { return repeater.itemAt(first + column) })
         if (items.some(function(item) { return !item })) { failures++; return }
@@ -154,10 +156,11 @@ Item {
           if (differs(item.x, row[column].x) || differs(item.width, row[column].width) ||
               Math.abs(item.width - items[0].width) > 1 || differs(item.y, top) || differs(item.height, height)) failures++
           if (item.headingItem) {
-            var show = column === 0 || item.entry.key !== items[column - 1].entry.key
+            var show = (column === 0 && !singleColumn) || item.entry.key !== previousKey
+            previousKey = item.entry.key
             if (item.showHeading !== show || (show && (differs(item.headingItem.y, -item.headingItem.height - 10) ||
                 differs(item.headingItem.width, item.width)))) failures++
-          }
+          } else if (root.compact && item.height < 44) failures++
         })
         first += row.length
         top += height + 10
@@ -170,7 +173,8 @@ Item {
         var hostBottom = Math.max(0, checkRows(hostRows, hostRepeater, 0, 0) - 10)
         if (differs(liveCard.width, scrollView.width) || differs(liveCard.x, 0) || differs(liveCard.y, top) ||
             differs(liveCard.height, liveCard.contentHeight) ||
-            (hostRows.length && differs(machineGrid.height, hostBottom))) failures++
+            (hostRows.length && (differs(machineGrid.height, hostBottom) || differs(machineGrid.width, liveCard.width) ||
+              differs(machineGrid.x + liveContent.x, 0)))) failures++
         top += liveCard.height + 10
       }
       if (layer < 2) top = checkRows(cardRows[layer], cardRepeater, layer ? arranged.upperCount : 0, top)
@@ -220,15 +224,15 @@ Item {
           radius: root.cyberStyle && root.cyberStyle.hudFrames ? 0 : 10; color: root.cardColor; border.width: root.cyberStyle && root.cyberStyle.hudFrames ? 0 : 1; border.color: root.borderColor; clip: true
           Loader { objectName: 'cyber-hud-loader'; anchors.fill: parent; active: root.cyberStyle && root.cyberStyle.hudFrames; sourceComponent: Cyber.HudFrame { accent: root.accent } }
           ColumnLayout {
-            id: liveContent; anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 10; spacing: 6
+            id: liveContent; anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.topMargin: 10; spacing: 6
             Flow {
-              Layout.fillWidth: true; spacing: 8
+              Layout.fillWidth: true; Layout.leftMargin: 12; Layout.rightMargin: 12; spacing: 8
               Text { textFormat: Text.PlainText; text: 'Running now'; color: root.ink; font.family: root.displayFamily; font.pixelSize: 12; font.bold: true }
               Text { textFormat: Text.PlainText; objectName: 'agents-live-total'; text: root.fleetLiveAgents.reporting > 0 ? String(root.fleetLiveAgents.total || 0) + (root.fleetLiveAgents.truncated ? '+' : '') : '—'; color: root.ink; font.family: 'monospace'; font.pixelSize: 12; font.bold: true }
               Text { textFormat: Text.PlainText; objectName: 'agents-live-reporting'; text: (root.fleetLiveAgents.reporting || 0) + '/' + (root.fleetLiveAgents.hostsTotal || 0) + ' reporting'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11 }
               Text { objectName: 'agents-live-providers'; visible: text !== ''; width: Math.min(implicitWidth, parent.width); textFormat: Text.PlainText; text: root.providerText(root.fleetLiveAgents.providers); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
             }
-            Text { textFormat: Text.PlainText; objectName: 'agents-live-empty'; Layout.fillWidth: true; visible: root.fleetLiveAgents.total === 0; text: root.fleetLiveAgents.reporting > 0 ? 'No agents running' : 'No machine reporting'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 12; elide: Text.ElideRight }
+            Text { textFormat: Text.PlainText; objectName: 'agents-live-empty'; Layout.fillWidth: true; Layout.leftMargin: 12; Layout.rightMargin: 12; visible: root.fleetLiveAgents.total === 0; text: root.fleetLiveAgents.reporting > 0 ? 'No agents running' : 'No machine reporting'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 12; elide: Text.ElideRight }
             Item {
               id: machineGrid; Layout.fillWidth: true; visible: root.reportingHosts.length > 0
               Repeater {
@@ -241,12 +245,12 @@ Item {
                   readonly property var modelData: root.reportingHosts[index] || ({})
                   readonly property bool tapTarget: true
                   readonly property bool expanded: root.expandedHosts[modelData.host] === true
-                  readonly property real contentHeight: hostContent.implicitHeight
+                  readonly property real contentHeight: Math.max(root.compact ? 44 : 0, hostContent.implicitHeight)
                   onContentHeightChanged: root.scheduleLayout()
-                  Rectangle { x: -5; width: 1; height: parent.height; visible: liveHost.x > 0; color: root.borderColor }
+                  Rectangle { objectName: 'agents-live-host-divider'; x: -5 - width / 2; width: 1; height: parent.height; visible: liveHost.x > 0; color: root.borderColor }
                   TapHandler { onTapped: root.toggleHost(liveHost.modelData.host) }
                   ColumnLayout {
-                    id: hostContent; width: parent.width; spacing: 3
+                    id: hostContent; anchors.left: parent.left; anchors.right: parent.right; anchors.margins: 12; spacing: 3
                     RowLayout {
                       Layout.fillWidth: true; spacing: 5
                       Text { textFormat: Text.PlainText; objectName: 'agents-live-host-name'; text: (liveHost.expanded ? '▾ ' : '▸ ') + (liveHost.modelData.host || ''); color: root.ink; font.family: root.displayFamily; font.pixelSize: 12; Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideRight }
@@ -269,8 +273,8 @@ Item {
                 }
               }
             }
-            Text { objectName: 'agents-live-not-reporting'; Layout.fillWidth: true; visible: root.missingHosts.length > 0; textFormat: Text.PlainText; text: 'Not reporting: ' + root.missingHosts.map(function(host) { return root.unbreakable(host.host + (host.note ? ' (' + host.note + ')' : '')) }).join(' · '); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
-            Text { objectName: 'agents-live-accounts'; Layout.fillWidth: true; visible: text !== ''; textFormat: Text.PlainText; text: root.accountText(root.fleetLiveAgents.accounts); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
+            Text { objectName: 'agents-live-not-reporting'; Layout.fillWidth: true; Layout.leftMargin: 12; Layout.rightMargin: 12; visible: root.missingHosts.length > 0; textFormat: Text.PlainText; text: 'Not reporting: ' + root.missingHosts.map(function(host) { return root.unbreakable(host.host + (host.note ? ' (' + host.note + ')' : '')) }).join(' · '); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
+            Text { objectName: 'agents-live-accounts'; Layout.fillWidth: true; Layout.leftMargin: 12; Layout.rightMargin: 12; visible: text !== ''; textFormat: Text.PlainText; text: root.accountText(root.fleetLiveAgents.accounts); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
           }
         }
         Repeater {
