@@ -383,8 +383,8 @@ Item {
                     Meter { objectName: 'agents-limit-meter'; visible: card.modelData.kind !== 'jev' || modelData.percent != null; opacity: modelData.stale ? 0.4 : 1; cyberStyle: root.cyberStyle; Layout.fillWidth: true; implicitHeight: 6; fraction: appearance.fraction === null ? 0 : appearance.fraction; fill: appearance.tone === 'neutral' ? root.mutedInk : appearance.tone === 'critical' ? root.critical : appearance.tone === 'warning' ? root.warning : root.accent; track: root.track; critical: appearance.critical; warningInk: root.ink }
                     GridLayout {
                       id: limitTiming
-                      Layout.fillWidth: true; visible: !!modelData.reset || !!modelData.forecast; columnSpacing: 0; rowSpacing: 0
-                      columns: !resetText.text || !forecastText.text || resetText.implicitWidth + forecastText.implicitWidth > width ? 1 : 2
+                      Layout.fillWidth: true; visible: !!modelData.reset || !!modelData.forecast; columnSpacing: 10; rowSpacing: 0
+                      columns: !resetText.text || !forecastText.text || resetText.implicitWidth + columnSpacing + forecastText.implicitWidth > width ? 1 : 2
                       Text { id: resetText; objectName: 'agents-limit-reset'; textFormat: Text.PlainText; visible: !!text; text: modelData.reset || ''; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; wrapMode: Text.Wrap; Layout.fillWidth: true }
                       Text { id: forecastText; objectName: 'agents-limit-forecast'; textFormat: Text.PlainText; visible: !!text; text: modelData.forecast ? modelData.forecast.text : ''; color: modelData.forecast && modelData.forecast.warn ? root.warning : root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignRight; Layout.fillWidth: limitTiming.columns === 1 }
                     }

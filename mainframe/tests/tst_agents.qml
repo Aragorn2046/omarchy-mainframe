@@ -1038,7 +1038,7 @@ TestCase {
       if (needsStack) {
         verify(rightStart.y >= leftEnd.y - 0.01, right.text)
       } else {
-        verify(rightStart.x >= leftEnd.x - 0.01 && rightStart.y < leftEnd.y, right.text)
+        verify(rightStart.x >= leftEnd.x + spacing - 0.01 && rightStart.y < leftEnd.y, right.text)
       }
       fuzzyCompare(rightStart.x + right.width, card.width - 12, 0.01)
       return needsStack
@@ -1057,7 +1057,7 @@ TestCase {
         var resetItem = findChild(card, 'agents-limit-reset'), forecastItem = findChild(card, 'agents-limit-forecast')
         compare(resetItem.text, reset)
         compare(forecastItem.text, forecast)
-        compare(checkPair(resetItem, forecastItem, card, 0), width === 1110)
+        checkPair(resetItem, forecastItem, card, 10)
         checkPair(findChild(card, 'agents-card-name'), findChild(card, 'agents-card-plan'), card, 5)
         verify(findChild(card, 'agents-paid-allowance').visible)
         verify(findChild(card, 'agents-activity-label').visible, card.modelData.name)
@@ -1065,6 +1065,16 @@ TestCase {
         checkText(findChild(card, 'agents-card-body'), card)
       }
       verify(findChild(cards[0], 'agents-api-credit').visible)
+    }
+
+    view.rows = view.rows.slice(0, 1)
+    var firstCard = agentCards()[0]
+    var resetText = findChild(firstCard, 'agents-limit-reset'), forecastText = findChild(firstCard, 'agents-limit-forecast')
+    var fitWidth = resetText.implicitWidth + 10 + forecastText.implicitWidth
+    for (var offset of [0, -1]) {
+      testCase.width = fitWidth + 24 + offset
+      tryCompare(resetText.parent, 'width', fitWidth + offset)
+      compare(checkPair(resetText, forecastText, firstCard, 10), offset < 0)
     }
   }
   function test_machine_bar_phone_sizes() {
