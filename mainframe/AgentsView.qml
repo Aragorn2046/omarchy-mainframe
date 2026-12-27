@@ -348,7 +348,7 @@ Item {
                 GridLayout {
                   id: cardTitle
                   Layout.fillWidth: true; rowSpacing: 0
-                  columns: !planName.text || cardName.implicitWidth + columnSpacing + planName.implicitWidth > width ? 1 : 2
+                  columns: !planName.text || Math.ceil(cardName.implicitWidth) + columnSpacing + Math.ceil(planName.implicitWidth) > width ? 1 : 2
                   Text { id: cardName; objectName: 'agents-card-name'; text: card.modelData.name || ''; color: root.ink; textFormat: Text.PlainText; font.family: root.displayFamily; font.pixelSize: 15; font.bold: true; wrapMode: Text.Wrap; Layout.fillWidth: true }
                   Text { id: planName; objectName: 'agents-card-plan'; visible: !!text; text: card.modelData.tier || ''; color: root.mutedInk; textFormat: Text.PlainText; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignRight; Layout.fillWidth: cardTitle.columns === 1 }
                 }
@@ -376,15 +376,15 @@ Item {
                     GridLayout {
                       id: limitTitle
                       Layout.fillWidth: true; rowSpacing: 0
-                      columns: limitName.implicitWidth + columnSpacing + limitPercent.implicitWidth > width ? 1 : 2
+                      columns: !limitPercent.text || Math.ceil(limitName.implicitWidth) + columnSpacing + Math.ceil(limitPercent.implicitWidth) > width ? 1 : 2
                       Text { id: limitName; objectName: 'agents-limit-title'; Layout.fillWidth: true; text: modelData.label || ''; textFormat: Text.PlainText; color: root.ink; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
-                      Text { id: limitPercent; objectName: 'agents-limit-percent'; textFormat: Text.PlainText; text: appearance.text; Accessible.name: text; color: root.ink; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignRight; Layout.fillWidth: limitTitle.columns === 1 }
+                      Text { id: limitPercent; objectName: 'agents-limit-percent'; textFormat: Text.PlainText; visible: !!text; text: appearance.text; Accessible.name: text; color: root.ink; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignRight; Layout.fillWidth: limitTitle.columns === 1 }
                     }
                     Meter { objectName: 'agents-limit-meter'; visible: card.modelData.kind !== 'jev' || modelData.percent != null; opacity: modelData.stale ? 0.4 : 1; cyberStyle: root.cyberStyle; Layout.fillWidth: true; implicitHeight: 6; fraction: appearance.fraction === null ? 0 : appearance.fraction; fill: appearance.tone === 'neutral' ? root.mutedInk : appearance.tone === 'critical' ? root.critical : appearance.tone === 'warning' ? root.warning : root.accent; track: root.track; critical: appearance.critical; warningInk: root.ink }
                     GridLayout {
                       id: limitTiming
                       Layout.fillWidth: true; visible: !!modelData.reset || !!modelData.forecast; columnSpacing: 10; rowSpacing: 0
-                      columns: !resetText.text || !forecastText.text || resetText.implicitWidth + columnSpacing + forecastText.implicitWidth > width ? 1 : 2
+                      columns: !resetText.text || !forecastText.text || Math.ceil(resetText.implicitWidth) + columnSpacing + Math.ceil(forecastText.implicitWidth) > width ? 1 : 2
                       Text { id: resetText; objectName: 'agents-limit-reset'; textFormat: Text.PlainText; visible: !!text; text: modelData.reset || ''; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; wrapMode: Text.Wrap; Layout.fillWidth: true }
                       Text { id: forecastText; objectName: 'agents-limit-forecast'; textFormat: Text.PlainText; visible: !!text; text: modelData.forecast ? modelData.forecast.text : ''; color: modelData.forecast && modelData.forecast.warn ? root.warning : root.mutedInk; font.family: 'monospace'; font.pixelSize: 10; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignRight; Layout.fillWidth: limitTiming.columns === 1 }
                     }

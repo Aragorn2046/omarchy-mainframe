@@ -1034,7 +1034,7 @@ TestCase {
       verify(left.visible && right.visible)
       var leftEnd = left.mapToItem(card, left.width, left.height)
       var rightStart = right.mapToItem(card, 0, 0)
-      var needsStack = left.implicitWidth + spacing + right.implicitWidth > card.width - 24
+      var needsStack = Math.ceil(left.implicitWidth) + spacing + Math.ceil(right.implicitWidth) > card.width - 24
       if (needsStack) {
         verify(rightStart.y >= leftEnd.y - 0.01, right.text)
       } else {
@@ -1059,6 +1059,7 @@ TestCase {
         compare(forecastItem.text, forecast)
         checkPair(resetItem, forecastItem, card, 10)
         checkPair(findChild(card, 'agents-card-name'), findChild(card, 'agents-card-plan'), card, 5)
+        checkPair(findChild(card, 'agents-limit-title'), findChild(card, 'agents-limit-percent'), card, 5)
         verify(findChild(card, 'agents-paid-allowance').visible)
         verify(findChild(card, 'agents-activity-label').visible, card.modelData.name)
         verify(findChild(card, card.gemini ? 'agents-gemini-today' : 'agents-local-stats').visible)
@@ -1070,11 +1071,15 @@ TestCase {
     view.rows = view.rows.slice(0, 1)
     var firstCard = agentCards()[0]
     var resetText = findChild(firstCard, 'agents-limit-reset'), forecastText = findChild(firstCard, 'agents-limit-forecast')
-    var fitWidth = resetText.implicitWidth + 10 + forecastText.implicitWidth
+    var fitWidth = Math.ceil(resetText.implicitWidth) + 10 + Math.ceil(forecastText.implicitWidth)
     for (var offset of [0, -1]) {
       testCase.width = fitWidth + 24 + offset
       tryCompare(resetText.parent, 'width', fitWidth + offset)
       compare(checkPair(resetText, forecastText, firstCard, 10), offset < 0)
+      if (offset === 0) {
+        compare(resetText.lineCount, 1)
+        compare(forecastText.lineCount, 1)
+      }
     }
   }
   function test_machine_bar_phone_sizes() {
