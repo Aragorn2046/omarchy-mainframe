@@ -43,7 +43,7 @@ Item {
   }
   readonly property var arrangeItems: Agents.arrangeItems(Agents.sections(displayRows.concat(jevRow ? [jevRow] : []), creditRows, apiCreditAccounts))
   readonly property var hiddenItems: arrangeItems.filter(function(item) { return Arrange.isHidden(item, root.arrangement) })
-  readonly property var arranged: Agents.layers(Arrange.visibleInSavedOrder(arrangeItems, arrangement))
+  readonly property var arranged: Agents.layers(Arrange.visible(arrangeItems, arrangement))
   readonly property var cardRows: [Agents.evenRows(arranged.upperCount, scrollView.width, 340),
     Agents.evenRows(arranged.cards.length - arranged.upperCount, scrollView.width, 270)]
   readonly property var hostRows: Agents.evenRows(reportingHosts.length, machineGrid.width, 160)
@@ -180,6 +180,28 @@ Item {
       if (layer < 2) top = checkRows(cardRows[layer], cardRepeater, layer ? arranged.upperCount : 0, top)
     }
     if (differs(valueCard.y, top)) failures++
+
+    var rectangles = []
+    function addRect(item) {
+      if (!item || !item.visible || item.width <= 0 || item.height <= 0) return
+      var pos = item.mapToItem(sections, 0, 0)
+      var rect = {x:pos.x, y:pos.y, right:pos.x + item.width, bottom:pos.y + item.height}
+      if (rect.x < -0.01 || rect.right > scrollView.width + 0.01) failures++
+      for (var i = 0; i < rectangles.length; i++) {
+        var other = rectangles[i]
+        if (rect.x < other.right - 0.01 && rect.right > other.x + 0.01 &&
+            rect.y < other.bottom - 0.01 && rect.bottom > other.y + 0.01) failures++
+      }
+      rectangles.push(rect)
+    }
+    addRect(liveCard)
+    for (var i = 0; i < cardRepeater.count; i++) {
+      var card = cardRepeater.itemAt(i)
+      if (!card) continue
+      addRect(card)
+      addRect(card.headingItem)
+    }
+    addRect(valueCard)
     return failures
   }
   ColumnLayout {
@@ -230,7 +252,7 @@ Item {
               Text { textFormat: Text.PlainText; text: 'Running now'; color: root.ink; font.family: root.displayFamily; font.pixelSize: 12; font.bold: true }
               Text { textFormat: Text.PlainText; objectName: 'agents-live-total'; text: root.fleetLiveAgents.reporting > 0 ? String(root.fleetLiveAgents.total || 0) + (root.fleetLiveAgents.truncated ? '+' : '') : '—'; color: root.ink; font.family: 'monospace'; font.pixelSize: 12; font.bold: true }
               Text { textFormat: Text.PlainText; objectName: 'agents-live-reporting'; text: (root.fleetLiveAgents.reporting || 0) + '/' + (root.fleetLiveAgents.hostsTotal || 0) + ' reporting'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11 }
-              Text { objectName: 'agents-live-providers'; visible: text !== ''; width: Math.min(implicitWidth, parent.width); textFormat: Text.PlainText; text: root.providerText(root.fleetLiveAgents.providers); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
+              Text { objectName: 'agents-live-providers'; visible: root.fleetLiveAgents.reporting > 1 && text !== ''; width: Math.min(implicitWidth, parent.width); textFormat: Text.PlainText; text: root.providerText(root.fleetLiveAgents.providers); color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 11; wrapMode: Text.Wrap }
             }
             Text { textFormat: Text.PlainText; objectName: 'agents-live-empty'; Layout.fillWidth: true; Layout.leftMargin: 12; Layout.rightMargin: 12; visible: root.fleetLiveAgents.total === 0; text: root.fleetLiveAgents.reporting > 0 ? 'No agents running' : 'No machine reporting'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 12; elide: Text.ElideRight }
             Item {
@@ -415,10 +437,11 @@ Item {
                       Rectangle { objectName: 'agents-activity-bar'; anchors.bottom: parent.bottom; width: parent.width; visible: !card.gemini || parent.barCount != null; height: Math.max(2, parent.height * (Number(parent.barCount) || 0) / parent.parent.peak); color: root.accent; opacity: parent.barCount ? 0.8 : 0.2; radius: 1 }
                       MouseArea { id: hover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton; onEntered: card.z = 10; onExited: card.z = 0 }
                       Rectangle {
-                        visible: hover.containsMouse; z: 10; y: -20; width: tip.implicitWidth + 8; height: 20; color: root.cardColor; border.color: root.borderColor
-                        x: card.gemini ? Math.min(0, card.width - content.x - activityBars.x - parent.x - width) : 0
+                        readonly property real cardX: content.x + activityBars.x + parent.x
+                        visible: hover.containsMouse; z: 10; y: -20; width: Math.min(tip.implicitWidth + 8, Math.max(0, card.width)); height: 20; color: root.cardColor; border.color: root.borderColor
+                        x: Math.max(-cardX, Math.min(0, card.width - cardX - width))
                         Text {
-                          id: tip; objectName: 'agents-activity-tooltip'; textFormat: Text.PlainText; anchors.centerIn: parent; color: root.ink; font.pixelSize: 10
+                          id: tip; objectName: 'agents-activity-tooltip'; textFormat: Text.PlainText; anchors.centerIn: parent; width: Math.max(0, parent.width - 8); elide: Text.ElideRight; color: root.ink; font.pixelSize: 10
                           text: (modelData.date || '') + (card.gemini ? ': ' + Agents.geminiTokens({tokens:modelData.tokens}) :
                             card.hasFleet ? ' UTC: ' + Agents.units(modelData.tokens) + ' tokens' : ': ' + (modelData.count || 0))
                         }

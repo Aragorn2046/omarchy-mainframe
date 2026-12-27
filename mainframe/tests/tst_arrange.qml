@@ -308,41 +308,66 @@ TestCase {
   function row(index) { return findChild(panel, 'arrange-rows').itemAt(index) }
   function part(index, name) { return findChild(row(index), 'arrange-' + name) }
   function order() { return panel.rows.map(function(item) { return item.id }).join('') }
+  function checkVisiblePageOrder(expected) {
+    view.arrangement = panelArrangement
+    settle()
+    compare(panel.rows.filter(function(item) { return !Arrange.isHidden(item, panelArrangement) })
+      .map(function(item) { return item.id }), expected)
+    var live = findChild(view, 'agents-live-card'), cards = findChild(view, 'agents-cards-repeater')
+    var drawn = live.visible ? [{id:'live', x:live.x, y:live.y}] : []
+    for (var i = 0; i < cards.count; i++) {
+      var item = cards.itemAt(i)
+      drawn.push({id:item.entry.id, x:item.x, y:item.y})
+    }
+    compare(drawn.sort(function(a, b) { return a.y - b.y || a.x - b.x }).map(function(item) { return item.id }), expected)
+  }
+  function test_page_and_panel_agree_with_a_hidden_layer_data() {
+    return [
+      {tag:'above, upper hidden', liveAt:0, hiddenLayer:0},
+      {tag:'between, upper hidden', liveAt:1, hiddenLayer:0},
+      {tag:'below, upper hidden', liveAt:2, hiddenLayer:0},
+      {tag:'above, lower hidden', liveAt:0, hiddenLayer:1},
+      {tag:'between, lower hidden', liveAt:1, hiddenLayer:1},
+      {tag:'below, lower hidden', liveAt:2, hiddenLayer:1}
+    ]
+  }
+  function test_page_and_panel_agree_with_a_hidden_layer(data) {
+    pageItems = view.arrangeItems
+    var layers = [[cardId('Alpha'), cardId('Beta'), cardId('Gamma')], [cardId('Delta')]]
+    var hidden = layers[data.hiddenLayer]
+    layers.splice(data.liveAt, 0, ['live'])
+    var savedOrder = [].concat.apply([], layers)
+    panelArrangement = {order:savedOrder, hidden:hidden}
+    openPanel(1280)
+    compare(panel.rows.map(function(item) { return item.id }), savedOrder)
+    var expected = savedOrder.filter(function(id) { return hidden.indexOf(id) < 0 })
+    checkVisiblePageOrder(expected)
+    var bar = savedOrder.indexOf('live'), visibleBar = expected.indexOf('live')
+    compare(part(bar, 'up').enabled, visibleBar > 0)
+    compare(part(bar, 'down').enabled, visibleBar < expected.length - 1)
+  }
   function test_grouped_panel_arrows_and_drag() {
     pageItems = view.arrangeItems
     panelArrangement = {order:[cardId('Alpha'), cardId('Delta'), 'live', cardId('Beta'), cardId('Gamma')],
       hidden:[cardId('Beta')]}
     openPanel(1280)
-    function check(expected) {
-      view.arrangement = panelArrangement
-      settle()
-      compare(panel.rows.filter(function(item) { return !Arrange.isHidden(item, panelArrangement) })
-        .map(function(item) { return item.id }), expected)
-      var live = findChild(view, 'agents-live-card'), cards = findChild(view, 'agents-cards-repeater')
-      var drawn = [{id:'live', x:0, y:live.y}]
-      for (var i = 0; i < cards.count; i++) {
-        var item = cards.itemAt(i)
-        drawn.push({id:item.entry.id, x:item.x, y:item.y})
-      }
-      compare(drawn.sort(function(a, b) { return a.y - b.y || a.x - b.x }).map(function(item) { return item.id }), expected)
-    }
     var alpha = cardId('Alpha'), gamma = cardId('Gamma'), delta = cardId('Delta')
-    check([alpha, gamma, 'live', delta])
+    checkVisiblePageOrder([alpha, gamma, 'live', delta])
     verify(!part(0, 'up').enabled && part(0, 'down').enabled)
     verify(!part(1, 'up').enabled && !part(1, 'down').enabled)
     verify(!part(2, 'down').enabled && !part(4, 'up').enabled)
     mouseClick(part(0, 'down'))
-    check([gamma, alpha, 'live', delta])
+    checkVisiblePageOrder([gamma, alpha, 'live', delta])
     mouseClick(part(3, 'up'))
-    check(['live', gamma, alpha, delta])
+    checkVisiblePageOrder(['live', gamma, alpha, delta])
     verify(!part(0, 'up').enabled)
     mouseClick(part(0, 'down'))
-    check([gamma, alpha, 'live', delta])
+    checkVisiblePageOrder([gamma, alpha, 'live', delta])
     var handle = part(3, 'handle').mapToItem(panel, 10, 10)
     mousePress(panel, handle.x, handle.y)
     mouseMove(panel, handle.x, handle.y + panel.rowHeight)
     mouseRelease(panel, handle.x, handle.y + panel.rowHeight)
-    check([gamma, alpha, delta, 'live'])
+    checkVisiblePageOrder([gamma, alpha, delta, 'live'])
     verify(!part(4, 'down').enabled)
   }
   function test_buttons_and_drag_agree_data() { return [{tag:'phone', size:412}, {tag:'desktop', size:1280}] }
