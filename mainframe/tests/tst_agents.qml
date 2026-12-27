@@ -940,7 +940,7 @@ TestCase {
     compare(hosts.count, 4)
     compare(findChild(bar, 'agents-live-reporting').text, '4/5 reporting')
     for (var i = 0; i < hosts.count; i++) compare(hosts.itemAt(i).modelData.host, names[i])
-    var widths = [412, 700, 1100, 1400, 1548, 1748, 2508]
+    var widths = [412, 700, 1109, 1110, 1252, 1400, 1548, 1748, 2508]
     widths.forEach(function(width) {
       testCase.width = width
       tryVerify(function() { return bar.width === width && view.checkLayout() === 0 })
@@ -948,17 +948,22 @@ TestCase {
       verify(upper[0].y > bar.height)
       verify(lower[0].y > upper[3].y + upper[3].height)
       compare(findChild(view, 'agents-value-card').y, lower[5].y + lower[5].height + 10)
-      if (width >= 1400) {
+      if (width >= 1110) {
         verify(upper.every(function(card) {
           return card.y === upper[0].y && Math.abs(card.width - upper[0].width) <= 1 && card.height === upper[0].height
         }))
         compare(upper[0].headingItem.y, upper[2].headingItem.y)
+      } else if (width === 1109) {
+        compare(upper[0].y, upper[1].y)
+        verify(upper[2].y > upper[0].y + upper[0].height)
+        compare(upper[2].y, upper[3].y)
       }
       if (width === 412) {
         compare(hosts.itemAt(0).y, hosts.itemAt(1).y)
         verify(hosts.itemAt(2).y > hosts.itemAt(0).y)
         compare(hosts.itemAt(2).y, hosts.itemAt(3).y)
         verify(cards.every(function(card) { return card.width === width }))
+        verify(upper.slice(1).every(function(card, index) { return card.y > upper[index].y + upper[index].height }))
       }
       if (width === 1748) {
         upper.forEach(function(card, index) {
@@ -982,11 +987,100 @@ TestCase {
       })
       verify(findChild(hosts.itemAt(0), 'agents-live-session') !== null)
       verify(findChild(hosts.itemAt(1), 'agents-live-session') === null)
-      if (width >= 1400) compare(upper[3].height, upper[0].height)
+      if (width >= 1110) compare(upper[3].height, upper[0].height)
       view.toggleHost(names[0])
       view.toggleModelLists()
       tryVerify(function() { return bar.height === oldBar && upper[0].height === oldCard && view.checkLayout() === 0 })
     })
+  }
+  function test_subscription_text_fits_four_cards() {
+    var reset = 'resets in 13 d 17 h', forecast = 'at this pace full Wed 04:16'
+    var day = '2099-07-15', now = Date.parse(day + 'T12:00:00Z')
+    view.apiCreditAccounts = {'claude-1':'example-1'}
+    view.apiCredits = [{pool:'claude-1', status:'ok', reading:{remaining_cents:8000, total_cents:10000,
+      expires_at:'2099-07-18', observed_at:'2099-07-13T12:00:00Z'}}]
+    view.rows = ['claude', 'claude', 'codex', 'gemini'].map(function(provider, index) {
+      var row = {name:'Example Assistant ' + (index + 1), tier:'Premium Plus', provider:provider,
+        usageId:'example-' + (index + 1),
+        age:'Updated just now', limits:[{label:'Weekly', percent:40, reset:reset, forecast:{text:forecast, warn:true}}],
+        paidAllowance:{text:'Credits · 1234.50 / 2500.00 · Last known', fraction:null, critical:false, reset:'renews in 13 d 17 h'},
+        showLocalStats:true, prompts:1234, sessions:567, tokens:8900000,
+        activity:[{date:day, count:100}], accountKeysStatus:'no-identity'}
+      if (provider === 'gemini') {
+        row.showLocalStats = false
+        row.geminiUsage = {generated_at:new Date(now).toISOString(), partial:false, missing:[],
+          days:[{date:day, tokens:123456789, input:100000000, output:23456789}]}
+      }
+      if (index === 0) {
+        row.limits.push({label:'A longer weekly limit for additional models', percent:85, reset:reset})
+        row.models = [{name:'example-model-with-a-long-name', input:20000, output:3000, cache:40000}]
+      }
+      return row
+    })
+    view.geminiClock = now
+
+    function checkText(item, card) {
+      if (!item.visible) return
+      if (item.lineCount !== undefined && item.text) {
+        var topLeft = item.mapToItem(card, 0, 0), bottomRight = item.mapToItem(card, item.width, item.height)
+        verify(topLeft.x >= 0 && topLeft.y >= 0 && bottomRight.x <= card.width + 0.01 &&
+          bottomRight.y <= card.height + 0.01, item.text)
+        verify(!item.truncated && item.contentWidth <= item.width + 0.01 && item.contentHeight <= item.height + 0.01, item.text)
+        verify(item.implicitWidth <= item.width + 0.01 || item.lineCount > 1, item.text)
+      }
+      for (var child of item.children) checkText(child, card)
+    }
+    function checkPair(left, right, card, spacing) {
+      verify(left.visible && right.visible)
+      var leftEnd = left.mapToItem(card, left.width, left.height)
+      var rightStart = right.mapToItem(card, 0, 0)
+      var needsStack = Math.ceil(left.implicitWidth) + spacing + Math.ceil(right.implicitWidth) > card.width - 24
+      if (needsStack) {
+        verify(rightStart.y >= leftEnd.y - 0.01, right.text)
+      } else {
+        verify(rightStart.x >= leftEnd.x + spacing - 0.01 && rightStart.y < leftEnd.y, right.text)
+      }
+      fuzzyCompare(rightStart.x + right.width, card.width - 12, 0.01)
+      return needsStack
+    }
+
+    for (var width of [1110, 1252]) {
+      testCase.width = width
+      tryVerify(function() { return view.flick.width === width && view.checkLayout() === 0 })
+      var cards = agentCards()
+      compare(view.arranged.upperCount, 4)
+      compare(cards.length, 4)
+      verify(cards.some(function(card) { return card.contentHeight < card.height }))
+      for (var card of cards) {
+        compare(card.y, cards[0].y)
+        compare(card.height, cards[0].height)
+        var resetItem = findChild(card, 'agents-limit-reset'), forecastItem = findChild(card, 'agents-limit-forecast')
+        compare(resetItem.text, reset)
+        compare(forecastItem.text, forecast)
+        checkPair(resetItem, forecastItem, card, 10)
+        checkPair(findChild(card, 'agents-card-name'), findChild(card, 'agents-card-plan'), card, 5)
+        checkPair(findChild(card, 'agents-limit-title'), findChild(card, 'agents-limit-percent'), card, 5)
+        verify(findChild(card, 'agents-paid-allowance').visible)
+        verify(findChild(card, 'agents-activity-label').visible, card.modelData.name)
+        verify(findChild(card, card.gemini ? 'agents-gemini-today' : 'agents-local-stats').visible)
+        checkText(findChild(card, 'agents-card-body'), card)
+      }
+      verify(findChild(cards[0], 'agents-api-credit').visible)
+    }
+
+    view.rows = view.rows.slice(0, 1)
+    var firstCard = agentCards()[0]
+    var resetText = findChild(firstCard, 'agents-limit-reset'), forecastText = findChild(firstCard, 'agents-limit-forecast')
+    var fitWidth = Math.ceil(resetText.implicitWidth) + 10 + Math.ceil(forecastText.implicitWidth)
+    for (var offset of [0, -1]) {
+      testCase.width = fitWidth + 24 + offset
+      tryCompare(resetText.parent, 'width', fitWidth + offset)
+      compare(checkPair(resetText, forecastText, firstCard, 10), offset < 0)
+      if (offset === 0) {
+        compare(resetText.lineCount, 1)
+        compare(forecastText.lineCount, 1)
+      }
+    }
   }
   function test_machine_bar_phone_sizes() {
     var hosts = findChild(view, 'agents-live-hosts')
@@ -1156,7 +1250,7 @@ TestCase {
     })
     var cardCounts = [[0, 0], [1, 1], [4, 2], [5, 3], [8, 4]]
     var hostCounts = [0, 1, 2, 3, 5, 8]
-    var layouts = [[332, 2, 1, 1], [412, 2, 1, 1], [830, 4, 2, 3], [1100, 6, 3, 3], [1748, 10, 5, 6], [2600, 15, 7, 9]]
+    var layouts = [[332, 2, 1, 1], [412, 2, 1, 1], [830, 4, 3, 3], [1100, 6, 3, 3], [1748, 10, 5, 6], [2600, 15, 7, 9]]
     view.valueData = valueData(1000, [{name:hostPrefix + 'with cached usage', totals:{today:1000,seven:1000,thirty:1000}}])
     view.toggleHost(machines[0].host)
     cardCounts.forEach(function(counts) {
@@ -1676,7 +1770,7 @@ TestCase {
     }
   }
 
-  function test_forecast_prioritizes_when_and_reset_uses_full_row() {
+  function test_forecast_stacks_when_the_reset_needs_the_full_row() {
     testCase.width = 350
     var limit = {label:'Weekly', percent:40, reset:'resets in an exceptionally long amount of time'}
     view.rows = [{name:'Agent', category:'llm', age:'', showLocalStats:false, limits:[limit]}]
@@ -1685,11 +1779,11 @@ TestCase {
     var line = findChild(card, 'agents-limit-forecast')
     tryVerify(function() { return reset.width > 0 && Math.abs(reset.width - reset.parent.width) < 1 })
     view.rows = [{name:'Agent', category:'llm', age:'', showLocalStats:false, limits:[{label:'Weekly', percent:40, reset:limit.reset, forecast:{text:'at this pace full Thu 14:00', warn:true}}]}]
-    tryVerify(function() { return line.visible && Math.abs(line.width - line.implicitWidth) < 1 && reset.width < reset.implicitWidth })
+    tryVerify(function() { return line.visible && line.y >= reset.y + reset.height && reset.width >= reset.implicitWidth })
     verify(!line.truncated)
     verify(line.text.endsWith('Thu 14:00'))
     view.rows = [{name:'Agent', category:'llm', age:'', showLocalStats:false, limits:[{label:'Weekly', percent:40, reset:limit.reset, forecast:{text:'forecast '.repeat(100), warn:true}}]}]
-    tryVerify(function() { return line.truncated && reset.width < 1 })
+    tryVerify(function() { return line.lineCount > 1 && !line.truncated && reset.width >= reset.implicitWidth })
   }
 
   function test_fold_notes_keep_rows_and_wrap_without_overlaps() {
