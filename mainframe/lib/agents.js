@@ -1,7 +1,9 @@
 // Load the same pure forecast functions in Node and QML.
-var forecastForLimit;
-if (typeof module !== 'undefined' && module.exports) forecastForLimit = require('./forecast.js').forecast;
-else { Qt.include('forecast.js'); forecastForLimit = forecast; }
+var forecastForLimit, hoursForLimit;
+if (typeof module !== 'undefined' && module.exports) {
+  var forecasts = require('./forecast.js');
+  forecastForLimit = forecasts.forecast; hoursForLimit = forecasts.windowHours;
+} else { Qt.include('forecast.js'); forecastForLimit = forecast; hoursForLimit = windowHours; }
 // Normalize each untrusted usage record without depending on its schema version.
 function isCount(value) { return typeof value === 'number' && isFinite(value) && value >= 0; }
 function number(value) { return isCount(value) ? value : 0; }
@@ -294,7 +296,7 @@ function parse(text, filename, now, account) {
   var meterAge = readingAge(meterAt, now);
   if (Array.isArray(d.limits)) d.limits.forEach(function(l) {
     if (!l || typeof l !== 'object') return;
-    var pct = typeof l.percent === 'number' && isFinite(l.percent) ? Math.max(0, Math.min(100, l.percent)) : null;
+    var pct = Number.isFinite(l.percent) ? Math.max(0, Math.min(100, l.percent)) : null;
     var history = Array.isArray(l.history) ? l.history.filter(function(p) { return Array.isArray(p) && p.length === 2 && typeof p[0] === 'number' && isFinite(p[0]) && p[0] * 1000 <= now && typeof p[1] === 'number' && isFinite(p[1]) && p[1] >= 0 && p[1] <= 100; }).sort(function(a, b) { return a[0] - b[0]; }).slice(-200) : [];
     var readingPercent = pct, resetMs = Date.parse(l.resetsAt); if (!isFinite(resetMs)) resetMs = null;
     var open = resetMs === null ? null : resetMs > now;
@@ -307,7 +309,7 @@ function parse(text, filename, now, account) {
     }
     if (canonicalGemini && !window) return;
     if (open === false) pct = null;
-    var limit = {label:canonicalGemini ? window : safeHelp(l.title) || safeHelp(l.label) || 'Limit', percent:pct, readingPercent:readingPercent, reset:open === false ? 'window ended' : reset(l.resetsAt, now), resetsAt:l.resetsAt, resetMs:resetMs, open:open, stale:meterStale, history:history, level:pct >= 95 ? 'Critical' : pct >= 80 ? 'Warning' : ''};
+    var limit = {label:canonicalGemini ? window : safeHelp(l.title) || safeHelp(l.label) || 'Limit', quotaLabel:window || safeHelp(l.label), percent:pct, readingPercent:readingPercent, reset:open === false ? 'window ended' : reset(l.resetsAt, now), resetsAt:l.resetsAt, resetMs:resetMs, open:open, stale:meterStale, history:history, level:pct >= 95 ? 'Critical' : pct >= 80 ? 'Warning' : ''};
     if (window) {
       limit.geminiWindow = window;
       limit.geminiQuotaAt = meterAt;
@@ -539,6 +541,39 @@ function cardId(card) {
   return providerGroup(card) + (card.usageId ? ':account:' + card.usageId :
     ':report:' + (card.reportKey || reportKey(card.id, original.rawName || original.name, card.dir, card.provider)));
 }
+function warningLimits(visibleCards, now) {
+  var reads = Object.create(null), idForEmail = Object.create(null);
+  var cards = visibleCards.filter(function(item) { return !item.card.unavailable; });
+  function keyOf(card, part) {
+    return (card.accountKeys || []).find(function(key) { return key.indexOf(':' + part + ':') >= 0; });
+  }
+  cards.forEach(function(item) {
+    var id = keyOf(item.card, 'id'), email = keyOf(item.card, 'email');
+    if (id && email) idForEmail[email] = email in idForEmail && idForEmail[email] !== id ? null : id;
+  });
+  function account(item) {
+    var card = item.card;
+    var email = keyOf(card, 'email');
+    return keyOf(card, 'id') || (email && !(email in idForEmail) ? email : idForEmail[email]) || keyOf(card, 'dir') || item.id;
+  }
+  cards.forEach(function(item) {
+    var card = item.card;
+    var key = account(item);
+    (card.limits || []).forEach(function(limit) {
+      var hours = hoursForLimit(limit.quotaLabel) || hoursForLimit(limit.label);
+      if (hours < 24) return;
+      var at = limit.geminiQuotaAt || card.meterAt;
+      var fresh = limit.stale === false && Number.isFinite(at) && at <= now && now - at <= 7200000 && limit.percent != null;
+      var meter = JSON.stringify([key, limit.quotaLabel, limit.label]), before = reads[meter];
+      if (!before || Number(fresh) > Number(before.limit.fresh) || (fresh === before.limit.fresh && at > before.at)) {
+        var forecast = limit.forecast;
+        reads[meter] = {at:at, limit:{account:key, name:card.name, raw_label:limit.quotaLabel, label:limit.label, percent:limit.percent,
+          resets_at:Number.isFinite(limit.resetMs) ? limit.resetMs : null, full_at:forecast && forecast.warn ? forecast.at : null, window_hours:hours, fresh:fresh}};
+      }
+    });
+  });
+  return Object.keys(reads).map(function(key) { return reads[key].limit; });
+}
 function fold(items) {
   items = foldGemini(items);
   function compareText(a, b) { a = String(a || ''); b = String(b || ''); return a < b ? -1 : a > b ? 1 : 0; }
@@ -753,5 +788,5 @@ function evenRows(count, width, minimum) {
   return rows;
 }
 function sorted(items) { return items.slice().sort(function(a,b) { return a.name.localeCompare(b.name, undefined, {sensitivity:'base'}); }); }
-var api = {modelsTotal:modelsTotal, percent:percent, reportPercent:reportPercent, meterAppearance:meterAppearance, visible:visible, sharedStatsName:sharedStatsName, parse:parse, sorted:sorted, age:age, reset:reset, units:units, activity:activity, safeHelp:safeHelp, category:category, displayName:displayName, sameLimit:sameLimit, fold:fold, sections:sections, arrangeItems:arrangeItems, layers:layers, evenRows:evenRows, geminiSummary:geminiSummary, geminiTokens:geminiTokens, normalizeApiCredits:normalizeApiCredits, apiCreditsAfterRead:apiCreditsAfterRead, apiCreditLine:apiCreditLine};
+var api = {modelsTotal:modelsTotal, percent:percent, reportPercent:reportPercent, meterAppearance:meterAppearance, visible:visible, sharedStatsName:sharedStatsName, parse:parse, sorted:sorted, age:age, reset:reset, units:units, activity:activity, safeHelp:safeHelp, category:category, displayName:displayName, sameLimit:sameLimit, fold:fold, sections:sections, arrangeItems:arrangeItems, layers:layers, evenRows:evenRows, geminiSummary:geminiSummary, geminiTokens:geminiTokens, warningLimits:warningLimits, normalizeApiCredits:normalizeApiCredits, apiCreditsAfterRead:apiCreditsAfterRead, apiCreditLine:apiCreditLine};
 if (typeof module !== 'undefined' && module.exports) module.exports = api;

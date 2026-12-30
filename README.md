@@ -183,8 +183,8 @@ machine list remains until the file is fixed. A missing file at startup shows th
 Optional `user`, `port`, and `identity` fields set the SSH login name, port, and private-key path
 for that host. `identity` must be an absolute path or start with `~/`. SSH expands the home path.
 
-When rolling back, older releases ignore `os`, `user`, `port`, `identity`, and `pending`. Before
-checking out an earlier release, remove the affected host entries or those keys from `hosts.json`.
+Older releases ignore `always_on`, so it can stay in `hosts.json`. Before checking out an earlier
+release, remove `os`, `user`, `port`, `identity`, and `pending` or remove the affected host entries.
 
 For Linux, macOS and WSL, requirements are key login (`BatchMode`, no password prompt) and `python3` on the host.
 Mainframe does not install anything there and does not open a port. While a remote tab is selected
@@ -252,6 +252,8 @@ Mainframe is a community project: issues, fixes, hardware support and design ide
 ## Overview
 
 Overview has Systems and Agents views. Systems shows CPU, memory, and every reported drive for each machine. Select a machine card to open its dashboard, or choose `Storage ›` on the local card for the detailed local storage scan. Collectors run independently for all machines while Overview is open.
+
+**Needs attention** appears above both views. Turn on **Always on** in Settings to flag a remote machine after 15 minutes of checks without an answer. Drives of at least 64 GB appear below 50 GB free and stay until 60 GB free while the machine reports them. A fresh quota from a visible Agents card appears for an open window of at least 24 hours when it is full, or when it is at least 50% used and on pace to run out at least 12 hours early. The forecast threshold drops to 6 hours while that warning is shown. The strip shows up to 20 warnings and starts fresh each run.
 
 ## Agents and AI subscriptions
 

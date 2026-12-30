@@ -37,7 +37,9 @@ class HostStateTests(unittest.TestCase):
 
     def test_validate_optional_host_fields(self):
         config.validate('hosts', {'hosts': self.hosts})
-        for field, values in {'os': ['linux', None], 'pending': [0, None], 'user': ['-x', 'x y', '', 'x' * 65],
+        for enabled in (True, False):
+            config.validate('hosts', {'hosts': [{**self.hosts[0], 'always_on': enabled}]})
+        for field, values in {'os': ['linux', None], 'pending': [0, None], 'always_on': [0, None, 'true'], 'user': ['-x', 'x y', '', 'x' * 65],
                               'port': [True, 0, 65536, 1.5, '22'],
                               'identity': ['relative', '~/../key', '/a/../key', '/bad key', '/']}.items():
             for value in values:

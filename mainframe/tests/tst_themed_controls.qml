@@ -67,6 +67,34 @@ TestCase {
     overlay.destroy()
   }
 
+  function test_host_always_on_switch() {
+    var overlay = overlayComponent.createObject(test, {
+      config:{hosts:{hosts:[{name:"Acorn", ssh:"acorn", port:2222}, {name:"Birch", ssh:"birch", always_on:true}]},
+        accounts:{accounts:[]}, settings:{}}
+    })
+    var saved = null
+    overlay.save.connect(function(kind, value) { if (kind === "hosts") saved = value })
+    var acorn = findChild(overlay, "host-always-on-acorn"), birch = findChild(overlay, "host-always-on-birch")
+    verify(acorn && birch)
+    verify(!acorn.checked)
+    verify(birch.checked)
+    compare(acorn.text, "Always on")
+    compare(acorn.Accessible.description, "Warn when it does not answer")
+    mouseClick(acorn)
+    compare(saved.hosts[0].always_on, true)
+    compare(saved.hosts[0].port, 2222)
+    compare(saved.hosts[1].always_on, true)
+    verify(!acorn.checked)
+    var enabled = saved
+    mouseClick(birch)
+    compare(saved.hosts[1].always_on, false)
+    verify(saved.hosts[0].always_on === undefined)
+    verify(birch.checked)
+    overlay.config = {hosts:enabled, accounts:{accounts:[]}, settings:{}}
+    verify(findChild(overlay, "host-always-on-acorn").checked)
+    overlay.destroy()
+  }
+
   function test_cyber_settings_controls() {
     var overlay = overlayComponent.createObject(test, {config:{hosts:{hosts:[]}, accounts:{accounts:[]}, settings:{style:"classic", cyber:{hudFrames:false, future:true}}}})
     var saved = null

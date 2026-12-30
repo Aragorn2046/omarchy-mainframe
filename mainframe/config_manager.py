@@ -50,6 +50,7 @@ def validate_host(item, seen):
     if not isinstance(alias, str) or not ALIAS.fullmatch(alias) or any(p.startswith('-') for p in alias.split('@')) or alias in seen: raise ValueError('Invalid or duplicate SSH alias')
     if 'os' in item and item['os'] != 'windows': raise ValueError('Invalid OS')
     if 'pending' in item and type(item['pending']) is not bool: raise ValueError('Invalid pending flag')
+    if 'always_on' in item and type(item['always_on']) is not bool: raise ValueError('Invalid always_on flag')
     if 'user' in item and (not isinstance(item['user'], str) or not USER.fullmatch(item['user'])): raise ValueError('Invalid SSH user')
     if 'port' in item and not valid_integer(item['port'], 1, 65535): raise ValueError('Invalid SSH port')
     if 'identity' in item and (not isinstance(item['identity'], str) or not IDENTITY.fullmatch(item['identity']) or '..' in item['identity'].split('/')): raise ValueError('Invalid SSH identity')

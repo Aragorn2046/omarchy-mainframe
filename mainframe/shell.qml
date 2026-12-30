@@ -15,6 +15,7 @@ import "lib/agents.js" as Agents
 import "lib/live_agents.js" as LiveAgents
 import "lib/jev.js" as Jev
 import "lib/navigation.js" as Navigation
+import "lib/warnings.js" as Warnings
 
 ShellRoot {
   id: shell
@@ -111,6 +112,10 @@ ShellRoot {
   property bool pruneUsageNeeded: false
   property var remoteSlots: []
   property var agentRows: []
+  property bool warningHostsAvailable: false
+  property var hostWarningWatches: ({})
+  property var warningCheckedAt: null
+  property var warningRows: []
   property var apiCreditRows: []
   property string agentStatus: ""
   property bool agentRefreshPending: false
@@ -125,7 +130,7 @@ ShellRoot {
     else if (agentRefresh.running && !agentRefreshBackground) agentRefresh.signal(15)
   }
   readonly property var overviewRows: { var dependency = tabs, details = hostDetailRevision; return Hosts.overviewRows(fleet, localView, remoteBuckets, activationErrors) }
-  function loadAgents() { if (agentsVisible && !agentReader.running) agentReader.running = true }
+  function loadAgents() { if (!quitting && !agentReader.running) agentReader.running = true }
   function refreshApiCredits() {
     if (!agentsVisible || quitting || apiCreditsReader.inFlight) return
     apiCreditsReader.childStarted = false
@@ -242,6 +247,7 @@ ShellRoot {
     return UsageValue.calculate(entries, settingsData.prices || {}, now)
   }
   property double fleetAccountClock: Date.now()
+  onFleetAccountClockChanged: if (settingsLoaded) loadAgents()
   Timer { interval: 60000; repeat: true; running: !shell.quitting; onTriggered: shell.fleetAccountClock = Date.now() }
   readonly property var fleetJev: {
     var dependency = tabs
@@ -540,6 +546,7 @@ ShellRoot {
     hostsHint = fleet.hint === true
     selectedIndex = fleet.selected
     refreshShownAge(Date.now())
+    Qt.callLater(evaluateWarnings)
     if (smokeMode) {
       logTabs()
       var selected = Hosts.selectedHost(fleet)
@@ -582,9 +589,9 @@ ShellRoot {
     refreshChrome()
   }
 
-  function rememberRemote(ssh, state, nextView) {
+  function rememberRemote(ssh, state, nextView, generation) {
     var buckets = copyMap(remoteBuckets)
-    buckets[ssh] = { state: state, view: nextView }
+    buckets[ssh] = { state: state, view: nextView, generation: generation }
     remoteBuckets = buckets
   }
 
@@ -612,6 +619,52 @@ ShellRoot {
     var cache = copyMap(usageCache); cache[ssh] = {at:now, usage:usage}; usageCache = cache
     var dirty = copyMap(dirtyUsage); dirty[ssh] = usage; dirtyUsage = dirty
     pumpState()
+  }
+
+  function warningDrives(hostView) {
+    return (hostView && hostView.filesystems || []).map(function(drive) {
+      return {label:drive.mount || drive.label || drive.device, total:drive.total, free:drive.total - drive.used}
+    })
+  }
+
+  function warningHostId(host) {
+    return "ssh:" + JSON.stringify([host.ssh, host.user || "", host.port || 0])
+  }
+
+  function evaluateWarnings() {
+    if (quitting) return
+    var now = Date.now(), watches = {}
+    var gap = warningCheckedAt === null ? 0 : now - warningCheckedAt
+    var interrupted = gap < 0 || gap > 30000
+    warningCheckedAt = now
+    var local = collectorUp && !localSilent && lastLineMs > 0 && lastLineMs <= now && now - lastLineMs <= 5000
+    var hosts = [{id:"local", name:Agents.safeHelp(fleet.localName), drives:local ? warningDrives(localView) : null}]
+    var remote = warningHostsAvailable ? fleet.hosts : []
+    remote.forEach(function(host, index) {
+      var session = fleet.sessions[host.ssh], bucket = remoteBuckets[host.ssh]
+      var lastGood = session && session.lastGood
+      var seen = Number.isFinite(lastGood) && lastGood > 0 && lastGood <= now
+      var answering = session && (session.phase === "connected" || session.phase === "lingering") &&
+        !session.failures && seen && now - lastGood <= 5000
+      var key = warningHostId(host), watch = null
+      if (host.always_on === true && !answering) {
+        var asked = session && session.phase !== "idle" && (fleet.overview || session.phase === "lingering" ||
+          fleet.activeSelected !== false && fleet.selected === index + 1)
+        watch = hostWarningWatches[key]
+        if (watch && seen && lastGood !== watch.lastGood) watch = null
+        if (!asked && watch && !warningRows.some(function(row) { return row.id === "host:" + key })) watch = null
+        if (watch && interrupted) watch = {watched:now, silent:Math.min(watch.silent, now), lastGood:lastGood}
+        if (!watch && asked) watch = {watched:now, silent:seen ? lastGood : now, lastGood:lastGood}
+        if (watch) watches[key] = watch
+      }
+      hosts.push({id:key, name:Agents.safeHelp(host.name), watched_since:watch && watch.watched,
+        silent_since:watch && watch.silent,
+        drives:answering && bucket && bucket.generation === session.generation ? warningDrives(bucket.view) : null})
+    })
+    hostWarningWatches = watches
+    var limits = Agents.warningLimits(agentsView.arranged.cards, now)
+    var rows = Warnings.current({hosts:hosts, limits:limits}, interrupted ? [] : warningRows, now)
+    if (JSON.stringify(rows) !== JSON.stringify(warningRows)) warningRows = rows
   }
 
   function pumpState() {
@@ -673,12 +726,14 @@ ShellRoot {
     if (hostsInitialized && snapshot === hostsSnapshot) return
     hostsSnapshot = snapshot
     var parsed = Hosts.parseHosts(String(text || ""), missing === true)
-    if (!parsed.ok) { fleet.hint = true; refreshChrome(); return }
+    warningHostsAvailable = parsed.ok
+    if (!parsed.ok) { hostWarningWatches = {}; fleet.hint = true; refreshChrome(); return }
     if (parsed.warning) settingsOverlay.message = parsed.warning
     var invalidations = copyMap(pendingInvalidations), activations = copyMap(pendingActivations)
     var errors = copyMap(activationErrors), attempts = copyMap(stateAttempts), retainedActivations = copyMap(fleet.activated)
     ;(fleet.hosts || []).forEach(function(before) {
       var after = (parsed.hosts || []).find(function(item) { return item.ssh === before.ssh })
+      if (JSON.stringify(before) !== JSON.stringify(after)) delete hostWarningWatches[warningHostId(before)]
       if ((!after && !(parsed.rawAliases && parsed.rawAliases[before.ssh])) || (after && (before.os || "linux") !== (after.os || "linux"))) {
         invalidations[before.ssh] = ++invalidationSerial
         delete activations[before.ssh]; delete errors[before.ssh]
@@ -1187,7 +1242,7 @@ ShellRoot {
       refreshChrome()
       return
     }
-    rememberRemote(ssh, result.state, result.view)
+    rememberRemote(ssh, result.state, result.view, gen)
     if (smokeMode && String(Quickshell.env("MAINFRAME_SMOKE_WINDOWS_REAL") || "") === "1")
       console.log("WINDOWS_REAL " + JSON.stringify({activated:session.activated, cpu:result.view.cpu.percentText, mem:result.view.mem.usedText, gpu:result.view.gpu.vramText, drives:result.view.filesystems.length, net:result.view.net.iface, procs:result.view.processes.byCpu.length, uptime:result.view.uptimeText}))
     var shown = Hosts.selectedHost(fleet)
@@ -1606,13 +1661,14 @@ ShellRoot {
           var files = JSON.parse(text), rows = [], now = Date.now()
           for (var i = 0; i < files.length; i++) rows.push(Agents.parse(files[i].raw, files[i].file, now, files[i].account))
           shell.agentRows = Agents.sorted(Agents.visible(rows, shell.settingsData.settings.showUnavailable === true))
+          Qt.callLater(shell.evaluateWarnings)
         } catch (e) { shell.agentStatus = "Can't read agent usage" }
       }
     }
   }
   Process {
     id: agentRefresh
-    onExited: function(code, status) { if (shell.agentsVisible && !shell.quitting) { shell.agentStatus = code === 0 ? "" : "Usage update failed"; shell.loadAgents() } if (shell.agentRefreshPending && !shell.quitting) { var force = shell.agentRefreshForce && shell.agentsVisible, background = shell.agentRefreshPendingBackground && !force; shell.agentRefreshPending = false; shell.agentRefreshForce = false; shell.agentRefreshPendingBackground = false; Qt.callLater(function() { shell.refreshAgents(force, background) }) } }
+    onExited: function(code, status) { if (shell.agentsVisible && !shell.quitting) shell.agentStatus = code === 0 ? "" : "Usage update failed"; shell.loadAgents(); if (shell.agentRefreshPending && !shell.quitting) { var force = shell.agentRefreshForce && shell.agentsVisible, background = shell.agentRefreshPendingBackground && !force; shell.agentRefreshPending = false; shell.agentRefreshForce = false; shell.agentRefreshPendingBackground = false; Qt.callLater(function() { shell.refreshAgents(force, background) }) } }
   }
   Process {
     id: apiCreditsReader
@@ -1639,6 +1695,7 @@ ShellRoot {
     onStarted: { shell.readingSettingsRevision = shell.settingsRevision; shell.readingHostsSnapshot = shell.hostsSnapshot; shell.readingStateRevision = shell.stateRevision }
     stdout: StdioCollector { onStreamFinished: { try {
       var data = JSON.parse(text); if (!shell.hostStateReady || (shell.readingHostsSnapshot === shell.hostsSnapshot && shell.readingStateRevision === shell.stateRevision)) shell.loadHostState(data); else configReloadTimer.restart(); if (data.stateError || (data.errors && data.errors.hosts)) stateReadRetry.restart(); if (shell.readingSettingsRevision !== shell.settingsRevision || shell.pendingSettings || configWriter.running) data.settings = shell.settingsData.settings; var changed = shell.settingsData.settings.showUnavailable !== data.settings.showUnavailable; var accountsChanged = JSON.stringify(shell.settingsData.accounts) !== JSON.stringify(data.accounts); shell.settingsData = data; if (changed && shell.agentsVisible) shell.loadAgents(); if (shell.settingsLoaded && accountsChanged && shell.agentsVisible) shell.refreshAgents(false)
+      if (!shell.settingsLoaded) Qt.callLater(shell.loadAgents)
       if (data.errors && Object.keys(data.errors).length) settingsOverlay.message = Object.keys(data.errors).map(function(kind) { return data.errors[kind] }).join("\n")
       else if (data.warnings && data.warnings.hosts) settingsOverlay.message = data.warnings.hosts
       if (!shell.settingsLoaded) { shell.settingsLoaded = true; if (!shell.smokeMode || !String(Quickshell.env("MAINFRAME_SMOKE_PAGE") || "")) shell.overviewView = Navigation.view(data.settings.overviewView); if (shell.agentsVisible) { shell.loadAgents(); if (shell.smokeMode && String(Quickshell.env("MAINFRAME_SMOKE_PAGE") || "") === "agents") shell.refreshAgents(false) } }
@@ -2276,6 +2333,15 @@ ShellRoot {
           color: shell.overviewView === modelData ? shell.themeFg : shell.themeLabel; font.family: "monospace"; font.pixelSize: shell.pxLabel
           MouseArea { anchors.fill: parent; onClicked: shell.setOverviewView(modelData) }
         } }
+      }
+      WarningStrip {
+        Layout.fillWidth: true
+        Layout.maximumHeight: Math.floor(parent.height * 0.6)
+        visible: shell.page === "overview" && !shell.storageOpen && warnings.length > 0
+        warnings: shell.warningRows
+        now: shell.fleetAccountClock
+        ink: shell.themeFg; mutedInk: shell.themeLabel
+        critical: shell.sensorColor; cardColor: shell.themeCard
       }
       OverviewView {
         cyberStyle: cyberAppearance
