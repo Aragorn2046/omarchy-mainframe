@@ -135,29 +135,111 @@ test('visible cards share one warning per account limit and an absent reading go
   assert.deepEqual(Warnings.evaluate({limits:[]}, saved, Date.parse(resetsAt)).warnings, []);
 });
 
-test('overview wiring restores host and disk warnings, then clears them on recovery', () => {
-  const shell = readFileSync(new URL('../shell.qml', import.meta.url), 'utf8');
-  const functions = ['warningDrives', 'evaluateWarnings'].map(name =>
-    shell.match(new RegExp('  function ' + name + '\\([^]*?\\n  \\}'))[0]);
-  const localView = {filesystems:[{mount:'/', total:100e9, used:59e9}]};
-  const context = {Warnings, Agents, Date:{now:() => now}, settingsLoaded:true,
-    quitting:false, collectorUp:true, localSilent:false, lastLineMs:now, localView,
+const shell = readFileSync(new URL('../shell.qml', import.meta.url), 'utf8');
+const warningFunctions = ['warningDrives', 'evaluateWarnings'].map(name =>
+  shell.match(new RegExp('  function ' + name + '\\([^]*?\\n  \\}'))[0]).join('\n');
+const hostWarning = {id:`host:ssh:acorn:${since}`, kind:'host', subject:'Acorn', since};
+const twoMinutes = 120000;
+
+function warningShell(session, overrides = {}) {
+  let time = now;
+  const context = {Warnings, Agents, Date:{now:() => time}, settingsLoaded:true,
+    quitting:false, collectorUp:true, localSilent:false, lastLineMs:now, localView:{filesystems:[]},
     fleet:{localName:'Local', hosts:[{ssh:'acorn', name:'Acorn', always_on:true}],
-      sessions:{acorn:{phase:'unreachable', lastGood:since, failures:1}}},
-    agentsView:{arrangeItems:[], arranged:{cards:[]}, arrangement:{hidden:[]}}, remoteBuckets:{}, warningRows:[], warningState:{},
-    warningUrgent:false, pumpState() {}};
-  runInNewContext(functions.join('\n') + '\nevaluateWarnings()', context);
+      sessions:{acorn:session}},
+    agentsView:{arrangeItems:[], arranged:{cards:[]}, arrangement:{hidden:[]}}, remoteBuckets:{},
+    warningRows:[], warningState:{}, hostWarningWatch:null, warningUrgent:false, pumpState() {}, ...overrides};
+  runInNewContext(warningFunctions, context);
+  return {context, read(at = now) {
+    time = at;
+    context.evaluateWarnings();
+    return context.warningRows;
+  }};
+}
+
+function expectQuiet(run, start, end) {
+  for (let at = start; at < end; at += 1000) assert.deepEqual(run.read(at), [], `at ${at}`);
+  assert.deepEqual(run.read(end - 1), []);
+}
+
+test('a saved reading only warns after two minutes of watching from startup', () => {
+  const run = warningShell({phase:'unreachable', failures:1, lastGood:0},
+    {warningState:{lastSeen:{'ssh:acorn':since}}});
+  expectQuiet(run, now, now + twoMinutes);
+  assert.equal(run.context.warningState.lastSeen['ssh:acorn'], since);
+  assert.deepEqual(run.read(now + twoMinutes), [hostWarning]);
+});
+
+test('a machine that answers 40 seconds after an eight-hour sleep never warns', () => {
+  const session = {phase:'connected', failures:0, since:now, lastGood:now};
+  const run = warningShell(session);
+  expectQuiet(run, now, now + twoMinutes);
+  const wake = now + twoMinutes + 8 * hour;
+  expectQuiet(run, wake, wake + 40000);
+  session.lastGood = wake + 40000;
+  expectQuiet(run, wake + 40000, wake + twoMinutes + 1000);
+});
+
+test('an eight-hour sleep hides a warning for two minutes and preserves its ID', () => {
+  const run = warningShell({phase:'unreachable', failures:1, lastGood:since});
+  expectQuiet(run, now, now + twoMinutes);
+  assert.deepEqual(run.read(now + twoMinutes), [hostWarning]);
+  const wake = now + twoMinutes + 8 * hour;
+  expectQuiet(run, wake, wake + twoMinutes);
+  assert.deepEqual(run.read(wake + twoMinutes), [hostWarning]);
+});
+
+test('a backward clock change restarts watching', () => {
+  const run = warningShell({phase:'unreachable', failures:1, lastGood:since});
+  expectQuiet(run, now, now + twoMinutes);
+  assert.deepEqual(run.read(now + twoMinutes), [hostWarning]);
+  const reset = now - 1000;
+  expectQuiet(run, reset, reset + twoMinutes);
+  assert.deepEqual(run.read(reset + twoMinutes), [hostWarning]);
+});
+
+test('only pauses longer than 30 seconds restart watching', () => {
+  const run = warningShell({phase:'unreachable', failures:1, lastGood:since});
+  for (let at = now; at < now + twoMinutes; at += 30000) assert.deepEqual(run.read(at), []);
+  assert.deepEqual(run.read(now + twoMinutes), [hostWarning]);
+  const resumed = now + twoMinutes + 30001;
+  expectQuiet(run, resumed, resumed + twoMinutes);
+  assert.deepEqual(run.read(resumed + twoMinutes), [hostWarning]);
+});
+
+test('a previously answering machine warns at fifteen minutes of continuous silence', () => {
+  const session = {phase:'connected', failures:0, since:now, lastGood:now};
+  const run = warningShell(session);
+  const due = now + 15 * 60000;
+  expectQuiet(run, now, due);
+  assert.deepEqual(run.read(due), [{...hostWarning, id:`host:ssh:acorn:${now}`, since:now}]);
+});
+
+test('an unread session on an already watched page waits two minutes unless it fails', () => {
+  const watch = {since:now - twoMinutes, checked:now};
+  const newSession = {phase:'connecting', failures:0, since:now, lastGood:0};
+  const reconnect = {...newSession, phase:'lingering', lastGood:since};
+  for (const session of [newSession, reconnect]) {
+    assert.equal(Warnings.hostLastSeen(watch, session, since), null);
+    assert.equal(Warnings.hostLastSeen({...watch, checked:now + twoMinutes - 1}, session, since), null);
+    assert.equal(Warnings.hostLastSeen({...watch, checked:now + twoMinutes}, session, since), since);
+    assert.equal(Warnings.hostLastSeen(watch, {...session, failures:1}, since), since);
+  }
+});
+
+test('overview wiring restores host and disk warnings, then clears them on recovery', () => {
+  const localView = {filesystems:[{mount:'/', total:100e9, used:59e9}]};
+  const {context, read} = warningShell({phase:'unreachable', lastGood:since, failures:1},
+    {localView, hostWarningWatch:{since:now - twoMinutes, checked:now}});
   const ids = [`host:ssh:acorn:${since}`, `disk:local:/:${now}`];
-  assert.deepEqual(context.warningRows.map(row => row.id), ids);
+  assert.deepEqual(read().map(row => row.id), ids);
   assert.equal(context.warningUrgent, true);
   context.warningState = JSON.parse(JSON.stringify(context.warningState));
   context.warningRows = [];
   delete context.fleet.sessions.acorn.lastGood;
   localView.filesystems = [];
-  context.evaluateWarnings();
-  assert.deepEqual(context.warningRows.map(row => row.id), ids);
+  assert.deepEqual(read().map(row => row.id), ids);
   context.fleet.sessions.acorn = {phase:'connected', lastGood:now, failures:0};
   localView.filesystems = [{mount:'/other', total:100e9, used:40e9}];
-  context.evaluateWarnings();
-  assert.deepEqual(context.warningRows, []);
+  assert.deepEqual(read(), []);
 });

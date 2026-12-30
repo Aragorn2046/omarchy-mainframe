@@ -113,6 +113,7 @@ ShellRoot {
   property var remoteSlots: []
   property var agentRows: []
   property var warningState: ({})
+  property var hostWarningWatch: null
   property string savedWarnings: "{}"
   property double warningWrittenAt: 0
   property bool warningUrgent: false
@@ -631,6 +632,7 @@ ShellRoot {
   function evaluateWarnings() {
     if (quitting || !settingsLoaded) return
     var now = Date.now(), lastSeen = {}
+    hostWarningWatch = Warnings.advanceHostWatch(hostWarningWatch, now)
     var local = collectorUp && !localSilent && lastLineMs > 0 && now - lastLineMs <= 5000
     var hosts = [{id:"local", name:Agents.safeHelp(fleet.localName), always_on:false, answering:local, last_seen:null,
       drives:warningDrives(localView)}]
@@ -640,10 +642,9 @@ ShellRoot {
         !session.failures && session.lastGood > 0 && now - session.lastGood <= 5000
       var key = "ssh:" + host.ssh, seen = session && session.lastGood || (warningState.lastSeen || {})[key]
       if (host.always_on && typeof seen === "number" && isFinite(seen) && seen > 0) lastSeen[key] = seen
-      var waiting = !session || session.phase === "idle" ||
-        (session.phase === "connecting" && !session.failures && now - session.since < 5000)
       hosts.push({id:key, name:Agents.safeHelp(host.name), always_on:host.always_on === true, answering:!!answering,
-        last_seen:waiting ? null : lastSeen[key], drives:warningDrives(bucket && session && bucket.generation === session.generation ? bucket.view : null)})
+        last_seen:Warnings.hostLastSeen(hostWarningWatch, session, lastSeen[key]),
+        drives:warningDrives(bucket && session && bucket.generation === session.generation ? bucket.view : null)})
     })
     var limits = Agents.warningLimits(agentsView.arrangeItems, agentsView.arranged.cards, now)
     var result = Warnings.evaluate({hosts:hosts, limits:limits, hidden:agentsView.arrangement.hidden}, warningState.engine, now)

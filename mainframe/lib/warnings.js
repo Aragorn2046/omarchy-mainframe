@@ -4,6 +4,8 @@ else { Qt.include('forecast.js'); warningWhen = forecastWhen; }
 
 var minuteMs = 60000;
 var hourMs = 60 * minuteMs;
+var hostWatchMs = 2 * minuteMs;
+var hostWatchGapMs = 30000;
 var limitDelayMs = 60 * minuteMs;
 var earlyMs = 12 * hourMs;
 var byteGB = 1e9;
@@ -12,6 +14,17 @@ var kindOrder = {host:0, disk:1, limit:2};
 function finite(value) { return typeof value === 'number' && isFinite(value); }
 function record(value) { return !!value && typeof value === 'object' && !Array.isArray(value); }
 function list(value) { return Array.isArray(value) ? value : []; }
+
+function advanceHostWatch(previous, now) {
+  var continuous = previous && now >= previous.checked && now - previous.checked <= hostWatchGapMs;
+  return {since:continuous ? previous.since : now, checked:now};
+}
+
+function hostLastSeen(watch, session, lastSeen) {
+  if (watch.checked - watch.since < hostWatchMs || !session || session.phase === 'idle') return null;
+  var waiting = !session.failures && (session.lastGood || 0) < session.since && watch.checked - session.since < hostWatchMs;
+  return waiting ? null : lastSeen;
+}
 
 function validMemory(memory) {
   return record(memory) && record(memory.disks) && record(memory.limits) &&
@@ -131,4 +144,6 @@ function line(warning, now) {
   return {text:'runs out ' + warningWhen(warning.full_at, now) + ', ' + duration + ' before its reset', since:since};
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = {evaluate:evaluate, line:line};
+if (typeof module !== 'undefined' && module.exports) module.exports = {
+  advanceHostWatch:advanceHostWatch, hostLastSeen:hostLastSeen, evaluate:evaluate, line:line
+};
