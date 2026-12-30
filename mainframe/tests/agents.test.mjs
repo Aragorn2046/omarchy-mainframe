@@ -43,6 +43,25 @@ test('visible cards share the freshest reading for each account and window', () 
   }
 });
 
+test('long windows sharing a raw label show the card name and their own titles in either order', () => {
+  const hour = 3600000;
+  const resetsAt = new Date(now + 4 * 24 * hour).toISOString();
+  const weekly = {label:'Weekly', title:'This week', percent:70, resetsAt,
+    history:[[(now - 3 * hour) / 1000, 67], [now / 1000, 70]]};
+  const opus = {label:'Weekly', title:'Weekly Opus', percent:100, resetsAt};
+  for (const windows of [[weekly, opus], [opus, weekly]]) {
+    const report = {id:'example', provider:'claude', name:'Claude', limitsFetchedAt:now, limits:windows};
+    const card = A.parse(JSON.stringify(report), report.id, now, report.id);
+    const limits = A.warningLimits([{id:report.id, card}], now);
+    const rows = Warnings.current({limits}, [], now);
+    assert.deepEqual(rows.map(row => [row.subject, row.percent]),
+      windows.map(window => ['Claude · ' + window.title, window.percent]));
+    assert.match(Warnings.line(rows.find(row => row.percent === 100), now).text, /^is full until /);
+    assert.deepEqual(limits.map(limit => [limit.label, limit.name, limit.window_hours]),
+      windows.map(window => [window.title, 'Claude', 168]));
+  }
+});
+
 test('quota warnings show over-limit readings as full and omit missing readings', () => {
   const at = new Date(2026, 0, 9, 15).getTime();
   const resetsAt = new Date(2026, 0, 10, 8, 3).toISOString();

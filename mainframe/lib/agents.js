@@ -559,10 +559,16 @@ function warningLimits(visibleCards, now) {
   cards.forEach(function(item) {
     var card = item.card;
     var key = account(item);
-    (card.limits || []).forEach(function(limit) {
+    var limits = card.limits || [];
+    limits.forEach(function(limit) {
       var label = limit.quotaLabel || limit.label;
       var hours = hoursForLimit(label) || hoursForLimit(limit.label);
       if (hours < 24 || !Number.isFinite(limit.resetMs)) return;
+      var useTitle = limit.quotaLabel && limits.some(function(other) {
+        return other.quotaLabel === limit.quotaLabel && other.label !== limit.label &&
+          (hoursForLimit(other.quotaLabel) || hoursForLimit(other.label)) >= 24;
+      });
+      if (useTitle) label = limit.label;
       var at = limit.geminiQuotaAt || card.meterAt;
       var fresh = limit.stale === false && Number.isFinite(at) && at <= now && now - at <= 7200000 && limit.percent != null;
       var meter = JSON.stringify([key, label]), before = reads[meter];

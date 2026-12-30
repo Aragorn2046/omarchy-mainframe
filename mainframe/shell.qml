@@ -651,10 +651,10 @@ ShellRoot {
         var asked = session && session.phase !== "idle" && (fleet.overview || session.phase === "lingering" ||
           fleet.activeSelected !== false && fleet.selected === index + 1)
         watch = hostWarningWatches[key]
-        if (watch && seen && lastGood > watch.watched) watch = null
+        if (watch && seen && lastGood !== watch.lastGood) watch = null
         if (!asked && watch && now - watch.watched < Warnings.hostWatchMs) watch = null
-        if (watch && interrupted) watch = {watched:now, silent:watch.silent}
-        if (!watch && asked) watch = {watched:now, silent:seen ? lastGood : now}
+        if (watch && interrupted) watch = {watched:now, silent:Math.min(watch.silent, now), lastGood:lastGood}
+        if (!watch && asked) watch = {watched:now, silent:seen ? lastGood : now, lastGood:lastGood}
         if (watch) watches[key] = watch
       }
       hosts.push({id:key, name:Agents.safeHelp(host.name), watched_since:watch && watch.watched,

@@ -6,7 +6,7 @@ var hostWatchMs = 15 * 60000;
 var hourMs = 3600000;
 var byteGB = 1e9;
 
-function limitId(limit) { return 'limit:' + limit.account + ':' + limit.label; }
+function limitId(limit) { return 'limit:' + JSON.stringify([limit.account, limit.label]); }
 
 function current(input, shown, now) {
   if (!Number.isFinite(now)) return [];
@@ -28,16 +28,18 @@ function current(input, shown, now) {
   });
 
   var rows = machines.concat(drives).slice(0, 20);
-  var limits = (input.limits || []).filter(function(limit) {
-    return limit.fresh === true && Number.isFinite(limit.window_hours) && limit.window_hours >= 24 &&
-      Number.isFinite(limit.resets_at) && now < limit.resets_at &&
+  var longLimits = (input.limits || []).filter(function(limit) {
+    return Number.isFinite(limit.window_hours) && limit.window_hours >= 24;
+  });
+  var limits = longLimits.filter(function(limit) {
+    return limit.fresh === true && Number.isFinite(limit.resets_at) && now < limit.resets_at &&
       Number.isFinite(limit.percent) && limit.percent >= 50 && limit.percent <= 100 &&
       (limit.full_at === null || Number.isFinite(limit.full_at)) &&
       (limit.percent === 100 || (limit.full_at !== null &&
         limit.resets_at - limit.full_at >= (shownIds.has(limitId(limit)) ? 6 : 12) * hourMs));
   }).slice(0, 20 - rows.length);
-  return rows.concat(limits.map(function(limit, index) {
-    var shared = limits.some(function(other, i) { return i !== index && other.name === limit.name; });
+  return rows.concat(limits.map(function(limit) {
+    var shared = longLimits.some(function(other) { return other !== limit && other.name === limit.name; });
     return {id:limitId(limit), kind:'limit', subject:limit.name + (shared ? ' · ' + limit.label : ''),
       full_at:limit.full_at, resets_at:limit.resets_at, percent:limit.percent};
   }));

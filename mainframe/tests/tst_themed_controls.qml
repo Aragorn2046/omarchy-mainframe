@@ -80,13 +80,18 @@ TestCase {
     verify(birch.checked)
     compare(acorn.text, "Always on")
     compare(acorn.Accessible.description, "Warn when it does not answer")
-    acorn.toggle(); acorn.clicked()
+    mouseClick(acorn)
     compare(saved.hosts[0].always_on, true)
     compare(saved.hosts[0].port, 2222)
     compare(saved.hosts[1].always_on, true)
-    birch.toggle(); birch.clicked()
+    verify(!acorn.checked)
+    var enabled = saved
+    mouseClick(birch)
     compare(saved.hosts[1].always_on, false)
     verify(saved.hosts[0].always_on === undefined)
+    verify(birch.checked)
+    overlay.config = {hosts:enabled, accounts:{accounts:[]}, settings:{}}
+    verify(findChild(overlay, "host-always-on-acorn").checked)
     overlay.destroy()
   }
 

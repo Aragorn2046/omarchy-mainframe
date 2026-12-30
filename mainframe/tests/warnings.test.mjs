@@ -41,7 +41,7 @@ test('drives qualify below 50 GB and clear at 60 GB or when the machine stops re
 
 test('subscriptions use fresh open windows of at least 24 hours and at least 50 percent', () => {
   const read = (changes, time = now) => Warnings.current({limits:[{...daily, ...changes}]}, [], time);
-  assert.deepEqual(read({}), [{id:'limit:example:Daily', kind:'limit', subject:'Example',
+  assert.deepEqual(read({}), [{id:'limit:["example","Daily"]', kind:'limit', subject:'Example',
     full_at:daily.full_at, resets_at:daily.resets_at, percent:50}]);
   for (const [window_hours, count] of [[23.999, 0], [24, 1], [24.001, 1]]) {
     assert.equal(read({window_hours}).length, count);
@@ -108,15 +108,27 @@ test('rows follow input order within each kind and stop at 20', () => {
   const input = freeze({hosts:[{...machine, id:'birch', drives}, machine], limits:[daily, {...daily, account:'other'}]});
   const shown = freeze(Warnings.current(input, [], now));
   assert.deepEqual(shown.map(row => row.id), [
-    'host:birch', 'host:acorn', ...drives.map(disk => 'disk:birch:' + disk.label), 'limit:example:Daily'
+    'host:birch', 'host:acorn', ...drives.map(disk => 'disk:birch:' + disk.label), 'limit:["example","Daily"]'
   ]);
   assert.deepEqual(Warnings.current(input, shown, now), shown);
 });
 
-test('subscription rows with the same subject include their window labels', () => {
-  const limits = [daily, {...daily, label:'Weekly'}, {...daily, account:'other', name:'Other'}];
-  assert.deepEqual(Warnings.current({limits:freeze(limits)}, [], now).map(row => row.subject),
+test('only long windows with the same name make the subject include a window label', () => {
+  const weekly = {...daily, label:'Weekly', window_hours:168};
+  const subjects = limits => Warnings.current({limits:freeze(limits)}, [], now).map(row => row.subject);
+  assert.deepEqual(subjects([daily, {...daily, label:'Session', window_hours:5}]), ['Example']);
+  assert.deepEqual(subjects([daily, {...weekly, fresh:false}]), ['Example · Daily']);
+  assert.deepEqual(subjects([daily, weekly, {...daily, account:'other', name:'Other'}]),
     ['Example · Daily', 'Example · Weekly', 'Other']);
+});
+
+test('colons in quota identities do not share warning hysteresis', () => {
+  const first = {...daily, account:'example:plan'};
+  const second = {...daily, label:'plan:Daily', name:'Other'};
+  const read = (limits, shown = []) => Warnings.current({limits}, shown, now);
+  assert.deepEqual(read([first, second]).map(row => row.id),
+    ['limit:["example:plan","Daily"]', 'limit:["example","plan:Daily"]']);
+  assert.deepEqual(read([{...second, full_at:daily.full_at + hour}], read([first])), []);
 });
 
 test('only machine lines show since, including when another caller supplies it', () => {
@@ -191,6 +203,20 @@ test('the page restarts the watch after gaps longer than 30 seconds or a clock r
     assert.equal(context.hostWarningWatches[key].silent, now);
     assert.equal(page.watch(resumed + 30000, resumed + silence).length, 1);
   }
+});
+
+test('a clock rewind past the last answer clamps silence without treating the old answer as new', () => {
+  const page = warningPage(), {context, key, session} = page;
+  session.lastGood = since;
+  page.read(now);
+  const rewound = since - 30000;
+  page.read(rewound);
+  assert.equal(context.hostWarningWatches[key].silent, rewound);
+  assert.deepEqual(page.watch(since, rewound + silence),
+    [{id:'host:' + key, kind:'host', subject:'Acorn', since:rewound}]);
+  session.lastGood = rewound + silence + 1;
+  assert.deepEqual(page.read(session.lastGood), []);
+  assert.equal(context.hostWarningWatches[key].watched, session.lastGood);
 });
 
 test('the page clears young watches when it stops asking and keeps mature ones', () => {

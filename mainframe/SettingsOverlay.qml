@@ -80,7 +80,10 @@ Rectangle {
                 text: 'Always on'; checked: modelData.always_on === true
                 Accessible.name: text + ' · ' + Agents.safeHelp(modelData.name)
                 Accessible.description: alwaysOnHelp.text
-                onClicked: root.setAlwaysOn(index, checked)
+                onClicked: {
+                  root.setAlwaysOn(index, checked)
+                  checked = Qt.binding(function() { return modelData.always_on === true })
+                }
               }
               Text {
                 id: alwaysOnHelp
