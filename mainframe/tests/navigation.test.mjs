@@ -225,6 +225,28 @@ test('Ctrl+Tab does not change tabs while Storage is open', () => {
   assert.deepEqual(calls, [1]);
 });
 
+test('Tab, Shift+Tab and Backtab switch Overview views with warnings visible', () => {
+  const source = read('../shell.qml');
+  const shortcuts = shortcutBlocks(source);
+  const Navigation = require('../lib/navigation.js');
+  const warningStrip = {visible:true};
+  const shell = {page:'overview', overviewView:'systems', settingsOpen:false, helpOpen:false,
+    storageOpen:false, textFieldFocused:() => false, setOverviewView(view) { this.overviewView = view; }};
+  shell.cycleOverview = new Function('shell', 'Navigation', `with (shell) {
+    ${qmlFunction(source, 'cycleOverview')}
+    return cycleOverview;
+  }`)(shell, Navigation);
+  for (const [key, view] of [['Tab', 'agents'], ['Shift+Tab', 'systems'], ['Backtab', 'agents']]) {
+    const shortcut = shortcuts.find(block => sequences(block).includes(key));
+    assert.ok(shortcut, key);
+    const enabled = new Function('shell', 'warningStrip', 'return ' + shortcut.match(/enabled:\s*([^;\n]+)/)[1]);
+    const activate = new Function('shell', 'warningStrip', shortcut.match(/onActivated:\s*([^\n]+)/)[1]);
+    assert.equal(enabled(shell, warningStrip), true, key);
+    activate(shell, warningStrip);
+    assert.equal(shell.overviewView, view, key);
+  }
+});
+
 for (const [key, name] of [['o', 'arrangeRequested'], ['m', 'toggleModelLists']]) test(key + ' calls ' + name + ' on the Agents page only', () => {
   const shortcut = shortcutBlocks(read('../shell.qml')).find(block => sequences(block).includes(key));
   assert.ok(shortcut);

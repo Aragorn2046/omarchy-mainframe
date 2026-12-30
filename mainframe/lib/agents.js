@@ -1,9 +1,9 @@
 // Load the same pure forecast functions in Node and QML.
-var forecastForLimit, hoursForLimit;
+var forecastForLimit, hoursForLimit, measuredHoursForLimit;
 if (typeof module !== 'undefined' && module.exports) {
   var forecasts = require('./forecast.js');
-  forecastForLimit = forecasts.forecast; hoursForLimit = forecasts.windowHours;
-} else { Qt.include('forecast.js'); forecastForLimit = forecast; hoursForLimit = windowHours; }
+  forecastForLimit = forecasts.forecast; hoursForLimit = forecasts.windowHours; measuredHoursForLimit = forecasts.measuredHours;
+} else { Qt.include('forecast.js'); forecastForLimit = forecast; hoursForLimit = windowHours; measuredHoursForLimit = measuredHours; }
 // Normalize each untrusted usage record without depending on its schema version.
 function isCount(value) { return typeof value === 'number' && isFinite(value) && value >= 0; }
 function number(value) { return isCount(value) ? value : 0; }
@@ -559,15 +559,17 @@ function warningLimits(visibleCards, now) {
   cards.forEach(function(item) {
     var card = item.card;
     var key = account(item);
+    var name = card.provider === 'claude' && !/claude/i.test(card.name) ? 'Claude ' + card.name : card.name;
     (card.limits || []).forEach(function(limit) {
       var hours = hoursForLimit(limit.quotaLabel) || hoursForLimit(limit.label);
       if (hours < 24) return;
       var at = limit.geminiQuotaAt || card.meterAt;
-      var fresh = limit.stale === false && Number.isFinite(at) && at <= now && now - at <= 7200000 && limit.percent != null;
+      var fresh = limit.stale === false && Number.isFinite(at) && at <= now && now - at <= 7200000 && limit.percent != null &&
+        (limit.percent === 100 || measuredHoursForLimit(limit, now) >= 12);
       var meter = JSON.stringify([key, limit.quotaLabel, limit.label]), before = reads[meter];
       if (!before || Number(fresh) > Number(before.limit.fresh) || (fresh === before.limit.fresh && at > before.at)) {
         var forecast = limit.forecast;
-        reads[meter] = {at:at, limit:{account:key, name:card.name, raw_label:limit.quotaLabel, label:limit.label, percent:limit.percent,
+        reads[meter] = {at:at, limit:{account:key, card:item.id, name:name, raw_label:limit.quotaLabel, label:limit.label, percent:limit.percent,
           resets_at:Number.isFinite(limit.resetMs) ? limit.resetMs : null, full_at:forecast && forecast.warn ? forecast.at : null, window_hours:hours, fresh:fresh}};
       }
     });

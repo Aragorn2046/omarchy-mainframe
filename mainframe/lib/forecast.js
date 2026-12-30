@@ -21,22 +21,28 @@ function forecastWhen(t, nowMs) {
     difference > 1 && difference <= 6 ? weekdays[date.getDay()] : date.getDate() + ' ' + months[date.getMonth()];
   return prefix + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes());
 }
+function forecastHistory(limit, nowMs) {
+  if (!limit || !Array.isArray(limit.history) || typeof nowMs !== 'number' || !isFinite(nowMs)) return null;
+  var points = limit.history.filter(function(p) {
+    return Array.isArray(p) && p.length === 2 && typeof p[0] === 'number' && isFinite(p[0]) &&
+      typeof p[1] === 'number' && isFinite(p[1]) && p[1] >= 0 && p[1] <= 100 && p[0] * 1000 <= nowMs;
+  }).sort(function(a, b) { return a[0] - b[0]; }).slice(-200);
+  if (points.length < 2) return null;
+  var first = points[0], last = points[points.length - 1];
+  return {hours:(last[0] - first[0]) / 3600, rise:last[1] - first[1]};
+}
+function measuredHours(limit, nowMs) {
+  var measured = forecastHistory(limit, nowMs);
+  return measured ? measured.hours : 0;
+}
 function forecast(limit, nowMs) {
   if (!limit || typeof nowMs !== 'number' || !isFinite(nowMs) || typeof limit.percent !== 'number' ||
       !isFinite(limit.percent) || limit.percent < 0 || limit.percent >= 100) return null;
   var reset = typeof limit.resetsAt === 'string' ? Date.parse(limit.resetsAt) : NaN;
   if (isFinite(reset) && reset <= nowMs) return null;
   var length = windowHours(limit.label), minimum = length === 5 ? 0.5 : 3;
-  var points = Array.isArray(limit.history) ? limit.history.filter(function(p) {
-    return Array.isArray(p) && p.length === 2 && typeof p[0] === 'number' && isFinite(p[0]) &&
-      typeof p[1] === 'number' && isFinite(p[1]) && p[1] >= 0 && p[1] <= 100 && p[0] * 1000 <= nowMs;
-  }).sort(function(a, b) { return a[0] - b[0]; }).slice(-200) : [];
-  var rate = null;
-  if (points.length > 1) {
-    var first = points[0], last = points[points.length - 1];
-    var span = (last[0] - first[0]) / 3600;
-    if (span >= minimum) rate = Math.max(0, (last[1] - first[1]) / span);
-  }
+  var measured = forecastHistory(limit, nowMs);
+  var rate = measured && measured.hours >= minimum ? Math.max(0, measured.rise / measured.hours) : null;
   if (rate === null && length && isFinite(reset)) {
     var elapsed = length - (reset - nowMs) / 3600000;
     if (elapsed >= minimum) rate = limit.percent / elapsed;
@@ -51,4 +57,4 @@ function forecast(limit, nowMs) {
   }
   return hit <= nowMs + 7 * 86400000 ? {kind:'full', text:hitText + forecastWhen(hit, nowMs), warn:true, at:hit} : null;
 }
-if (typeof module !== 'undefined' && module.exports) module.exports = {forecast:forecast, windowHours:windowHours, when:forecastWhen};
+if (typeof module !== 'undefined' && module.exports) module.exports = {forecast:forecast, windowHours:windowHours, when:forecastWhen, measuredHours:measuredHours};

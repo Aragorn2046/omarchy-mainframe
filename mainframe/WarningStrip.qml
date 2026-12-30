@@ -10,11 +10,18 @@ Rectangle {
   property color mutedInk
   property color cardColor
   property color critical
+  property color accent
+  property string driveOpenText: ""
   property int toggleHeight: 0
   property bool expanded: false
   readonly property int shownCount: expanded ? warnings.length : Math.min(4, warnings.length)
   readonly property int inset: 10
-  onWarningsChanged: if (warnings.length <= 4) expanded = false
+  signal opened(var warning)
+  onWarningsChanged: if (warnings.length <= 4 && expanded) {
+    expanded = false
+    scroller.cancelFlick()
+    scroller.contentY = 0
+  }
 
   visible: warnings.length > 0
   implicitHeight: warnings.length ? body.implicitHeight + 2 * inset : 0
@@ -57,55 +64,68 @@ Rectangle {
         Repeater {
           objectName: "warnings-rows"
           model: root.shownCount
-          delegate: Item {
+          delegate: Rectangle {
             id: row
             objectName: "warning-line"
             required property int index
             readonly property var warning: root.warnings[index]
-            readonly property var wording: warning ? Warnings.line(warning, root.now) : ({text:"", since:""})
-            readonly property int gap: 8
-            readonly property bool showSince: since.text !== "" && subject.implicitWidth + action.implicitWidth + since.implicitWidth + 2 * gap <= width
-            readonly property bool stack: subject.implicitWidth + action.implicitWidth + gap > width && subject.implicitWidth > width / 2
+            readonly property var wording: warning ? Warnings.line(warning, root.now) : ({title:"", detail:"", open:""})
             width: rows.width
-            height: Math.max(subject.height, action.y + action.height, since.visible ? since.height : 0)
-            Accessible.role: Accessible.StaticText
-            Accessible.name: subject.text + " " + action.text + (since.text ? ", " + since.text : "")
+            height: Math.max(root.toggleHeight, copy.implicitHeight + 10)
+            radius: 4
+            color: hover.hovered || tap.pressed ? Qt.rgba(root.ink.r, root.ink.g, root.ink.b, 0.1) : "transparent"
+            Accessible.role: Accessible.Button
+            Accessible.name: wording.title + ". " + wording.detail
+            Accessible.onPressAction: activate()
 
-            Text {
-              id: subject
-              objectName: "warning-subject"
-              width: Math.min(implicitWidth, row.width)
-              text: row.warning ? row.warning.subject : ""
-              textFormat: Text.PlainText
-              wrapMode: Text.Wrap
-              color: root.ink
-              font.family: "monospace"
-              font.pixelSize: 12
-              font.bold: true
-              Accessible.ignored: true
+            function activate() { if (warning) root.opened(warning) }
+
+            HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
+            TapHandler { id: tap; gesturePolicy: TapHandler.DragThreshold; onTapped: row.activate() }
+
+            Column {
+              id: copy
+              anchors.left: parent.left
+              anchors.right: action.left
+              anchors.leftMargin: 6
+              anchors.rightMargin: 8
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: 2
+
+              Text {
+                objectName: "warning-title"
+                width: parent.width
+                text: row.wording.title
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: root.ink
+                font.family: "monospace"
+                font.pixelSize: 12
+                font.bold: true
+                Accessible.ignored: true
+              }
+              Text {
+                objectName: "warning-detail"
+                width: parent.width
+                text: row.wording.detail
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: root.mutedInk
+                font.family: "monospace"
+                font.pixelSize: 12
+                Accessible.ignored: true
+              }
             }
             Text {
               id: action
               objectName: "warning-action"
-              x: row.stack ? 0 : subject.width + row.gap
-              y: row.stack ? subject.height : 0
-              width: Math.max(0, row.width - x - (row.showSince ? since.width + row.gap : 0))
-              text: row.wording.text
-              textFormat: Text.PlainText
-              wrapMode: Text.Wrap
-              color: root.ink
-              font.family: "monospace"
-              font.pixelSize: 12
-              Accessible.ignored: true
-            }
-            Text {
-              id: since
-              objectName: "warning-since"
               anchors.right: parent.right
-              visible: row.showSince
-              text: row.wording.since
+              anchors.rightMargin: 6
+              anchors.verticalCenter: parent.verticalCenter
+              text: root.width < 520 ? "›" :
+                (row.warning && row.warning.kind === "disk" && root.driveOpenText ? root.driveOpenText : row.wording.open) + " ›"
               textFormat: Text.PlainText
-              color: root.mutedInk
+              color: root.accent
               font.family: "monospace"
               font.pixelSize: 12
               Accessible.ignored: true
@@ -115,7 +135,7 @@ Rectangle {
       }
     }
 
-    ThemedButton {
+    PageButton {
       objectName: "warnings-toggle"
       Layout.minimumHeight: root.toggleHeight
       visible: root.warnings.length > 4
@@ -128,6 +148,7 @@ Rectangle {
       font.pixelSize: 12
       onClicked: {
         root.expanded = !root.expanded
+        scroller.cancelFlick()
         scroller.contentY = 0
       }
     }
