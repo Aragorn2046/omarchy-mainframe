@@ -1,5 +1,5 @@
 {
- "version": 2,
+ "version": 3,
  "cases": [
   {
    "name": "an always-on machine that is silent for 14 and then 15 minutes, answers, and drops out again",
@@ -1231,6 +1231,392 @@
       "limits": []
      },
      "warnings": []
+    }
+   ]
+  },
+  {
+   "name": "a small drive in the place of a full one ends the warning",
+   "steps": [
+    {
+     "now": 1799668800000,
+     "input": {
+      "hosts": [
+       {
+        "id": "alder",
+        "name": "ALDER",
+        "always_on": true,
+        "answering": true,
+        "last_seen": 1799668800000,
+        "drives": [
+         {
+          "label": "data",
+          "free": 9000000000,
+          "total": 900000000000
+         }
+        ]
+       }
+      ],
+      "limits": []
+     },
+     "warnings": [
+      {
+       "id": "disk:alder:data:1799668800000",
+       "kind": "disk",
+       "subject": "ALDER",
+       "since": 1799668800000,
+       "drive": "data",
+       "free": 9000000000
+      }
+     ]
+    },
+    {
+     "now": 1799672400000,
+     "input": {
+      "hosts": [
+       {
+        "id": "alder",
+        "name": "ALDER",
+        "always_on": true,
+        "answering": true,
+        "last_seen": 1799672400000,
+        "drives": [
+         {
+          "label": "data",
+          "free": 31000000000,
+          "total": 32000000000
+         }
+        ]
+       }
+      ],
+      "limits": []
+     },
+     "warnings": []
+    }
+   ]
+  },
+  {
+   "name": "an old reading with another reset, or no reading, changes nothing",
+   "steps": [
+    {
+     "now": 1799668800000,
+     "input": {
+      "hosts": [],
+      "limits": [
+       {
+        "account": "acct-1",
+        "name": "Birch",
+        "label": "Weekly (7-day)",
+        "percent": 70,
+        "resets_at": 1799928000000,
+        "full_at": 1799812800000,
+        "window_hours": 168,
+        "fresh": true
+       }
+      ]
+     },
+     "warnings": []
+    },
+    {
+     "now": 1799672400000,
+     "input": {
+      "hosts": [],
+      "limits": [
+       {
+        "account": "acct-1",
+        "name": "Birch",
+        "label": "Weekly (7-day)",
+        "percent": 70,
+        "resets_at": 1799928000000,
+        "full_at": 1799812800000,
+        "window_hours": 168,
+        "fresh": true
+       }
+      ]
+     },
+     "warnings": [
+      {
+       "id": "limit:acct-1:Weekly (7-day):1799928000000",
+       "kind": "limit",
+       "subject": "Birch",
+       "since": 1799668800000,
+       "percent": 70,
+       "full_at": 1799812800000,
+       "resets_at": 1799928000000
+      }
+     ]
+    },
+    {
+     "now": 1799676000000,
+     "input": {
+      "hosts": [],
+      "limits": [
+       {
+        "account": "acct-1",
+        "name": "Birch",
+        "label": "Weekly (7-day)",
+        "percent": 90,
+        "resets_at": 1799672400000,
+        "full_at": null,
+        "window_hours": 168,
+        "fresh": false
+       }
+      ]
+     },
+     "warnings": [
+      {
+       "id": "limit:acct-1:Weekly (7-day):1799928000000",
+       "kind": "limit",
+       "subject": "Birch",
+       "since": 1799668800000,
+       "percent": 70,
+       "full_at": 1799812800000,
+       "resets_at": 1799928000000
+      }
+     ]
+    },
+    {
+     "now": 1799679600000,
+     "input": {
+      "hosts": [],
+      "limits": [
+       {
+        "account": "acct-1",
+        "name": "Birch",
+        "label": "Weekly (7-day)",
+        "percent": 10,
+        "resets_at": 1800388800000,
+        "full_at": null,
+        "window_hours": 168,
+        "fresh": false
+       }
+      ]
+     },
+     "warnings": [
+      {
+       "id": "limit:acct-1:Weekly (7-day):1799928000000",
+       "kind": "limit",
+       "subject": "Birch",
+       "since": 1799668800000,
+       "percent": 70,
+       "full_at": 1799812800000,
+       "resets_at": 1799928000000
+      }
+     ]
+    },
+    {
+     "now": 1799683200000,
+     "input": {
+      "hosts": [],
+      "limits": []
+     },
+     "warnings": [
+      {
+       "id": "limit:acct-1:Weekly (7-day):1799928000000",
+       "kind": "limit",
+       "subject": "Birch",
+       "since": 1799668800000,
+       "percent": 70,
+       "full_at": 1799812800000,
+       "resets_at": 1799928000000
+      }
+     ]
+    },
+    {
+     "now": 1799686800000,
+     "input": {
+      "hosts": [],
+      "limits": [
+       {
+        "account": "acct-1",
+        "name": "Birch",
+        "label": "Weekly (7-day)",
+        "percent": 71,
+        "resets_at": 1799928000000,
+        "full_at": null,
+        "window_hours": 168,
+        "fresh": true
+       }
+      ]
+     },
+     "warnings": [
+      {
+       "id": "limit:acct-1:Weekly (7-day):1799928000000",
+       "kind": "limit",
+       "subject": "Birch",
+       "since": 1799668800000,
+       "percent": 71,
+       "full_at": null,
+       "resets_at": 1799928000000
+      }
+     ]
+    },
+    {
+     "now": 1799690400000,
+     "input": {
+      "hosts": [],
+      "limits": [
+       {
+        "account": "acct-1",
+        "name": "Birch",
+        "label": "Weekly (7-day)",
+        "percent": 71,
+        "resets_at": 1799928000000,
+        "full_at": null,
+        "window_hours": 168,
+        "fresh": true
+       }
+      ]
+     },
+     "warnings": []
+    }
+   ]
+  },
+  {
+   "name": "a warning that goes and comes back before the same reset keeps its id",
+   "steps": [
+    {
+     "now": 1799668800000,
+     "input": {
+      "hosts": [],
+      "limits": [
+       {
+        "account": "acct-1",
+        "name": "Birch",
+        "label": "Weekly (7-day)",
+        "percent": 70,
+        "resets_at": 1799928000000,
+        "full_at": 1799812800000,
+        "window_hours": 168,
+        "fresh": true
+       }
+      ]
+     },
+     "warnings": []
+    },
+    {
+     "now": 1799672400000,
+     "input": {
+      "hosts": [],
+      "limits": [
+       {
+        "account": "acct-1",
+        "name": "Birch",
+        "label": "Weekly (7-day)",
+        "percent": 70,
+        "resets_at": 1799928000000,
+        "full_at": 1799812800000,
+        "window_hours": 168,
+        "fresh": true
+       }
+      ]
+     },
+     "warnings": [
+      {
+       "id": "limit:acct-1:Weekly (7-day):1799928000000",
+       "kind": "limit",
+       "subject": "Birch",
+       "since": 1799668800000,
+       "percent": 70,
+       "full_at": 1799812800000,
+       "resets_at": 1799928000000
+      }
+     ]
+    },
+    {
+     "now": 1799673000000,
+     "input": {
+      "hosts": [],
+      "limits": [
+       {
+        "account": "acct-1",
+        "name": "Birch",
+        "label": "Weekly (7-day)",
+        "percent": 70,
+        "resets_at": 1799928000000,
+        "full_at": null,
+        "window_hours": 168,
+        "fresh": true
+       }
+      ]
+     },
+     "warnings": [
+      {
+       "id": "limit:acct-1:Weekly (7-day):1799928000000",
+       "kind": "limit",
+       "subject": "Birch",
+       "since": 1799668800000,
+       "percent": 70,
+       "full_at": null,
+       "resets_at": 1799928000000
+      }
+     ]
+    },
+    {
+     "now": 1799676600000,
+     "input": {
+      "hosts": [],
+      "limits": [
+       {
+        "account": "acct-1",
+        "name": "Birch",
+        "label": "Weekly (7-day)",
+        "percent": 70,
+        "resets_at": 1799928000000,
+        "full_at": null,
+        "window_hours": 168,
+        "fresh": true
+       }
+      ]
+     },
+     "warnings": []
+    },
+    {
+     "now": 1799677200000,
+     "input": {
+      "hosts": [],
+      "limits": [
+       {
+        "account": "acct-1",
+        "name": "Birch",
+        "label": "Weekly (7-day)",
+        "percent": 72,
+        "resets_at": 1799928000400,
+        "full_at": 1799812800000,
+        "window_hours": 168,
+        "fresh": true
+       }
+      ]
+     },
+     "warnings": []
+    },
+    {
+     "now": 1799680800000,
+     "input": {
+      "hosts": [],
+      "limits": [
+       {
+        "account": "acct-1",
+        "name": "Birch",
+        "label": "Weekly (7-day)",
+        "percent": 72,
+        "resets_at": 1799928000400,
+        "full_at": 1799812800000,
+        "window_hours": 168,
+        "fresh": true
+       }
+      ]
+     },
+     "warnings": [
+      {
+       "id": "limit:acct-1:Weekly (7-day):1799928000000",
+       "kind": "limit",
+       "subject": "Birch",
+       "since": 1799677200000,
+       "percent": 72,
+       "full_at": 1799812800000,
+       "resets_at": 1799928000400
+      }
+     ]
     }
    ]
   }

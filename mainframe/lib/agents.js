@@ -557,24 +557,27 @@ function warningLimits(items, visibleCards, now) {
     return keyOf(card, 'id') || (email && !(email in idForEmail) ? email : idForEmail[email]) || keyOf(card, 'dir') || item.id;
   }
   visibleCards.forEach(function(item) {
-    var card = item.card, key = account(item);
+    var card = item.card;
+    if (card.unavailable) return;
+    var key = account(item);
     (card.limits || []).forEach(function(limit) {
       var label = limit.quotaLabel || limit.label;
       var hours = hoursForLimit(label) || hoursForLimit(limit.label);
       if (hours < 24 || !isFinite(limit.resetMs) || limit.resetMs == null) return;
       var at = limit.geminiQuotaAt || card.meterAt;
-      var fresh = !card.unavailable && limit.stale === false && at != null && now - at <= 7200000 && limit.percent != null;
+      var fresh = limit.stale === false && at != null && at <= now && now - at <= 7200000 && limit.percent != null;
       var forecast = limit.forecast;
       var reading = {account:key, name:card.name, label:label, percent:limit.readingPercent,
-        resets_at:limit.resetMs, full_at:forecast && forecast.warn ? forecast.at : null, window_hours:hours, fresh:fresh, cardIds:item.ids.slice()};
+        resets_at:limit.resetMs, full_at:forecast && forecast.warn ? forecast.at : null, window_hours:hours, fresh:fresh,
+        at:at, cardIds:item.ids.slice()};
       var meter = JSON.stringify([key, reading.label]), before = reads[meter];
-      var replace = !before || Number(fresh) > Number(before.reading.fresh) || (fresh === before.reading.fresh && at > before.at);
-      var kept = replace ? {at:at, reading:reading} : before;
-      if (before) kept.reading.cardIds = before.reading.cardIds.concat(item.ids.filter(function(id) { return before.reading.cardIds.indexOf(id) < 0; }));
+      var replace = !before || Number(fresh) > Number(before.fresh) || (fresh === before.fresh && at > before.at);
+      var kept = replace ? reading : before;
+      if (before) kept.cardIds = before.cardIds.concat(item.ids.filter(function(id) { return before.cardIds.indexOf(id) < 0; }));
       reads[meter] = kept;
     });
   });
-  return Object.keys(reads).map(function(key) { return reads[key].reading; });
+  return Object.keys(reads).map(function(key) { return reads[key]; });
 }
 function fold(items) {
   items = foldGemini(items);

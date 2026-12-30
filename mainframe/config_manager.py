@@ -231,7 +231,11 @@ def read_state_file(filename, field='hosts'):
             raw = source.read(STATE_LIMIT + 1)
         if len(raw) > STATE_LIMIT: return None, {}
         def invalid_constant(_value): raise ValueError('Non-finite state value')
-        data = json.loads(raw, parse_constant=invalid_constant)
+        def finite_float(value):
+            number = float(value)
+            if not math.isfinite(number): invalid_constant(value)
+            return number
+        data = json.loads(raw, parse_constant=invalid_constant, parse_float=finite_float)
         if not isinstance(data, dict) or type(data.get('v')) is not int or data['v'] not in (1, 2) or not isinstance(data.get(field), dict): return None, {}
         return data['v'], data[field]
     except (OSError, ValueError, TypeError, RecursionError):

@@ -62,6 +62,15 @@ class HostStateTests(unittest.TestCase):
         self.assertEqual(self.cli('save-warnings', data=saved).returncode, 0)
         self.assertEqual(json.loads(self.cli('read').stdout)['warningState'], saved)
 
+    def test_warning_memory_with_an_overflowing_number_is_empty(self):
+        self.state.mkdir(parents=True)
+        path = self.state / 'warnings.json'
+        path.write_text('{"v":1,"memory":{"engine":{"number":1e400}}}')
+        path.chmod(0o600)
+        result = self.cli('read')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['warningState'], {})
+
     def test_activate_atomic_private_and_corrupt_recovery(self):
         self.state.mkdir(parents=True)
         path = self.state / 'activated-hosts.json'

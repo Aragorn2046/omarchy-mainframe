@@ -10,19 +10,22 @@ TestCase {
   visible: true
   when: windowShown
   readonly property double stamp: new Date(2026, 0, 9, 14, 20).getTime()
+  property bool capHeight: false
 
   ColumnLayout {
     id: layout
     width: 360
+    height: test.capHeight ? test.height : implicitHeight
     spacing: 8
     Rectangle { height: 12; Layout.fillWidth: true }
     Mainframe.WarningStrip {
       id: strip
       Layout.fillWidth: true
+      Layout.maximumHeight: test.capHeight ? Math.floor(layout.height * 0.6) : Infinity
       now: test.stamp
       ink: "#eeeeee"; mutedInk: "#888888"; critical: "#ff6666"; cardColor: "#202020"
     }
-    Rectangle { id: following; height: 12; Layout.fillWidth: true }
+    Rectangle { id: following; implicitHeight: 12; Layout.fillWidth: true; Layout.fillHeight: test.capHeight }
   }
 
   function warning(subject, index) {
@@ -32,6 +35,7 @@ TestCase {
   function init() {
     layout.width = 360
     strip.warnings = []
+    capHeight = false
   }
 
   function test_empty_has_no_space() {
@@ -95,5 +99,32 @@ TestCase {
     verify(name.paintedWidth <= row.width + 1)
     compare(action.y, name.height)
     verify(action.y + action.height <= row.height)
+  }
+
+  function test_twenty_long_warnings_scroll_inside_the_strip() {
+    capHeight = true
+    strip.warnings = Array.from({length:20}, function(_, index) {
+      return warning("Example " + index + " " + "long ".repeat(55), index)
+    })
+    mouseClick(findChild(strip, "warnings-toggle"))
+    var scroller = findChild(strip, "warnings-scroll")
+    var rows = findChild(strip, "warnings-rows")
+    tryCompare(rows, "count", 20)
+    tryCompare(strip, "height", Math.floor(layout.height * 0.6))
+    verify(scroller.contentHeight > scroller.height)
+    var pageY = following.y, pageHeight = following.height
+    verify(pageHeight > 0)
+    scroller.flick(0, -1200)
+    tryVerify(function() { return scroller.contentY > 0 })
+    scroller.cancelFlick()
+    for (var i = 0; i < rows.count; i++) {
+      var row = rows.itemAt(i)
+      scroller.contentY = Math.min(row.y, scroller.contentHeight - scroller.height)
+      verify(row.y >= scroller.contentY)
+      verify(row.y + row.height <= scroller.contentY + scroller.height)
+      compare(following.y, pageY)
+      compare(following.height, pageHeight)
+    }
+    verify(scroller.atYEnd)
   }
 }

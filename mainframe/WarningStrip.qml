@@ -39,6 +39,7 @@ Rectangle {
 
     Flickable {
       id: scroller
+      objectName: "warnings-scroll"
       Layout.fillWidth: true
       Layout.fillHeight: true
       Layout.preferredHeight: rows.implicitHeight
