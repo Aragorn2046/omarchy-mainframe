@@ -16,6 +16,7 @@ test('a backed-off invalidation does not block unrelated state writes', () => {
   const context = {hostStateReady:true, stateWriter:{running:false}, stateTask:null, quitting:false,
     stateShutdownExpired:false, pendingInvalidations:{bad:1}, pendingActivations:{good:{os:'linux'}},
     dirtyUsage:{other:{days:{}}}, stateAttempts:{'i:bad':100000}, pruneUsageNeeded:false,
+    warningState:{}, savedWarnings:'{}',
     fleet:{hosts:[{ssh:'good'},{ssh:'other'}]},
     copyMap:map=>({...map}), Date:{now:()=>100001}, Quickshell:{shellDir:'/app'}};
   runInNewContext(shellFunction('pumpState') + '\npumpState()', context);
@@ -31,6 +32,7 @@ test('malformed hosts wait for correction before queued state writes', () => {
   const context = {hostStateReady:true, stateWriter:{running:false}, stateTask:null, quitting:false,
     stateShutdownExpired:false, pendingInvalidations:{}, pendingActivations:{bad:{os:'windows'}},
     dirtyUsage:{bad:{days:{}},good:{days:{}}}, stateAttempts:{}, pruneUsageNeeded:false,
+    warningState:{}, savedWarnings:'{}',
     fleet:{hosts:[{ssh:'good'}]}, copyMap:map=>({...map}), Date:{now:()=>100001}, Quickshell:{shellDir:'/app'}};
   runInNewContext(shellFunction('pumpState') + '\npumpState()', context);
   assert.equal(context.stateTask.action, 'cache-usage');

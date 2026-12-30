@@ -1,7 +1,9 @@
 // Load the same pure forecast functions in Node and QML.
-var forecastForLimit;
-if (typeof module !== 'undefined' && module.exports) forecastForLimit = require('./forecast.js').forecast;
-else { Qt.include('forecast.js'); forecastForLimit = forecast; }
+var forecastForLimit, hoursForLimit;
+if (typeof module !== 'undefined' && module.exports) {
+  var forecasts = require('./forecast.js');
+  forecastForLimit = forecasts.forecast; hoursForLimit = forecasts.windowHours;
+} else { Qt.include('forecast.js'); forecastForLimit = forecast; hoursForLimit = windowHours; }
 // Normalize each untrusted usage record without depending on its schema version.
 function isCount(value) { return typeof value === 'number' && isFinite(value) && value >= 0; }
 function number(value) { return isCount(value) ? value : 0; }
@@ -307,7 +309,7 @@ function parse(text, filename, now, account) {
     }
     if (canonicalGemini && !window) return;
     if (open === false) pct = null;
-    var limit = {label:canonicalGemini ? window : safeHelp(l.title) || safeHelp(l.label) || 'Limit', percent:pct, readingPercent:readingPercent, reset:open === false ? 'window ended' : reset(l.resetsAt, now), resetsAt:l.resetsAt, resetMs:resetMs, open:open, stale:meterStale, history:history, level:pct >= 95 ? 'Critical' : pct >= 80 ? 'Warning' : ''};
+    var limit = {label:canonicalGemini ? window : safeHelp(l.title) || safeHelp(l.label) || 'Limit', quotaLabel:window || safeHelp(l.label), percent:pct, readingPercent:readingPercent, reset:open === false ? 'window ended' : reset(l.resetsAt, now), resetsAt:l.resetsAt, resetMs:resetMs, open:open, stale:meterStale, history:history, level:pct >= 95 ? 'Critical' : pct >= 80 ? 'Warning' : ''};
     if (window) {
       limit.geminiWindow = window;
       limit.geminiQuotaAt = meterAt;
@@ -539,6 +541,41 @@ function cardId(card) {
   return providerGroup(card) + (card.usageId ? ':account:' + card.usageId :
     ':report:' + (card.reportKey || reportKey(card.id, original.rawName || original.name, card.dir, card.provider)));
 }
+function warningLimits(items, visibleCards, now) {
+  var reads = Object.create(null), idForEmail = Object.create(null);
+  function keyOf(card, part) {
+    return (card.accountKeys || []).find(function(key) { return key.indexOf(':' + part + ':') >= 0; });
+  }
+  items.forEach(function(item) {
+    if (!item.card) return;
+    var id = keyOf(item.card, 'id'), email = keyOf(item.card, 'email');
+    if (id && email) idForEmail[email] = email in idForEmail && idForEmail[email] !== id ? null : id;
+  });
+  function account(item) {
+    var card = item.card;
+    var email = keyOf(card, 'email');
+    return keyOf(card, 'id') || (email && !(email in idForEmail) ? email : idForEmail[email]) || keyOf(card, 'dir') || item.id;
+  }
+  visibleCards.forEach(function(item) {
+    var card = item.card, key = account(item);
+    (card.limits || []).forEach(function(limit) {
+      var label = limit.quotaLabel || limit.label;
+      var hours = hoursForLimit(label) || hoursForLimit(limit.label);
+      if (hours < 24 || !isFinite(limit.resetMs) || limit.resetMs == null) return;
+      var at = limit.geminiQuotaAt || card.meterAt;
+      var fresh = !card.unavailable && limit.stale === false && at != null && now - at <= 7200000 && limit.percent != null;
+      var forecast = limit.forecast;
+      var reading = {account:key, name:card.name, label:label, percent:limit.readingPercent,
+        resets_at:limit.resetMs, full_at:forecast && forecast.warn ? forecast.at : null, window_hours:hours, fresh:fresh, cardIds:item.ids.slice()};
+      var meter = JSON.stringify([key, reading.label]), before = reads[meter];
+      var replace = !before || Number(fresh) > Number(before.reading.fresh) || (fresh === before.reading.fresh && at > before.at);
+      var kept = replace ? {at:at, reading:reading} : before;
+      if (before) kept.reading.cardIds = before.reading.cardIds.concat(item.ids.filter(function(id) { return before.reading.cardIds.indexOf(id) < 0; }));
+      reads[meter] = kept;
+    });
+  });
+  return Object.keys(reads).map(function(key) { return reads[key].reading; });
+}
 function fold(items) {
   items = foldGemini(items);
   function compareText(a, b) { a = String(a || ''); b = String(b || ''); return a < b ? -1 : a > b ? 1 : 0; }
@@ -753,5 +790,5 @@ function evenRows(count, width, minimum) {
   return rows;
 }
 function sorted(items) { return items.slice().sort(function(a,b) { return a.name.localeCompare(b.name, undefined, {sensitivity:'base'}); }); }
-var api = {modelsTotal:modelsTotal, percent:percent, reportPercent:reportPercent, meterAppearance:meterAppearance, visible:visible, sharedStatsName:sharedStatsName, parse:parse, sorted:sorted, age:age, reset:reset, units:units, activity:activity, safeHelp:safeHelp, category:category, displayName:displayName, sameLimit:sameLimit, fold:fold, sections:sections, arrangeItems:arrangeItems, layers:layers, evenRows:evenRows, geminiSummary:geminiSummary, geminiTokens:geminiTokens, normalizeApiCredits:normalizeApiCredits, apiCreditsAfterRead:apiCreditsAfterRead, apiCreditLine:apiCreditLine};
+var api = {modelsTotal:modelsTotal, percent:percent, reportPercent:reportPercent, meterAppearance:meterAppearance, visible:visible, sharedStatsName:sharedStatsName, parse:parse, sorted:sorted, age:age, reset:reset, units:units, activity:activity, safeHelp:safeHelp, category:category, displayName:displayName, sameLimit:sameLimit, fold:fold, sections:sections, arrangeItems:arrangeItems, layers:layers, evenRows:evenRows, geminiSummary:geminiSummary, geminiTokens:geminiTokens, warningLimits:warningLimits, normalizeApiCredits:normalizeApiCredits, apiCreditsAfterRead:apiCreditsAfterRead, apiCreditLine:apiCreditLine};
 if (typeof module !== 'undefined' && module.exports) module.exports = api;

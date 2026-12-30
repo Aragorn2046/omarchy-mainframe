@@ -15,6 +15,7 @@ import "lib/agents.js" as Agents
 import "lib/live_agents.js" as LiveAgents
 import "lib/jev.js" as Jev
 import "lib/navigation.js" as Navigation
+import "lib/warnings.js" as Warnings
 
 ShellRoot {
   id: shell
@@ -111,6 +112,11 @@ ShellRoot {
   property bool pruneUsageNeeded: false
   property var remoteSlots: []
   property var agentRows: []
+  property var warningState: ({})
+  property string savedWarnings: "{}"
+  property double warningWrittenAt: 0
+  property bool warningUrgent: false
+  property var warningRows: []
   property var apiCreditRows: []
   property string agentStatus: ""
   property bool agentRefreshPending: false
@@ -125,7 +131,7 @@ ShellRoot {
     else if (agentRefresh.running && !agentRefreshBackground) agentRefresh.signal(15)
   }
   readonly property var overviewRows: { var dependency = tabs, details = hostDetailRevision; return Hosts.overviewRows(fleet, localView, remoteBuckets, activationErrors) }
-  function loadAgents() { if (agentsVisible && !agentReader.running) agentReader.running = true }
+  function loadAgents() { if (!quitting && !agentReader.running) agentReader.running = true }
   function refreshApiCredits() {
     if (!agentsVisible || quitting || apiCreditsReader.inFlight) return
     apiCreditsReader.childStarted = false
@@ -242,6 +248,7 @@ ShellRoot {
     return UsageValue.calculate(entries, settingsData.prices || {}, now)
   }
   property double fleetAccountClock: Date.now()
+  onFleetAccountClockChanged: if (settingsLoaded) loadAgents()
   Timer { interval: 60000; repeat: true; running: !shell.quitting; onTriggered: shell.fleetAccountClock = Date.now() }
   readonly property var fleetJev: {
     var dependency = tabs
@@ -540,6 +547,7 @@ ShellRoot {
     hostsHint = fleet.hint === true
     selectedIndex = fleet.selected
     refreshShownAge(Date.now())
+    Qt.callLater(evaluateWarnings)
     if (smokeMode) {
       logTabs()
       var selected = Hosts.selectedHost(fleet)
@@ -582,9 +590,9 @@ ShellRoot {
     refreshChrome()
   }
 
-  function rememberRemote(ssh, state, nextView) {
+  function rememberRemote(ssh, state, nextView, generation) {
     var buckets = copyMap(remoteBuckets)
-    buckets[ssh] = { state: state, view: nextView }
+    buckets[ssh] = { state: state, view: nextView, generation: generation }
     remoteBuckets = buckets
   }
 
@@ -614,6 +622,42 @@ ShellRoot {
     pumpState()
   }
 
+  function warningDrives(hostView) {
+    return (hostView && hostView.filesystems || []).map(function(drive) {
+      return {label:drive.mount || drive.label || drive.device, total:drive.total, free:drive.total - drive.used}
+    })
+  }
+
+  function evaluateWarnings() {
+    if (quitting || !settingsLoaded) return
+    var now = Date.now(), lastSeen = {}
+    var local = collectorUp && !localSilent && lastLineMs > 0 && now - lastLineMs <= 5000
+    var hosts = [{id:"local", name:Agents.safeHelp(fleet.localName), always_on:false, answering:local, last_seen:null,
+      drives:warningDrives(localView)}]
+    fleet.hosts.forEach(function(host) {
+      var session = fleet.sessions[host.ssh], bucket = remoteBuckets[host.ssh]
+      var answering = session && (session.phase === "connected" || session.phase === "lingering") &&
+        !session.failures && session.lastGood > 0 && now - session.lastGood <= 5000
+      var key = "ssh:" + host.ssh, seen = session && session.lastGood || (warningState.lastSeen || {})[key]
+      if (host.always_on && typeof seen === "number" && isFinite(seen) && seen > 0) lastSeen[key] = seen
+      var waiting = !session || session.phase === "idle" ||
+        (session.phase === "connecting" && !session.failures && now - session.since < 5000)
+      hosts.push({id:key, name:Agents.safeHelp(host.name), always_on:host.always_on === true, answering:!!answering,
+        last_seen:waiting ? null : lastSeen[key], drives:warningDrives(bucket && session && bucket.generation === session.generation ? bucket.view : null)})
+    })
+    var limits = Agents.warningLimits(agentsView.arrangeItems, agentsView.arranged.cards, now)
+    var result = Warnings.evaluate({hosts:hosts, limits:limits, hidden:agentsView.arrangement.hidden}, warningState.engine, now)
+    var memory = result.memory
+    warningState = Object.keys(memory.disks).length || Object.keys(memory.limits).length || Object.keys(lastSeen).length
+      ? {engine:memory, lastSeen:lastSeen} : {}
+    if (JSON.stringify(result.warnings) !== JSON.stringify(warningRows)) {
+      warningUrgent = JSON.stringify(result.warnings.map(function(row) { return row.id })) !==
+        JSON.stringify(warningRows.map(function(row) { return row.id })) || warningUrgent
+      warningRows = result.warnings
+      if (warningUrgent) pumpState()
+    }
+  }
+
   function pumpState() {
     if (!hostStateReady || stateWriter.running || stateTask || (quitting && stateShutdownExpired)) return
     var now = Date.now(), invalidations = Object.keys(pendingInvalidations), aliases = Object.keys(pendingActivations), names = Object.keys(dirtyUsage), i, key
@@ -623,6 +667,12 @@ ShellRoot {
       if (!stateAttempts[key] || now - stateAttempts[key] >= 60000) { task = {action:"invalidate-host", alias:invalidations[i], serial:pendingInvalidations[invalidations[i]], key:key}; break }
     }
     if (!quitting && !task && pruneUsageNeeded && (!stateAttempts.prune || now - stateAttempts.prune >= 60000)) { task = {action:"prune-usage", key:"prune"}; pruneUsageNeeded = false }
+    var snapshot = !task && JSON.stringify(warningState)
+    if (!task && snapshot !== savedWarnings && (!stateAttempts.warnings || now - stateAttempts.warnings >= 60000) &&
+        (quitting || warningUrgent || now - warningWrittenAt >= 60000)) {
+      task = {action:"save-warnings", key:"warnings", snapshot:snapshot}
+      warningUrgent = false
+    }
     if (!task) for (i = 0; i < aliases.length; i++) {
       if (pendingInvalidations[aliases[i]]) continue
       if (!fleet || !(fleet.hosts || []).some(function(host) { return host.ssh === aliases[i] })) continue
@@ -638,7 +688,7 @@ ShellRoot {
     var attempts = copyMap(stateAttempts); attempts[task.key] = now; stateAttempts = attempts
     stateTask = task; stateResult = null
     stateWriter.command = ["python3", Quickshell.shellDir + "/config_manager.py", task.action].concat(task.alias ? [task.alias] : []).concat(task.record ? [task.record.os] : [])
-    stateWriter.stdinEnabled = task.action === "cache-usage"
+    stateWriter.stdinEnabled = task.action === "cache-usage" || task.action === "save-warnings"
     stateWriter.running = true
   }
 
@@ -656,12 +706,13 @@ ShellRoot {
       if (task.action === "cache-usage" && JSON.stringify(dirtyUsage[task.name]) === JSON.stringify(task.usage)) {
         var dirty = copyMap(dirtyUsage); delete dirty[task.name]; dirtyUsage = dirty
       }
+      if (task.action === "save-warnings") { savedWarnings = task.snapshot; warningWrittenAt = Date.now() }
     } else if (task) {
       if (task.action === "prune-usage") pruneUsageNeeded = true
       if (task.action === "activate-host" && JSON.stringify(pendingActivations[task.alias]) === JSON.stringify(task.record)) {
         var errors = copyMap(activationErrors); errors[task.alias] = true; activationErrors = errors
       }
-      console.warn("mainframe: host state could not be saved")
+      console.warn("mainframe: " + (task.action === "save-warnings" ? "warning" : "host") + " state could not be saved")
     }
     if (quitting) { pumpState(); finishShutdown() }
     else Qt.callLater(pumpState)
@@ -1187,7 +1238,7 @@ ShellRoot {
       refreshChrome()
       return
     }
-    rememberRemote(ssh, result.state, result.view)
+    rememberRemote(ssh, result.state, result.view, gen)
     if (smokeMode && String(Quickshell.env("MAINFRAME_SMOKE_WINDOWS_REAL") || "") === "1")
       console.log("WINDOWS_REAL " + JSON.stringify({activated:session.activated, cpu:result.view.cpu.percentText, mem:result.view.mem.usedText, gpu:result.view.gpu.vramText, drives:result.view.filesystems.length, net:result.view.net.iface, procs:result.view.processes.byCpu.length, uptime:result.view.uptimeText}))
     var shown = Hosts.selectedHost(fleet)
@@ -1606,13 +1657,14 @@ ShellRoot {
           var files = JSON.parse(text), rows = [], now = Date.now()
           for (var i = 0; i < files.length; i++) rows.push(Agents.parse(files[i].raw, files[i].file, now, files[i].account))
           shell.agentRows = Agents.sorted(Agents.visible(rows, shell.settingsData.settings.showUnavailable === true))
+          Qt.callLater(shell.evaluateWarnings)
         } catch (e) { shell.agentStatus = "Can't read agent usage" }
       }
     }
   }
   Process {
     id: agentRefresh
-    onExited: function(code, status) { if (shell.agentsVisible && !shell.quitting) { shell.agentStatus = code === 0 ? "" : "Usage update failed"; shell.loadAgents() } if (shell.agentRefreshPending && !shell.quitting) { var force = shell.agentRefreshForce && shell.agentsVisible, background = shell.agentRefreshPendingBackground && !force; shell.agentRefreshPending = false; shell.agentRefreshForce = false; shell.agentRefreshPendingBackground = false; Qt.callLater(function() { shell.refreshAgents(force, background) }) } }
+    onExited: function(code, status) { if (shell.agentsVisible && !shell.quitting) shell.agentStatus = code === 0 ? "" : "Usage update failed"; shell.loadAgents(); if (shell.agentRefreshPending && !shell.quitting) { var force = shell.agentRefreshForce && shell.agentsVisible, background = shell.agentRefreshPendingBackground && !force; shell.agentRefreshPending = false; shell.agentRefreshForce = false; shell.agentRefreshPendingBackground = false; Qt.callLater(function() { shell.refreshAgents(force, background) }) } }
   }
   Process {
     id: apiCreditsReader
@@ -1639,6 +1691,11 @@ ShellRoot {
     onStarted: { shell.readingSettingsRevision = shell.settingsRevision; shell.readingHostsSnapshot = shell.hostsSnapshot; shell.readingStateRevision = shell.stateRevision }
     stdout: StdioCollector { onStreamFinished: { try {
       var data = JSON.parse(text); if (!shell.hostStateReady || (shell.readingHostsSnapshot === shell.hostsSnapshot && shell.readingStateRevision === shell.stateRevision)) shell.loadHostState(data); else configReloadTimer.restart(); if (data.stateError || (data.errors && data.errors.hosts)) stateReadRetry.restart(); if (shell.readingSettingsRevision !== shell.settingsRevision || shell.pendingSettings || configWriter.running) data.settings = shell.settingsData.settings; var changed = shell.settingsData.settings.showUnavailable !== data.settings.showUnavailable; var accountsChanged = JSON.stringify(shell.settingsData.accounts) !== JSON.stringify(data.accounts); shell.settingsData = data; if (changed && shell.agentsVisible) shell.loadAgents(); if (shell.settingsLoaded && accountsChanged && shell.agentsVisible) shell.refreshAgents(false)
+      if (!shell.settingsLoaded) {
+        shell.warningState = data.warningState || {}
+        shell.savedWarnings = JSON.stringify(shell.warningState)
+        Qt.callLater(shell.loadAgents)
+      }
       if (data.errors && Object.keys(data.errors).length) settingsOverlay.message = Object.keys(data.errors).map(function(kind) { return data.errors[kind] }).join("\n")
       else if (data.warnings && data.warnings.hosts) settingsOverlay.message = data.warnings.hosts
       if (!shell.settingsLoaded) { shell.settingsLoaded = true; if (!shell.smokeMode || !String(Quickshell.env("MAINFRAME_SMOKE_PAGE") || "")) shell.overviewView = Navigation.view(data.settings.overviewView); if (shell.agentsVisible) { shell.loadAgents(); if (shell.smokeMode && String(Quickshell.env("MAINFRAME_SMOKE_PAGE") || "") === "agents") shell.refreshAgents(false) } }
@@ -1648,7 +1705,13 @@ ShellRoot {
   }
   Process {
     id: stateWriter
-    onStarted: { if (stdinEnabled && shell.stateTask) { write(JSON.stringify({alias:shell.stateTask.name, usage:shell.stateTask.usage})); stdinEnabled = false } }
+    onStarted: {
+      if (stdinEnabled && shell.stateTask) {
+        var task = shell.stateTask
+        write(task.action === "save-warnings" ? task.snapshot : JSON.stringify({alias:task.name, usage:task.usage}))
+        stdinEnabled = false
+      }
+    }
     stdout: StdioCollector { onStreamFinished: { try { shell.stateResult = JSON.parse(text) } catch (e) { shell.stateResult = null } } }
     onExited: function(code, status) { shell.stateFinished(code) }
   }
@@ -2276,6 +2339,15 @@ ShellRoot {
           color: shell.overviewView === modelData ? shell.themeFg : shell.themeLabel; font.family: "monospace"; font.pixelSize: shell.pxLabel
           MouseArea { anchors.fill: parent; onClicked: shell.setOverviewView(modelData) }
         } }
+      }
+      WarningStrip {
+        Layout.fillWidth: true
+        Layout.maximumHeight: Math.floor(parent.height * 0.6)
+        visible: shell.page === "overview" && !shell.storageOpen && warnings.length > 0
+        warnings: shell.warningRows
+        now: shell.fleetAccountClock
+        ink: shell.themeFg; mutedInk: shell.themeLabel
+        critical: shell.sensorColor; cardColor: shell.themeCard
       }
       OverviewView {
         cyberStyle: cyberAppearance

@@ -183,7 +183,7 @@ machine list remains until the file is fixed. A missing file at startup shows th
 Optional `user`, `port`, and `identity` fields set the SSH login name, port, and private-key path
 for that host. `identity` must be an absolute path or start with `~/`. SSH expands the home path.
 
-When rolling back, older releases ignore `os`, `user`, `port`, `identity`, and `pending`. Before
+When rolling back, older releases ignore `os`, `user`, `port`, `identity`, `pending`, and `always_on`. Before
 checking out an earlier release, remove the affected host entries or those keys from `hosts.json`.
 
 For Linux, macOS and WSL, requirements are key login (`BatchMode`, no password prompt) and `python3` on the host.
@@ -252,6 +252,8 @@ Mainframe is a community project: issues, fixes, hardware support and design ide
 ## Overview
 
 Overview has Systems and Agents views. Systems shows CPU, memory, and every reported drive for each machine. Select a machine card to open its dashboard, or choose `Storage ›` on the local card for the detailed local storage scan. Collectors run independently for all machines while Overview is open.
+
+**Needs attention** appears above both views when a drive is low on space, a long quota window is on pace to run out early, or an always-on machine has been silent for 15 minutes. Turn on **Always on** beside a remote machine in Settings to get its silence warnings. The switch is off by default. Accounts hidden in Agents are excluded. Warning state is kept in a private `warnings.json` file in the Mainframe state directory.
 
 ## Agents and AI subscriptions
 

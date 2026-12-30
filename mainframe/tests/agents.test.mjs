@@ -425,7 +425,7 @@ test('known model names stay readable and every other model text keeps the filte
       assert.match(shown, /\[redacted\]/, name);
     }
   }
-  const context = vm.createContext({Qt:{include() {}}, forecast() {}});
+  const context = vm.createContext({Qt:{include() {}}, forecast() {}, windowHours() {}});
   vm.runInContext(readFileSync(new URL('../lib/agents.js', import.meta.url), 'utf8'), context);
   for (const value of [undefined, null, 5, {}, ['gpt-6']]) assert.equal(context.modelName(value), '');
   // The filter for all other texts does not change.
