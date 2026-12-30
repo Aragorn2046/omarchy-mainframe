@@ -20,46 +20,51 @@ test('visible cards share the freshest reading for each account and window', () 
   const hour = 3600000;
   const resetsAt = new Date(now + 4 * 24 * hour).toISOString();
   const id = 'claude:id:1111111111111111', email = 'claude:email:2222222222222222';
+  const weekly = {label:'Weekly', title:'This week', resetsAt};
   const reports = [
     {id:'older', provider:'claude', name:'Older', limitsFetchedAt:now - hour, accountKeys:[id, email],
-      limits:[{label:'Weekly', title:'This week', percent:95, resetsAt}]},
+      limits:[{...weekly, percent:95}, {...weekly, title:'Weekly Opus', percent:100}]},
     {id:'newer', provider:'claude', name:'Newer', limitsFetchedAt:now, accountKeys:[email],
-      limits:[{label:'Weekly', percent:70, resetsAt, history:[[(now - 3 * hour) / 1000, 67], [now / 1000, 70]]},
-        {label:'Daily', percent:100, resetsAt:new Date(now + 12 * hour).toISOString()}]}
+      limits:[{...weekly, percent:70, history:[[(now - 3 * hour) / 1000, 67], [now / 1000, 70]]}]}
   ];
   const cards = A.fold(reports.map(report => A.parse(JSON.stringify(report), report.id, now, report.id)));
   const items = A.arrangeItems(A.sections(cards));
   const older = items.find(item => item.name === 'Older'), newer = items.find(item => item.name === 'Newer');
   const read = (hidden, at = now) => A.warningLimits(A.layers(Arrange.visible(items, {hidden})).cards, at);
-  const weekly = read([]).find(limit => limit.label === 'Weekly');
-  assert.deepEqual(weekly, {account:id, name:'Newer', label:'Weekly', percent:70,
-    resets_at:Date.parse(resetsAt), full_at:now + 30 * hour, window_hours:168, fresh:true});
-  assert.equal(read([]).length, 2);
+  const limits = read([]);
+  assert.deepEqual(limits.find(limit => limit.label === weekly.title),
+    {account:id, name:'Newer', raw_label:'Weekly', label:'This week', percent:70,
+      resets_at:Date.parse(resetsAt), full_at:now + 30 * hour, window_hours:168, fresh:true});
+  assert.equal(limits.length, 2);
+  assert.deepEqual(Warnings.current({limits}, [], now).map(row => row.subject).sort(),
+    ['Newer · This week', 'Older · Weekly Opus']);
   assert.equal(read(newer.ids)[0].percent, 95);
-  assert.equal(read(older.ids).find(limit => limit.label === 'Weekly').percent, 70);
+  assert.equal(read(older.ids).find(limit => limit.label === weekly.title).percent, 70);
   assert.deepEqual(read(newer.ids.concat(older.ids)), []);
   for (const [offset, fresh] of [[-1, true], [0, true], [1, false]]) {
-    assert.equal(read([], now + 2 * hour + offset).find(limit => limit.label === 'Weekly').fresh, fresh);
+    assert.equal(read([], now + 2 * hour + offset).find(limit => limit.label === weekly.title).fresh, fresh);
   }
 });
 
-test('long windows sharing a raw label show the card name and their own titles in either order', () => {
+test('long windows sharing a label stay distinct in either order', () => {
   const hour = 3600000;
   const resetsAt = new Date(now + 4 * 24 * hour).toISOString();
   const weekly = {label:'Weekly', title:'This week', percent:70, resetsAt,
     history:[[(now - 3 * hour) / 1000, 67], [now / 1000, 70]]};
   const opus = {label:'Weekly', title:'Weekly Opus', percent:100, resetsAt};
-  for (const windows of [[weekly, opus], [opus, weekly]]) {
+  const daily = {...opus, label:'Daily', title:weekly.title};
+  const read = windows => {
     const report = {id:'example', provider:'claude', name:'Claude', limitsFetchedAt:now, limits:windows};
     const card = A.parse(JSON.stringify(report), report.id, now, report.id);
     const limits = A.warningLimits([{id:report.id, card}], now);
-    const rows = Warnings.current({limits}, [], now);
-    assert.deepEqual(rows.map(row => [row.subject, row.percent]),
-      windows.map(window => ['Claude · ' + window.title, window.percent]));
-    assert.match(Warnings.line(rows.find(row => row.percent === 100), now).text, /^is full until /);
-    assert.deepEqual(limits.map(limit => [limit.label, limit.name, limit.window_hours]),
-      windows.map(window => [window.title, 'Claude', 168]));
+    return Warnings.current({limits}, [], now);
+  };
+  const id = window => 'limit:' + JSON.stringify(['example', window.label, window.title]);
+  for (const windows of [[weekly, opus], [opus, weekly], [weekly, daily], [daily, weekly]]) {
+    assert.deepEqual(read(windows).map(row => [row.id, row.subject, row.percent]),
+      windows.map(window => [id(window), 'Claude · ' + window.title, window.percent]));
   }
+  assert.equal(read([weekly])[0].id, id(weekly));
 });
 
 test('quota warnings show over-limit readings as full and omit missing readings', () => {

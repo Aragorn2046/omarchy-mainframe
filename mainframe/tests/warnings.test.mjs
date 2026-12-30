@@ -13,7 +13,7 @@ const now = new Date(2026, 0, 9, 15).getTime();
 const since = new Date(2026, 0, 9, 14, 20).getTime();
 const machine = {id:'acorn', name:'Acorn', silent_since:since, watched_since:now - silence, drives:null};
 const drive = {label:'/', total:64 * gb, free:50 * gb - 1};
-const daily = {account:'example', name:'Example', label:'Daily', window_hours:24,
+const daily = {account:'example', name:'Example', raw_label:'24h', label:'Daily', window_hours:24,
   percent:50, resets_at:now + 24 * hour, full_at:now + 12 * hour, fresh:true};
 
 test('machines appear after 15 minutes of watching and show when silence started', () => {
@@ -41,7 +41,7 @@ test('drives qualify below 50 GB and clear at 60 GB or when the machine stops re
 
 test('subscriptions use fresh open windows of at least 24 hours and at least 50 percent', () => {
   const read = (changes, time = now) => Warnings.current({limits:[{...daily, ...changes}]}, [], time);
-  assert.deepEqual(read({}), [{id:'limit:["example","Daily"]', kind:'limit', subject:'Example',
+  assert.deepEqual(read({}), [{id:'limit:["example","24h","Daily"]', kind:'limit', subject:'Example',
     full_at:daily.full_at, resets_at:daily.resets_at, percent:50}]);
   for (const [window_hours, count] of [[23.999, 0], [24, 1], [24.001, 1]]) {
     assert.equal(read({window_hours}).length, count);
@@ -108,26 +108,26 @@ test('rows follow input order within each kind and stop at 20', () => {
   const input = freeze({hosts:[{...machine, id:'birch', drives}, machine], limits:[daily, {...daily, account:'other'}]});
   const shown = freeze(Warnings.current(input, [], now));
   assert.deepEqual(shown.map(row => row.id), [
-    'host:birch', 'host:acorn', ...drives.map(disk => 'disk:birch:' + disk.label), 'limit:["example","Daily"]'
+    'host:birch', 'host:acorn', ...drives.map(disk => 'disk:birch:' + disk.label), 'limit:["example","24h","Daily"]'
   ]);
   assert.deepEqual(Warnings.current(input, shown, now), shown);
 });
 
-test('only long windows with the same name make the subject include a window label', () => {
-  const weekly = {...daily, label:'Weekly', window_hours:168};
+test('only long windows on the same account make the subject include a window label', () => {
+  const weekly = {...daily, name:'Other', raw_label:'7d', label:'Weekly', window_hours:168};
   const subjects = limits => Warnings.current({limits:freeze(limits)}, [], now).map(row => row.subject);
   assert.deepEqual(subjects([daily, {...daily, label:'Session', window_hours:5}]), ['Example']);
   assert.deepEqual(subjects([daily, {...weekly, fresh:false}]), ['Example · Daily']);
-  assert.deepEqual(subjects([daily, weekly, {...daily, account:'other', name:'Other'}]),
-    ['Example · Daily', 'Example · Weekly', 'Other']);
+  assert.deepEqual(subjects([daily, weekly]), ['Example · Daily', 'Other · Weekly']);
+  assert.deepEqual(subjects([daily, {...weekly, account:'other', name:daily.name}]), ['Example', 'Example']);
 });
 
 test('colons in quota identities do not share warning hysteresis', () => {
   const first = {...daily, account:'example:plan'};
-  const second = {...daily, label:'plan:Daily', name:'Other'};
+  const second = {...daily, raw_label:'plan:24h', name:'Other'};
   const read = (limits, shown = []) => Warnings.current({limits}, shown, now);
   assert.deepEqual(read([first, second]).map(row => row.id),
-    ['limit:["example:plan","Daily"]', 'limit:["example","plan:Daily"]']);
+    ['limit:["example:plan","24h","Daily"]', 'limit:["example","plan:24h","Daily"]']);
   assert.deepEqual(read([{...second, full_at:daily.full_at + hour}], read([first])), []);
 });
 
@@ -219,16 +219,16 @@ test('a clock rewind past the last answer clamps silence without treating the ol
   assert.equal(context.hostWarningWatches[key].watched, session.lastGood);
 });
 
-test('the page clears young watches when it stops asking and keeps mature ones', () => {
+test('the page drops watches it stops asking for unless their warning is shown', () => {
   const page = warningPage(), {fleet, key, session, context} = page;
-  page.watch(now, now + silence - 2);
+  assert.deepEqual(page.watch(now, now + silence - 1000), []);
   fleet.overview = false;
   session.phase = 'idle';
-  assert.deepEqual(page.read(now + silence - 1), []);
+  assert.deepEqual(page.watch(now + silence, now + 2 * silence), []);
   assert.equal(context.hostWarningWatches[key], undefined);
   session.phase = 'connecting';
   fleet.selected = 1;
-  const start = now + silence;
+  const start = now + 2 * silence + 1;
   assert.equal(page.watch(start, start + silence).length, 1);
   session.phase = 'lingering';
   fleet.selected = 0;

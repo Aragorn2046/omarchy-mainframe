@@ -6,7 +6,7 @@ var hostWatchMs = 15 * 60000;
 var hourMs = 3600000;
 var byteGB = 1e9;
 
-function limitId(limit) { return 'limit:' + JSON.stringify([limit.account, limit.label]); }
+function limitId(limit) { return 'limit:' + JSON.stringify([limit.account, limit.raw_label, limit.label]); }
 
 function current(input, shown, now) {
   if (!Number.isFinite(now)) return [];
@@ -39,7 +39,7 @@ function current(input, shown, now) {
         limit.resets_at - limit.full_at >= (shownIds.has(limitId(limit)) ? 6 : 12) * hourMs));
   }).slice(0, 20 - rows.length);
   return rows.concat(limits.map(function(limit) {
-    var shared = longLimits.some(function(other) { return other !== limit && other.name === limit.name; });
+    var shared = longLimits.some(function(other) { return other !== limit && other.account === limit.account; });
     return {id:limitId(limit), kind:'limit', subject:limit.name + (shared ? ' · ' + limit.label : ''),
       full_at:limit.full_at, resets_at:limit.resets_at, percent:limit.percent};
   }));

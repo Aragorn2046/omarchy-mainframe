@@ -652,7 +652,7 @@ ShellRoot {
           fleet.activeSelected !== false && fleet.selected === index + 1)
         watch = hostWarningWatches[key]
         if (watch && seen && lastGood !== watch.lastGood) watch = null
-        if (!asked && watch && now - watch.watched < Warnings.hostWatchMs) watch = null
+        if (!asked && watch && !warningRows.some(function(row) { return row.id === "host:" + key })) watch = null
         if (watch && interrupted) watch = {watched:now, silent:Math.min(watch.silent, now), lastGood:lastGood}
         if (!watch && asked) watch = {watched:now, silent:seen ? lastGood : now, lastGood:lastGood}
         if (watch) watches[key] = watch
