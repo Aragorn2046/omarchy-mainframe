@@ -27,7 +27,6 @@ CREDIT_CARD_ID = re.compile(r'^[a-z0-9-]{1,64}$')
 USER = re.compile(r'^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$')
 IDENTITY = re.compile(r'^(~/|/)[A-Za-z0-9._/@+-]{1,255}$')
 STATE_LIMIT = 4 * 1024 * 1024
-WARNING_STATE = 'warnings.json'
 USAGE_MAX_AGE_MS = 8 * 24 * 60 * 60 * 1000
 USAGE_HISTORY_MAX_AGE_MS = 31 * 24 * 60 * 60 * 1000
 USAGE_WRITE_INTERVAL_MS = 5 * 60 * 1000
@@ -221,29 +220,23 @@ def valid_stamp(value):
     return type(value) in (int, float) and 0 < value < 10 ** 16 and math.isfinite(value)
 
 
-def read_state_file(filename, field='hosts'):
+def read_state_file(filename):
     try:
         fd = os.open(STATE / filename, os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_NOFOLLOW', 0))
         with os.fdopen(fd, 'rb') as source:
-            info = os.fstat(source.fileno())
-            if not stat.S_ISREG(info.st_mode): return None, {}
-            if field == 'memory' and (info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077): return None, {}
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode): return None, {}
             raw = source.read(STATE_LIMIT + 1)
         if len(raw) > STATE_LIMIT: return None, {}
         def invalid_constant(_value): raise ValueError('Non-finite state value')
-        def finite_float(value):
-            number = float(value)
-            if not math.isfinite(number): invalid_constant(value)
-            return number
-        data = json.loads(raw, parse_constant=invalid_constant, parse_float=finite_float)
-        if not isinstance(data, dict) or type(data.get('v')) is not int or data['v'] not in (1, 2) or not isinstance(data.get(field), dict): return None, {}
-        return data['v'], data[field]
+        data = json.loads(raw, parse_constant=invalid_constant)
+        if not isinstance(data, dict) or type(data.get('v')) is not int or data['v'] not in (1, 2) or not isinstance(data.get('hosts'), dict): return None, {}
+        return data['v'], data['hosts']
     except (OSError, ValueError, TypeError, RecursionError):
         return None, {}
 
 
-def read_state(filename, field='hosts'):
-    return read_state_file(filename, field)[1]
+def read_state(filename):
+    return read_state_file(filename)[1]
 
 
 def host_os(host):
@@ -286,10 +279,10 @@ def normalized_cache(records, version, hosts, now, activated=None):
     return kept
 
 
-def atomic_state(filename, value, version=1, field='hosts'):
+def atomic_state(filename, hosts, version=1):
     target = STATE / filename
     if target.is_symlink(): raise ValueError('State file is a symbolic link')
-    payload = (json.dumps({'v': version, field: value}, ensure_ascii=True, allow_nan=False, separators=(',', ':')) + '\n').encode()
+    payload = (json.dumps({'v': version, 'hosts': hosts}, ensure_ascii=True, allow_nan=False, separators=(',', ':')) + '\n').encode()
     if len(payload) > STATE_LIMIT: raise ValueError('State file is too large')
     fd, tmp = tempfile.mkstemp(prefix='.' + filename + '-', suffix='.tmp', dir=STATE)
     try:
@@ -313,8 +306,8 @@ def ensure_state_dir():
 
 
 def cleanup_state_temps(now):
-    for filename in ('activated-hosts.json', 'usage-cache.json', WARNING_STATE):
-        for path in STATE.glob('.' + filename + '-*'):
+    for prefix in ('.activated-hosts.json-', '.usage-cache.json-'):
+        for path in STATE.glob(prefix + '*'):
             try:
                 info = path.lstat()
                 if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and now - info.st_mtime > 3600:
@@ -346,11 +339,6 @@ def update_state(action, value=None, usage=None, expected_os=None):
                 time.sleep(min(0.05, remaining))
         cleanup_state_temps(time.time())
         if action == 'cleanup-temps': return True
-        if action == 'save-warnings':
-            if not isinstance(value, dict): raise ValueError('Invalid warning memory')
-            if value != read_state(WARNING_STATE, 'memory'):
-                atomic_state(WARNING_STATE, value, field='memory')
-            return True
         if not os.path.lexists(CONFIG / 'hosts.json'):
             raise ValueError('Cannot update host state while hosts.json is unavailable')
         configured, error, _warning, raw_hosts = read_hosts_config()
@@ -804,7 +792,6 @@ def main():
         result['warnings'] = warnings
         result['hostsAvailable'] = os.path.lexists(CONFIG / 'hosts.json')
         result['activatedHosts'], result['usageCache'] = {}, {}
-        result['warningState'] = read_state(WARNING_STATE, 'memory')
         if os.path.lexists(STATE):
             try:
                 update_state('prune-usage' if 'hosts' not in errors and result['hostsAvailable'] else 'cleanup-temps')
@@ -822,8 +809,6 @@ def main():
     elif action == 'refresh':
         if not refresh('--force' in sys.argv): return 1
     elif action == 'test-account': print(json.dumps({'ok': collect(json.load(sys.stdin))}))
-    elif action == 'save-warnings':
-        update_state(action, json.load(sys.stdin)); print('{"ok":true}')
     elif action == 'activate-host':
         update_state(action, sys.argv[2], expected_os=sys.argv[3] if len(sys.argv) > 3 else None); print('{"ok":true}')
     elif action == 'invalidate-host':

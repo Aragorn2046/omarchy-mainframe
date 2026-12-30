@@ -37,6 +37,8 @@ class HostStateTests(unittest.TestCase):
 
     def test_validate_optional_host_fields(self):
         config.validate('hosts', {'hosts': self.hosts})
+        for enabled in (True, False):
+            config.validate('hosts', {'hosts': [{**self.hosts[0], 'always_on': enabled}]})
         for field, values in {'os': ['linux', None], 'pending': [0, None], 'always_on': [0, None, 'true'], 'user': ['-x', 'x y', '', 'x' * 65],
                               'port': [True, 0, 65536, 1.5, '22'],
                               'identity': ['relative', '~/../key', '/a/../key', '/bad key', '/']}.items():
@@ -44,32 +46,6 @@ class HostStateTests(unittest.TestCase):
                 with self.subTest(field=field, value=value), self.assertRaises(ValueError):
                     config.validate('hosts', {'hosts': [{**self.hosts[0], field: value}]})
         config.validate('hosts', {'hosts': [self.hosts[0], {'name': 'pC', 'ssh': 'other'}]})
-
-    def test_warning_memory_is_private_and_written_only_when_changed(self):
-        saved = {'lastSeen': {'ssh:acorn': 1234567890}}
-        path = self.state / 'warnings.json'
-        self.assertEqual(self.cli('save-warnings', data={}).returncode, 0)
-        self.assertFalse(path.exists())
-        first = self.cli('save-warnings', data=saved)
-        self.assertEqual(first.returncode, 0, first.stderr + first.stdout)
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-        before = path.stat().st_ino
-        self.assertEqual(self.cli('save-warnings', data=saved).returncode, 0)
-        self.assertEqual(path.stat().st_ino, before)
-        self.assertEqual(json.loads(self.cli('read').stdout)['warningState'], saved)
-        path.write_text('{bad')
-        self.assertEqual(json.loads(self.cli('read').stdout)['warningState'], {})
-        self.assertEqual(self.cli('save-warnings', data=saved).returncode, 0)
-        self.assertEqual(json.loads(self.cli('read').stdout)['warningState'], saved)
-
-    def test_warning_memory_with_an_overflowing_number_is_empty(self):
-        self.state.mkdir(parents=True)
-        path = self.state / 'warnings.json'
-        path.write_text('{"v":1,"memory":{"engine":{"number":1e400}}}')
-        path.chmod(0o600)
-        result = self.cli('read')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)['warningState'], {})
 
     def test_activate_atomic_private_and_corrupt_recovery(self):
         self.state.mkdir(parents=True)

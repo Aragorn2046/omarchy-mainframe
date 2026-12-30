@@ -10,6 +10,7 @@ Rectangle {
   property color mutedInk
   property color cardColor
   property color critical
+  property int toggleHeight: 0
   property bool expanded: false
   readonly property int shownCount: expanded ? warnings.length : Math.min(4, warnings.length)
   readonly property int inset: 10
@@ -63,12 +64,12 @@ Rectangle {
             readonly property var warning: root.warnings[index]
             readonly property var wording: warning ? Warnings.line(warning, root.now) : ({text:"", since:""})
             readonly property int gap: 8
-            readonly property bool showSince: subject.implicitWidth + action.implicitWidth + since.implicitWidth + 2 * gap <= width
+            readonly property bool showSince: since.text !== "" && subject.implicitWidth + action.implicitWidth + since.implicitWidth + 2 * gap <= width
             readonly property bool stack: subject.implicitWidth + action.implicitWidth + gap > width && subject.implicitWidth > width / 2
             width: rows.width
             height: Math.max(subject.height, action.y + action.height, since.visible ? since.height : 0)
             Accessible.role: Accessible.StaticText
-            Accessible.name: subject.text + " " + action.text + ", " + since.text
+            Accessible.name: subject.text + " " + action.text + (since.text ? ", " + since.text : "")
 
             Text {
               id: subject
@@ -116,6 +117,7 @@ Rectangle {
 
     ThemedButton {
       objectName: "warnings-toggle"
+      Layout.minimumHeight: root.toggleHeight
       visible: root.warnings.length > 4
       text: root.expanded ? "Show fewer" : "and " + (root.warnings.length - 4) + " more"
       ink: root.ink

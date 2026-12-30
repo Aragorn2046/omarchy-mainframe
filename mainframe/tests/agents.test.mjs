@@ -9,10 +9,55 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 const require = createRequire(import.meta.url);
 const A = require('../lib/agents.js');
+const Arrange = require('../lib/arrange.js');
 const H = require('../lib/hosts.js');
+const Warnings = require('../lib/warnings.js');
 const now = Date.parse('2026-11-01T12:00:00Z');
 const creditReading = {remaining_cents:5001, total_cents:9000, expires_at:'2026-11-07', observed_at:'2026-10-31T12:00:00Z'};
 const unavailableCredits = ['claude-1','claude-2','openai-1'].map(pool => ({pool, status:'unavailable'}));
+
+test('visible cards share the freshest reading for each account and window', () => {
+  const hour = 3600000;
+  const resetsAt = new Date(now + 4 * 24 * hour).toISOString();
+  const id = 'claude:id:1111111111111111', email = 'claude:email:2222222222222222';
+  const reports = [
+    {id:'older', provider:'claude', name:'Older', limitsFetchedAt:now - hour, accountKeys:[id, email],
+      limits:[{label:'Weekly', title:'This week', percent:95, resetsAt}]},
+    {id:'newer', provider:'claude', name:'Newer', limitsFetchedAt:now, accountKeys:[email],
+      limits:[{label:'Weekly', percent:70, resetsAt, history:[[(now - 3 * hour) / 1000, 67], [now / 1000, 70]]},
+        {label:'Daily', percent:100, resetsAt:new Date(now + 12 * hour).toISOString()}]}
+  ];
+  const cards = A.fold(reports.map(report => A.parse(JSON.stringify(report), report.id, now, report.id)));
+  const items = A.arrangeItems(A.sections(cards));
+  const older = items.find(item => item.name === 'Older'), newer = items.find(item => item.name === 'Newer');
+  const read = (hidden, at = now) => A.warningLimits(A.layers(Arrange.visible(items, {hidden})).cards, at);
+  const weekly = read([]).find(limit => limit.label === 'Weekly');
+  assert.deepEqual(weekly, {account:id, name:'Newer', label:'Weekly', percent:70,
+    resets_at:Date.parse(resetsAt), full_at:now + 30 * hour, window_hours:168, fresh:true});
+  assert.equal(read([]).length, 2);
+  assert.equal(read(newer.ids)[0].percent, 95);
+  assert.equal(read(older.ids).find(limit => limit.label === 'Weekly').percent, 70);
+  assert.deepEqual(read(newer.ids.concat(older.ids)), []);
+  for (const [offset, fresh] of [[-1, true], [0, true], [1, false]]) {
+    assert.equal(read([], now + 2 * hour + offset).find(limit => limit.label === 'Weekly').fresh, fresh);
+  }
+});
+
+test('quota warnings show over-limit readings as full and omit missing readings', () => {
+  const at = new Date(2026, 0, 9, 15).getTime();
+  const resetsAt = new Date(2026, 0, 10, 8, 3).toISOString();
+  const read = reading => {
+    const report = {id:'example', provider:'claude', name:'Example', limitsFetchedAt:at,
+      limits:[{label:'Weekly', resetsAt, ...reading}]};
+    const card = A.parse(JSON.stringify(report), report.id, at, report.id);
+    return Warnings.current({limits:A.warningLimits([{id:report.id, card}], at)}, [], at);
+  };
+  const rows = read({percent:104});
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].percent, 100);
+  assert.equal(Warnings.line(rows[0], at).text, 'is full until tomorrow 08:03');
+  assert.deepEqual(read({}), []);
+});
 
 test('API credit validation is bounded, independent and allowlisted', () => {
   const clean = {pool:'claude-1', status:'ok', reading:creditReading};

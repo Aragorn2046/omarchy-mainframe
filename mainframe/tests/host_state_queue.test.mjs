@@ -16,7 +16,6 @@ test('a backed-off invalidation does not block unrelated state writes', () => {
   const context = {hostStateReady:true, stateWriter:{running:false}, stateTask:null, quitting:false,
     stateShutdownExpired:false, pendingInvalidations:{bad:1}, pendingActivations:{good:{os:'linux'}},
     dirtyUsage:{other:{days:{}}}, stateAttempts:{'i:bad':100000}, pruneUsageNeeded:false,
-    warningState:{}, savedWarnings:'{}',
     fleet:{hosts:[{ssh:'good'},{ssh:'other'}]},
     copyMap:map=>({...map}), Date:{now:()=>100001}, Quickshell:{shellDir:'/app'}};
   runInNewContext(shellFunction('pumpState') + '\npumpState()', context);
@@ -32,7 +31,6 @@ test('malformed hosts wait for correction before queued state writes', () => {
   const context = {hostStateReady:true, stateWriter:{running:false}, stateTask:null, quitting:false,
     stateShutdownExpired:false, pendingInvalidations:{}, pendingActivations:{bad:{os:'windows'}},
     dirtyUsage:{bad:{days:{}},good:{days:{}}}, stateAttempts:{}, pruneUsageNeeded:false,
-    warningState:{}, savedWarnings:'{}',
     fleet:{hosts:[{ssh:'good'}]}, copyMap:map=>({...map}), Date:{now:()=>100001}, Quickshell:{shellDir:'/app'}};
   runInNewContext(shellFunction('pumpState') + '\npumpState()', context);
   assert.equal(context.stateTask.action, 'cache-usage');
@@ -68,13 +66,14 @@ test('malformed OS keeps state until the host is fixed, without an SSH attempt',
   assert.equal(Hosts.desired(fleet).length, 1);
   const usage = {days:{today:{}}};
   const context = {Hosts, fleet, hostStateReady:true, hostsInitialized:true, hostsSnapshot:'',
+    hostWarningWatches:{},
     pendingInvalidations:{}, pendingActivations:{}, activationErrors:{}, stateAttempts:{}, invalidationSerial:0,
     stateRevision:0, settingsOverlay:{message:''}, usageCache:{pc:{at:10,usage},gone:{at:10,usage}},
     dirtyUsage:{pc:usage,gone:usage}, remoteBuckets:{pc:{view:'old'}}, remoteSensorErrors:{pc:'old'},
     remoteLineAt:{pc:10}, pruneUsageNeeded:false, page:'overview', smokeMode:false,
     copyMap:map=>Object.assign(Object.create(null), map), refreshChrome:()=>{}, pumpState:()=>{},
     showSelected:()=>{}, syncRemotes:()=>{}, maybeSmokeTab:()=>{}};
-  runInNewContext(shellFunction('pruneRemoteState') + '\n' + shellFunction('applyHostsText'), context);
+  runInNewContext(['pruneRemoteState', 'warningHostId', 'applyHostsText'].map(shellFunction).join('\n'), context);
   context.applyHostsText(JSON.stringify({hosts:[invalid]}), false);
   assert.match(context.settingsOverlay.message, /invalid host/);
   assert.equal(Hosts.sshArgv(invalid), null);

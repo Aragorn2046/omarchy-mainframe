@@ -112,13 +112,9 @@ ShellRoot {
   property bool pruneUsageNeeded: false
   property var remoteSlots: []
   property var agentRows: []
-  property bool agentsLoaded: false
-  property var warningState: ({})
+  property bool warningHostsAvailable: false
   property var hostWarningWatches: ({})
   property var warningCheckedAt: null
-  property string savedWarnings: "{}"
-  property double warningWrittenAt: Date.now()
-  property bool warningUrgent: false
   property var warningRows: []
   property var apiCreditRows: []
   property string agentStatus: ""
@@ -631,54 +627,44 @@ ShellRoot {
     })
   }
 
+  function warningHostId(host) {
+    return "ssh:" + JSON.stringify([host.ssh, host.user || "", host.port || 0])
+  }
+
   function evaluateWarnings() {
-    if (quitting || !settingsLoaded) return
-    if (settingsData.errors && settingsData.errors.hosts) {
-      warningCheckedAt = null
-      hostWarningWatches = {}
-      return
-    }
-    var now = Date.now(), lastSeen = {}, watches = {}
-    var previous = warningCheckedAt === null ? warningState.checkedAt : warningCheckedAt
-    var gap = Warnings.stamp(previous, Infinity) ? now - previous : Infinity
-    var watching = warningCheckedAt !== null && gap >= 0 && gap <= Warnings.hostWatchGapMs
+    if (quitting) return
+    var now = Date.now(), watches = {}
+    var gap = warningCheckedAt === null ? 0 : now - warningCheckedAt
+    var interrupted = gap < 0 || gap > 30000
     warningCheckedAt = now
-    var local = collectorUp && !localSilent && Warnings.stamp(lastLineMs, now) && now - lastLineMs <= 5000
-    var hosts = [{id:"local", name:Agents.safeHelp(fleet.localName), always_on:false, answering:local, last_seen:null,
-      drives:warningDrives(localView)}]
-    fleet.hosts.forEach(function(host, index) {
+    var local = collectorUp && !localSilent && lastLineMs > 0 && lastLineMs <= now && now - lastLineMs <= 5000
+    var hosts = [{id:"local", name:Agents.safeHelp(fleet.localName), drives:local ? warningDrives(localView) : null}]
+    var remote = warningHostsAvailable ? fleet.hosts : []
+    remote.forEach(function(host, index) {
       var session = fleet.sessions[host.ssh], bucket = remoteBuckets[host.ssh]
+      var lastGood = session && session.lastGood
+      var seen = Number.isFinite(lastGood) && lastGood > 0 && lastGood <= now
       var answering = session && (session.phase === "connected" || session.phase === "lingering") &&
-        !session.failures && Warnings.stamp(session.lastGood, now) && now - session.lastGood <= 5000
-      var key = "ssh:" + JSON.stringify([host.ssh, host.user || "", host.port || 0])
-      var seen = session && Warnings.stamp(session.lastGood, now) ? session.lastGood : (warningState.lastSeen || {})[key]
-      if (host.always_on && Warnings.stamp(seen, now)) lastSeen[key] = seen
-      if (session && session.phase !== "idle" && (fleet.overview || session.phase === "lingering" ||
-          fleet.activeSelected !== false && fleet.selected === index + 1)) {
-        watches[key] = Warnings.advanceHostWatch(hostWarningWatches[key], now, JSON.stringify(host))
+        !session.failures && seen && now - lastGood <= 5000
+      var key = warningHostId(host), watch = null
+      if (host.always_on === true && !answering) {
+        var asked = session && session.phase !== "idle" && (fleet.overview || session.phase === "lingering" ||
+          fleet.activeSelected !== false && fleet.selected === index + 1)
+        watch = hostWarningWatches[key]
+        if (watch && seen && lastGood > watch.watched) watch = null
+        if (!asked && watch && now - watch.watched < Warnings.hostWatchMs) watch = null
+        if (watch && interrupted) watch = {watched:now, silent:watch.silent}
+        if (!watch && asked) watch = {watched:now, silent:seen ? lastGood : now}
+        if (watch) watches[key] = watch
       }
-      hosts.push({id:key, name:Agents.safeHelp(host.name), always_on:host.always_on === true, answering:!!answering,
-        last_seen:Warnings.hostLastSeen(watches[key], lastSeen[key]),
-        drives:warningDrives(bucket && session && bucket.generation === session.generation ? bucket.view : null)})
+      hosts.push({id:key, name:Agents.safeHelp(host.name), watched_since:watch && watch.watched,
+        silent_since:watch && watch.silent,
+        drives:answering && bucket && bucket.generation === session.generation ? warningDrives(bucket.view) : null})
     })
     hostWarningWatches = watches
-    var limits = Agents.warningLimits(agentsView.arrangeItems, agentsView.arranged.cards, now)
-    if (!watching) limits.forEach(function(limit) { limit.fresh = false })
-    var cardIds = agentsLoaded ? agentsView.arrangeItems.reduce(function(ids, item) {
-      return item.card && !item.card.unavailable ? ids.concat(item.ids) : ids
-    }, []) : null
-    var result = Warnings.evaluate({hosts:hosts, limits:limits, hidden:agentsView.arrangement.hidden, cardIds:cardIds,
-      watching:watching, longGap:gap > Warnings.longWatchGapMs}, warningState.engine, now)
-    var memory = result.memory, keys = Object.keys(memory.limits)
-    var state = Object.keys(memory.disks).length || keys.length || Object.keys(lastSeen).length ? {engine:memory, lastSeen:lastSeen} : {}
-    if (keys.some(function(key) { return memory.limits[key].pending || memory.limits[key].absent })) state.checkedAt = now
-    warningState = state
-    if (JSON.stringify(result.warnings) !== JSON.stringify(warningRows)) {
-      warningUrgent = JSON.stringify(result.warnings.map(function(row) { return row.id })) !==
-        JSON.stringify(warningRows.map(function(row) { return row.id })) || warningUrgent
-      warningRows = result.warnings
-      if (warningUrgent) pumpState()
-    }
+    var limits = Agents.warningLimits(agentsView.arranged.cards, now)
+    var rows = Warnings.current({hosts:hosts, limits:limits}, warningRows, now)
+    if (JSON.stringify(rows) !== JSON.stringify(warningRows)) warningRows = rows
   }
 
   function pumpState() {
@@ -690,13 +676,6 @@ ShellRoot {
       if (!stateAttempts[key] || now - stateAttempts[key] >= 60000) { task = {action:"invalidate-host", alias:invalidations[i], serial:pendingInvalidations[invalidations[i]], key:key}; break }
     }
     if (!quitting && !task && pruneUsageNeeded && (!stateAttempts.prune || now - stateAttempts.prune >= 60000)) { task = {action:"prune-usage", key:"prune"}; pruneUsageNeeded = false }
-    var snapshot = !task && JSON.stringify(warningState)
-    if (!task && snapshot !== savedWarnings && !(settingsData.errors && settingsData.errors.hosts) &&
-        (!stateAttempts.warnings || now - stateAttempts.warnings >= 60000) &&
-        (quitting || warningUrgent || now - warningWrittenAt >= 60000)) {
-      task = {action:"save-warnings", key:"warnings", snapshot:snapshot}
-      warningUrgent = false
-    }
     if (!task) for (i = 0; i < aliases.length; i++) {
       if (pendingInvalidations[aliases[i]]) continue
       if (!fleet || !(fleet.hosts || []).some(function(host) { return host.ssh === aliases[i] })) continue
@@ -712,7 +691,7 @@ ShellRoot {
     var attempts = copyMap(stateAttempts); attempts[task.key] = now; stateAttempts = attempts
     stateTask = task; stateResult = null
     stateWriter.command = ["python3", Quickshell.shellDir + "/config_manager.py", task.action].concat(task.alias ? [task.alias] : []).concat(task.record ? [task.record.os] : [])
-    stateWriter.stdinEnabled = task.action === "cache-usage" || task.action === "save-warnings"
+    stateWriter.stdinEnabled = task.action === "cache-usage"
     stateWriter.running = true
   }
 
@@ -730,16 +709,12 @@ ShellRoot {
       if (task.action === "cache-usage" && JSON.stringify(dirtyUsage[task.name]) === JSON.stringify(task.usage)) {
         var dirty = copyMap(dirtyUsage); delete dirty[task.name]; dirtyUsage = dirty
       }
-      if (task.action === "save-warnings") { savedWarnings = task.snapshot; warningWrittenAt = Date.now() }
     } else if (task) {
       if (task.action === "prune-usage") pruneUsageNeeded = true
-      if (task.action === "save-warnings") {
-        var failed = copyMap(stateAttempts); failed.warnings = Date.now(); stateAttempts = failed
-      }
       if (task.action === "activate-host" && JSON.stringify(pendingActivations[task.alias]) === JSON.stringify(task.record)) {
         var errors = copyMap(activationErrors); errors[task.alias] = true; activationErrors = errors
       }
-      console.warn("mainframe: " + (task.action === "save-warnings" ? "warning" : "host") + " state could not be saved")
+      console.warn("mainframe: host state could not be saved")
     }
     if (quitting) { pumpState(); finishShutdown() }
     else Qt.callLater(pumpState)
@@ -751,12 +726,14 @@ ShellRoot {
     if (hostsInitialized && snapshot === hostsSnapshot) return
     hostsSnapshot = snapshot
     var parsed = Hosts.parseHosts(String(text || ""), missing === true)
-    if (!parsed.ok) { fleet.hint = true; refreshChrome(); return }
+    warningHostsAvailable = parsed.ok
+    if (!parsed.ok) { hostWarningWatches = {}; fleet.hint = true; refreshChrome(); return }
     if (parsed.warning) settingsOverlay.message = parsed.warning
     var invalidations = copyMap(pendingInvalidations), activations = copyMap(pendingActivations)
     var errors = copyMap(activationErrors), attempts = copyMap(stateAttempts), retainedActivations = copyMap(fleet.activated)
     ;(fleet.hosts || []).forEach(function(before) {
       var after = (parsed.hosts || []).find(function(item) { return item.ssh === before.ssh })
+      if (JSON.stringify(before) !== JSON.stringify(after)) delete hostWarningWatches[warningHostId(before)]
       if ((!after && !(parsed.rawAliases && parsed.rawAliases[before.ssh])) || (after && (before.os || "linux") !== (after.os || "linux"))) {
         invalidations[before.ssh] = ++invalidationSerial
         delete activations[before.ssh]; delete errors[before.ssh]
@@ -1684,7 +1661,6 @@ ShellRoot {
           var files = JSON.parse(text), rows = [], now = Date.now()
           for (var i = 0; i < files.length; i++) rows.push(Agents.parse(files[i].raw, files[i].file, now, files[i].account))
           shell.agentRows = Agents.sorted(Agents.visible(rows, shell.settingsData.settings.showUnavailable === true))
-          shell.agentsLoaded = true
           Qt.callLater(shell.evaluateWarnings)
         } catch (e) { shell.agentStatus = "Can't read agent usage" }
       }
@@ -1719,11 +1695,7 @@ ShellRoot {
     onStarted: { shell.readingSettingsRevision = shell.settingsRevision; shell.readingHostsSnapshot = shell.hostsSnapshot; shell.readingStateRevision = shell.stateRevision }
     stdout: StdioCollector { onStreamFinished: { try {
       var data = JSON.parse(text); if (!shell.hostStateReady || (shell.readingHostsSnapshot === shell.hostsSnapshot && shell.readingStateRevision === shell.stateRevision)) shell.loadHostState(data); else configReloadTimer.restart(); if (data.stateError || (data.errors && data.errors.hosts)) stateReadRetry.restart(); if (shell.readingSettingsRevision !== shell.settingsRevision || shell.pendingSettings || configWriter.running) data.settings = shell.settingsData.settings; var changed = shell.settingsData.settings.showUnavailable !== data.settings.showUnavailable; var accountsChanged = JSON.stringify(shell.settingsData.accounts) !== JSON.stringify(data.accounts); shell.settingsData = data; if (changed && shell.agentsVisible) shell.loadAgents(); if (shell.settingsLoaded && accountsChanged && shell.agentsVisible) shell.refreshAgents(false)
-      if (!shell.settingsLoaded) {
-        shell.warningState = data.warningState || {}
-        shell.savedWarnings = JSON.stringify(shell.warningState)
-        Qt.callLater(shell.loadAgents)
-      }
+      if (!shell.settingsLoaded) Qt.callLater(shell.loadAgents)
       if (data.errors && Object.keys(data.errors).length) settingsOverlay.message = Object.keys(data.errors).map(function(kind) { return data.errors[kind] }).join("\n")
       else if (data.warnings && data.warnings.hosts) settingsOverlay.message = data.warnings.hosts
       if (!shell.settingsLoaded) { shell.settingsLoaded = true; if (!shell.smokeMode || !String(Quickshell.env("MAINFRAME_SMOKE_PAGE") || "")) shell.overviewView = Navigation.view(data.settings.overviewView); if (shell.agentsVisible) { shell.loadAgents(); if (shell.smokeMode && String(Quickshell.env("MAINFRAME_SMOKE_PAGE") || "") === "agents") shell.refreshAgents(false) } }
@@ -1733,13 +1705,7 @@ ShellRoot {
   }
   Process {
     id: stateWriter
-    onStarted: {
-      if (stdinEnabled && shell.stateTask) {
-        var task = shell.stateTask
-        write(task.action === "save-warnings" ? task.snapshot : JSON.stringify({alias:task.name, usage:task.usage}))
-        stdinEnabled = false
-      }
-    }
+    onStarted: { if (stdinEnabled && shell.stateTask) { write(JSON.stringify({alias:shell.stateTask.name, usage:shell.stateTask.usage})); stdinEnabled = false } }
     stdout: StdioCollector { onStreamFinished: { try { shell.stateResult = JSON.parse(text) } catch (e) { shell.stateResult = null } } }
     onExited: function(code, status) { shell.stateFinished(code) }
   }

@@ -296,7 +296,7 @@ function parse(text, filename, now, account) {
   var meterAge = readingAge(meterAt, now);
   if (Array.isArray(d.limits)) d.limits.forEach(function(l) {
     if (!l || typeof l !== 'object') return;
-    var pct = typeof l.percent === 'number' && isFinite(l.percent) ? Math.max(0, Math.min(100, l.percent)) : null;
+    var pct = Number.isFinite(l.percent) ? Math.max(0, Math.min(100, l.percent)) : null;
     var history = Array.isArray(l.history) ? l.history.filter(function(p) { return Array.isArray(p) && p.length === 2 && typeof p[0] === 'number' && isFinite(p[0]) && p[0] * 1000 <= now && typeof p[1] === 'number' && isFinite(p[1]) && p[1] >= 0 && p[1] <= 100; }).sort(function(a, b) { return a[0] - b[0]; }).slice(-200) : [];
     var readingPercent = pct, resetMs = Date.parse(l.resetsAt); if (!isFinite(resetMs)) resetMs = null;
     var open = resetMs === null ? null : resetMs > now;
@@ -541,13 +541,13 @@ function cardId(card) {
   return providerGroup(card) + (card.usageId ? ':account:' + card.usageId :
     ':report:' + (card.reportKey || reportKey(card.id, original.rawName || original.name, card.dir, card.provider)));
 }
-function warningLimits(items, visibleCards, now) {
+function warningLimits(visibleCards, now) {
   var reads = Object.create(null), idForEmail = Object.create(null);
+  var cards = visibleCards.filter(function(item) { return !item.card.unavailable; });
   function keyOf(card, part) {
     return (card.accountKeys || []).find(function(key) { return key.indexOf(':' + part + ':') >= 0; });
   }
-  items.forEach(function(item) {
-    if (!item.card) return;
+  cards.forEach(function(item) {
     var id = keyOf(item.card, 'id'), email = keyOf(item.card, 'email');
     if (id && email) idForEmail[email] = email in idForEmail && idForEmail[email] !== id ? null : id;
   });
@@ -556,28 +556,24 @@ function warningLimits(items, visibleCards, now) {
     var email = keyOf(card, 'email');
     return keyOf(card, 'id') || (email && !(email in idForEmail) ? email : idForEmail[email]) || keyOf(card, 'dir') || item.id;
   }
-  visibleCards.forEach(function(item) {
+  cards.forEach(function(item) {
     var card = item.card;
-    if (card.unavailable) return;
     var key = account(item);
     (card.limits || []).forEach(function(limit) {
       var label = limit.quotaLabel || limit.label;
       var hours = hoursForLimit(label) || hoursForLimit(limit.label);
-      if (hours < 24 || !isFinite(limit.resetMs) || limit.resetMs == null) return;
+      if (hours < 24 || !Number.isFinite(limit.resetMs)) return;
       var at = limit.geminiQuotaAt || card.meterAt;
-      var fresh = limit.stale === false && at != null && at <= now && now - at <= 7200000 && limit.percent != null;
-      var forecast = limit.forecast;
-      var reading = {account:key, name:card.name, label:label, percent:limit.readingPercent,
-        resets_at:limit.resetMs, full_at:forecast && forecast.warn ? forecast.at : null, window_hours:hours, fresh:fresh,
-        at:at, cardIds:item.ids.slice()};
-      var meter = JSON.stringify([key, reading.label]), before = reads[meter];
-      var replace = !before || Number(fresh) > Number(before.fresh) || (fresh === before.fresh && at > before.at);
-      var kept = replace ? reading : before;
-      if (before) kept.cardIds = before.cardIds.concat(item.ids.filter(function(id) { return before.cardIds.indexOf(id) < 0; }));
-      reads[meter] = kept;
+      var fresh = limit.stale === false && Number.isFinite(at) && at <= now && now - at <= 7200000 && limit.percent != null;
+      var meter = JSON.stringify([key, label]), before = reads[meter];
+      if (!before || Number(fresh) > Number(before.limit.fresh) || (fresh === before.limit.fresh && at > before.at)) {
+        var forecast = limit.forecast;
+        reads[meter] = {at:at, limit:{account:key, name:card.name, label:label, percent:limit.percent,
+          resets_at:limit.resetMs, full_at:forecast && forecast.warn ? forecast.at : null, window_hours:hours, fresh:fresh}};
+      }
     });
   });
-  return Object.keys(reads).map(function(key) { return reads[key]; });
+  return Object.keys(reads).map(function(key) { return reads[key].limit; });
 }
 function fold(items) {
   items = foldGemini(items);
