@@ -101,8 +101,9 @@ Item {
   function revealIndex(id) {
     return arranged.cards.findIndex(function(item) { return item.ids.indexOf(id) >= 0 })
   }
+  function hasCard(id) { return revealIndex(id) >= 0 }
   function reveal(id) {
-    if (revealIndex(id) < 0) return false
+    if (!hasCard(id)) return false
     revealHighlight.stop()
     revealedId = id
     revealedGeometry = ''

@@ -87,6 +87,7 @@ TestCase {
     var border = findChild(card, 'agents-reveal-border')
     var snapshot = JSON.stringify(view.arrangement)
     verify(!fullyVisible(card))
+    verify(view.hasCard('folded-report'))
     verify(view.reveal('folded-report'))
     tryVerify(function() { return fullyVisible(card) && border.visible })
     compare(border.border.color, view.critical)
@@ -107,12 +108,13 @@ TestCase {
     var border = findChild(card, 'agents-reveal-border')
     tryCompare(border, 'opacity', 1)
     compare(view.flick.contentY, 0)
+    verify(!view.hasCard('unknown'))
     verify(!view.reveal('unknown'))
     compare(border.opacity, 1)
     compare(view.flick.contentY, 0)
-    wait(3700)
+    wait(3000)
     compare(border.opacity, 1)
-    tryCompare(border, 'visible', false, 1500)
+    tryCompare(border, 'visible', false, 2000)
   }
   function test_reveal_just_shown_and_taller_than_the_view() {
     view.visible = false

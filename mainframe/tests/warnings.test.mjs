@@ -50,7 +50,7 @@ test('subscriptions use fresh open windows of at least 24 hours and at least 50 
   for (const [percent, count] of [[49.999, 0], [50, 1], [50.001, 1]]) {
     assert.equal(read({percent}).length, count);
   }
-  for (const [percent, count] of [[99.999, 0], [100, 1], [100.001, 0]]) {
+  for (const [percent, count] of [[99.999, 0], [100, 1], [100.001, 1]]) {
     assert.equal(read({percent, full_at:null}).length, count);
   }
   for (const [offset, count] of [[-1, 1], [0, 0], [1, 0]]) {
@@ -120,10 +120,19 @@ test('all limit rows keep the subscription name and give the window its own labe
   assert.deepEqual(wording([daily, {...daily, label:'Session', window_hours:5}]), [['Example', 'daily limit']]);
   assert.deepEqual(wording([daily, weekly]), [['Example', 'daily limit'], ['Other', 'weekly limit']]);
   const sameText = {...weekly, label:'Daily (7-day)'};
-  assert.deepEqual(wording([daily, sameText]), [['Example', '24h'], ['Other', '7d']]);
-  assert.deepEqual(wording([daily, {...sameText, fresh:false}]), [['Example', '24h']]);
+  assert.deepEqual(wording([daily, sameText]), [['Example', 'Daily limit'], ['Other', 'Daily (7-day) limit']]);
+  assert.deepEqual(wording([daily, {...sameText, fresh:false}]), [['Example', 'Daily limit']]);
   assert.deepEqual(wording([daily, {...sameText, account:'other'}]), [['Example', 'daily limit'], ['Other', 'daily limit']]);
   assert.deepEqual(wording([daily, {...sameText, window_hours:5}]), [['Example', 'daily limit']]);
+});
+
+test('colliding short labels keep their qualifiers and use raw labels only if their full labels match', () => {
+  const opus = {...daily, raw_label:'7d quota', label:'Weekly (Opus)', window_hours:168};
+  const other = {...opus, raw_label:'7d'};
+  const read = limits => Warnings.current({limits}, [], now).map(row => row.window);
+  assert.deepEqual(read([opus, {...other, label:'Weekly (General)'}]), ['Weekly (Opus) limit', 'Weekly (General) limit']);
+  assert.deepEqual(read([{...other, label:'Weekly (General)'}, opus]), ['Weekly (General) limit', 'Weekly (Opus) limit']);
+  assert.deepEqual(read([opus, other]), ['7d quota', '7d limit']);
 });
 
 test('window text trims a trailing qualifier and adds a limit suffix when needed', () => {
@@ -148,21 +157,21 @@ test('each warning explains the problem and names its action', () => {
   const full = new Date(2026, 0, 11, 8, 3).getTime();
   const limit = {kind:'limit', subject:'Example', window:'weekly limit', full_at:full, resets_at:full + 78 * hour, percent:81.5};
   assert.deepEqual(Warnings.line({kind:'host', subject:'Acorn', since}, now), {
-    title:'Acorn does not answer', detail:'Last contact today 14:20. This machine should always be on.', open:'Open machine'
+    title:'Acorn does not answer', detail:'No answer since today 14:20. This machine should always be on.', open:'Open machine'
   });
   assert.deepEqual(Warnings.line({kind:'disk', subject:'Acorn', drive:'/', free:41.9 * gb}, now), {
-    title:'Acorn is almost full', detail:'41 GB free on /.', open:'Open machine'
+    title:'Acorn is low on disk space', detail:'41 GB free on /.', open:'Open machine'
   });
   for (const [hours, duration] of [[1, '1 hour'], [47.9, '47 hours'], [48, '2 days'], [78, '3 days']]) {
     assert.deepEqual(Warnings.line({...limit, resets_at:full + hours * hour}, now), {
       title:'Example: weekly limit runs out early',
-      detail:'81.5% used. At this pace it is full Sun 08:03, ' + duration + ' before it resets.', open:'Show usage'
+      detail:'81% used. At this pace it is full Sun 08:03, ' + duration + ' before it resets.', open:'Show usage'
     });
   }
   assert.deepEqual(Warnings.line({...limit, percent:100, full_at:null, resets_at:full}, now),
     {title:'Example: weekly limit is used up', detail:'It resets Sun 08:03.', open:'Show usage'});
   assert.deepEqual(Warnings.line({...limit, full_at:null, resets_at:now + hour}, now),
-    {title:'Example: weekly limit runs out early', detail:'81.5% used. It resets today 16:00.', open:'Show usage'});
+    {title:'Example: weekly limit runs out early', detail:'81% used. It resets today 16:00.', open:'Show usage'});
 });
 
 const shell = readFileSync(new URL('../shell.qml', import.meta.url), 'utf8');
@@ -306,11 +315,16 @@ test('the strip opens usage, the matching machine, and local or remote storage',
   const calls = [];
   context.overviewView = 'systems';
   context.setOverviewView = value => { context.overviewView = value; calls.push(value); };
+  context.agentsView.hasCard = account => context.agentsView.arranged.cards.some(card => card.id === account);
   context.agentsView.reveal = account => calls.push(account);
   context.selectTab = index => calls.push(index);
   context.showStorage = () => calls.push('storage');
 
   const limit = Warnings.current({limits:[daily]}, [], now)[0];
+  open(context, limit);
+  assert.equal(context.overviewView, 'systems');
+  assert.deepEqual(calls, []);
+  context.agentsView.arranged.cards = [{id:daily.card}];
   open(context, limit);
   assert.deepEqual(calls.splice(0), ['agents', daily.card]);
   open(context, limit);

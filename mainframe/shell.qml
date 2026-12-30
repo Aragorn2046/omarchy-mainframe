@@ -634,6 +634,7 @@ ShellRoot {
   function openWarning(warning) {
     if (quitting) return
     if (warning.kind === "limit") {
+      if (!agentsView.hasCard(warning.account)) return
       if (overviewView !== "agents") setOverviewView("agents")
       agentsView.reveal(warning.account)
       return

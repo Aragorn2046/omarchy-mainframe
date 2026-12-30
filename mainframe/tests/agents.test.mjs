@@ -50,12 +50,12 @@ test('visible cards share the freshest reading for each account and window', () 
 test('quota warnings use the measured pace after 12 hours of readings', () => {
   const hour = 3600000, end = now / 1000;
   const resetsAt = new Date(now + 55 * hour).toISOString();
-  for (const [hours, start, kind, fresh, warns] of [
-    [0, 79, 'full', false, false],
-    [11, 60, 'full', false, false],
-    [12, 60, 'full', true, true],
-    [24, 72, 'ends', true, false],
-    [24, 58, 'full', true, true]
+  for (const [hours, start, kind, warns] of [
+    [0, 79, 'full', false],
+    [11, 60, 'full', false],
+    [12, 60, 'full', true],
+    [24, 72, 'ends', false],
+    [24, 58, 'full', true]
   ]) {
     const history = [[end, 79]];
     if (hours) history.unshift([end - hours * 3600, start]);
@@ -64,26 +64,32 @@ test('quota warnings use the measured pace after 12 hours of readings', () => {
     const card = A.parse(JSON.stringify(report), report.id, now, report.id);
     const limits = A.warningLimits([{id:report.id, card}], now);
     assert.equal(card.limits[0].forecast.kind, kind, `${hours} hours from ${start}%`);
-    assert.equal(limits[0].fresh, fresh, `${hours} hours from ${start}%`);
-    if (kind === 'full') assert.ok(Date.parse(resetsAt) - limits[0].full_at >= 12 * hour);
+    assert.equal(limits[0].fresh, true, `${hours} hours from ${start}%`);
+    if (warns) assert.ok(Date.parse(resetsAt) - limits[0].full_at >= 12 * hour);
+    else assert.equal(limits[0].full_at, null);
     assert.equal(Warnings.current({limits}, [], now).length, Number(warns), `${hours} hours from ${start}%`);
   }
 });
 
-test('a newer quota reading without history cannot replace a measured reading for the same account', () => {
+test('a newer quota reading without history replaces the older reading without warning', () => {
   const hour = 3600000, olderAt = now - hour;
-  const quota = {label:'Weekly', percent:79, resetsAt:new Date(now + 55 * hour).toISOString()};
+  const quota = {label:'Weekly', resetsAt:new Date(now + 55 * hour).toISOString()};
   const account = {provider:'claude', accountKeys:['claude:id:1111111111111111']};
-  const reports = [
-    {...account, id:'older', limitsFetchedAt:olderAt,
-      limits:[{...quota, history:[[(olderAt - 24 * hour) / 1000, 58], [olderAt / 1000, 79]]}]},
-    {...account, id:'newer', limitsFetchedAt:now, limits:[quota]}
-  ];
-  const cards = reports.map(report => ({id:report.id, card:A.parse(JSON.stringify(report), report.id, now, report.id)}));
-  for (const visible of [cards, cards.slice().reverse()]) {
-    const limits = A.warningLimits(visible, now);
-    assert.deepEqual(limits.map(limit => [limit.card, limit.fresh]), [['older', true]]);
-    assert.deepEqual(Warnings.current({limits}, [], now).map(row => row.account), ['older']);
+  const measured = [[(olderAt - 24 * hour) / 1000, 58], [olderAt / 1000, 79]];
+  for (const [olderPercent, olderHistory, newerPercent] of [[100, [], 40], [79, measured, 79]]) {
+    const reports = [
+      {...account, id:'older', limitsFetchedAt:olderAt, limits:[{...quota, percent:olderPercent, history:olderHistory}]},
+      {...account, id:'newer', limitsFetchedAt:now, limits:[{...quota, percent:newerPercent}]}
+    ];
+    const cards = reports.map(report => ({id:report.id, card:A.parse(JSON.stringify(report), report.id, now, report.id)}));
+    const shown = Warnings.current({limits:A.warningLimits([cards[0]], now)}, [], now);
+    assert.equal(shown.length, 1);
+    for (const visible of [cards, cards.slice().reverse()]) {
+      const limits = A.warningLimits(visible, now);
+      assert.deepEqual(limits.map(limit => [limit.card, limit.fresh, limit.percent, limit.full_at]), [['newer', true, newerPercent, null]]);
+      assert.deepEqual(Warnings.current({limits}, [], now), []);
+      assert.deepEqual(Warnings.current({limits}, shown, now), []);
+    }
   }
 });
 
@@ -133,7 +139,7 @@ test('long windows sharing a label stay distinct in either order', () => {
   for (const windows of [[weekly, opus], [opus, weekly], [weekly, daily], [daily, weekly]]) {
     const sharedTitle = windows[0].title === windows[1].title;
     assert.deepEqual(read(windows).map(row => [row.id, row.subject, row.window, row.percent]),
-      windows.map(window => [id(window), 'Claude', sharedTitle ? window.label : window.title + ' limit', window.percent]));
+      windows.map(window => [id(window), 'Claude', (sharedTitle ? window.label : window.title) + ' limit', window.percent]));
   }
   assert.equal(read([weekly])[0].id, id(weekly));
 });

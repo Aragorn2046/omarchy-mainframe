@@ -67,7 +67,7 @@ TestCase {
     compare(findChild(strip, "warnings-heading").text, "Needs attention · 1")
     var line = findChild(strip, "warnings-rows").itemAt(0)
     compare(line.Accessible.role, Accessible.Button)
-    compare(line.Accessible.name, "Acorn does not answer. Last contact today 14:20. This machine should always be on.")
+    compare(line.Accessible.name, "Acorn does not answer. No answer since today 14:20. This machine should always be on.")
     verify(findChild(line, "warning-title").font.bold)
     compare(findChild(line, "warning-title").color, strip.ink)
     compare(findChild(line, "warning-detail").color, strip.mutedInk)
@@ -96,6 +96,30 @@ TestCase {
     tryCompare(button, "height", 30)
     mouseClick(button)
     tryCompare(rows, "count", 4)
+  }
+
+  function test_warning_list_changes_during_click_data() {
+    return [
+      {tag:"reordered", pressed:0, updated:[warning("Birch", 2), warning("Acorn updated", 1)], opens:1, target:1},
+      {tag:"replaced", pressed:0, updated:[warning("Cedar", 3), warning("Birch", 2)], opens:0},
+      {tag:"shrank", pressed:1, updated:[warning("Birch", 2)], opens:1, target:0}
+    ]
+  }
+
+  function test_warning_list_changes_during_click(data) {
+    strip.warnings = [warning("Acorn", 1), warning("Birch", 2)]
+    var rows = findChild(strip, "warnings-rows")
+    tryCompare(rows, "count", 2)
+    tryVerify(function() { return following.y > 20 })
+    verify(waitForPolish(layout))
+    var at = rows.itemAt(data.pressed).mapToItem(strip, 8, 8)
+    mousePress(strip, at.x, at.y)
+    strip.warnings = data.updated
+    tryCompare(rows, "count", data.updated.length)
+    verify(waitForPolish(layout))
+    mouseRelease(strip, at.x, at.y)
+    compare(opened.count, data.opens)
+    if (data.opens) compare(opened.signalArguments[0][0], data.updated[data.target])
   }
 
   function test_action_labels() {

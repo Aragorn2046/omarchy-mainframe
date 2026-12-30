@@ -61,6 +61,19 @@ Rectangle {
         id: rows
         width: scroller.width
         spacing: 4
+        TapHandler {
+          id: tap
+          gesturePolicy: TapHandler.DragThreshold
+          property string warningId: ""
+          onPressedChanged: if (pressed) {
+            var row = rows.childAt(point.position.x, point.position.y)
+            warningId = row && row.warning ? row.warning.id : ""
+          }
+          onTapped: {
+            var warning = root.warnings.find(function(item) { return item.id === tap.warningId })
+            if (warning) root.opened(warning)
+          }
+        }
         Repeater {
           objectName: "warnings-rows"
           model: root.shownCount
@@ -73,15 +86,13 @@ Rectangle {
             width: rows.width
             height: Math.max(root.toggleHeight, copy.implicitHeight + 10)
             radius: 4
-            color: hover.hovered || tap.pressed ? Qt.rgba(root.ink.r, root.ink.g, root.ink.b, 0.1) : "transparent"
+            color: hover.hovered || (tap.pressed && warning && warning.id === tap.warningId) ?
+              Qt.rgba(root.ink.r, root.ink.g, root.ink.b, 0.1) : "transparent"
             Accessible.role: Accessible.Button
             Accessible.name: wording.title + ". " + wording.detail
-            Accessible.onPressAction: activate()
-
-            function activate() { if (warning) root.opened(warning) }
+            Accessible.onPressAction: if (warning) root.opened(warning)
 
             HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
-            TapHandler { id: tap; gesturePolicy: TapHandler.DragThreshold; onTapped: row.activate() }
 
             Column {
               id: copy

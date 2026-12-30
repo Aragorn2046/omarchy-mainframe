@@ -564,13 +564,13 @@ function warningLimits(visibleCards, now) {
       var hours = hoursForLimit(limit.quotaLabel) || hoursForLimit(limit.label);
       if (hours < 24) return;
       var at = limit.geminiQuotaAt || card.meterAt;
-      var fresh = limit.stale === false && Number.isFinite(at) && at <= now && now - at <= 7200000 && limit.percent != null &&
-        (limit.percent === 100 || measuredHoursForLimit(limit, now) >= 12);
+      var fresh = limit.stale === false && Number.isFinite(at) && at <= now && now - at <= 7200000 && limit.percent != null;
       var meter = JSON.stringify([key, limit.quotaLabel, limit.label]), before = reads[meter];
       if (!before || Number(fresh) > Number(before.limit.fresh) || (fresh === before.limit.fresh && at > before.at)) {
         var forecast = limit.forecast;
+        var fullAt = forecast && forecast.warn && measuredHoursForLimit(limit, now) >= 12 ? forecast.at : null;
         reads[meter] = {at:at, limit:{account:key, card:item.id, name:name, raw_label:limit.quotaLabel, label:limit.label, percent:limit.percent,
-          resets_at:Number.isFinite(limit.resetMs) ? limit.resetMs : null, full_at:forecast && forecast.warn ? forecast.at : null, window_hours:hours, fresh:fresh}};
+          resets_at:Number.isFinite(limit.resetMs) ? limit.resetMs : null, full_at:fullAt, window_hours:hours, fresh:fresh}};
       }
     });
   });

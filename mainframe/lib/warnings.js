@@ -8,11 +8,16 @@ var byteGB = 1e9;
 
 function limitId(limit) { return 'limit:' + JSON.stringify([limit.account, limit.raw_label, limit.label]); }
 
+function limitText(label) {
+  var window = typeof label === 'string' ? label.trim() : '';
+  if (!window) return 'limit';
+  return /\b(limit|credits|quota|usage)$/i.test(window) ? window : window + ' limit';
+}
+
 function windowText(label) {
   var window = typeof label === 'string' ? label.trim().replace(/\s*(?:\([^()]*\)|\[[^\[\]]*\])$/, '').trim() : '';
-  if (!window) return 'limit';
   if (/^(weekly|daily|monthly)$/i.test(window)) window = window.toLowerCase();
-  return /\b(limit|credits|quota|usage)$/i.test(window) ? window : window + ' limit';
+  return limitText(window);
 }
 
 function current(input, shown, now) {
@@ -40,17 +45,23 @@ function current(input, shown, now) {
   });
   var limits = longLimits.filter(function(limit) {
     return limit.fresh === true && Number.isFinite(limit.resets_at) && now < limit.resets_at &&
-      Number.isFinite(limit.percent) && limit.percent >= 50 && limit.percent <= 100 &&
+      Number.isFinite(limit.percent) && limit.percent >= 50 &&
       (limit.full_at === null || Number.isFinite(limit.full_at)) &&
-      (limit.percent === 100 || (limit.full_at !== null &&
+      (limit.percent >= 100 || (limit.full_at !== null &&
         limit.resets_at - limit.full_at >= (shownIds.has(limitId(limit)) ? 6 : 12) * hourMs));
   }).slice(0, 20 - rows.length);
   return rows.concat(limits.map(function(limit) {
     var window = windowText(limit.label);
-    var shared = longLimits.some(function(other) {
+    var shared = longLimits.filter(function(other) {
       return other !== limit && other.account === limit.account && windowText(other.label) === window;
     });
-    return {id:limitId(limit), kind:'limit', account:limit.card, subject:limit.name, window:shared && limit.raw_label ? limit.raw_label : window,
+    if (shared.length) {
+      window = limitText(limit.label);
+      if (limit.raw_label && shared.some(function(other) { return limitText(other.label) === window; })) {
+        window = limitText(limit.raw_label);
+      }
+    }
+    return {id:limitId(limit), kind:'limit', account:limit.card, subject:limit.name, window:window,
       full_at:limit.full_at, resets_at:limit.resets_at, percent:limit.percent};
   }));
 }
@@ -58,17 +69,17 @@ function current(input, shown, now) {
 function line(warning, now) {
   if (warning.kind === 'host') {
     return {title:warning.subject + ' does not answer',
-      detail:'Last contact ' + warningWhen(warning.since, now) + '. This machine should always be on.', open:'Open machine'};
+      detail:'No answer since ' + warningWhen(warning.since, now) + '. This machine should always be on.', open:'Open machine'};
   }
   if (warning.kind === 'disk') {
-    return {title:warning.subject + ' is almost full',
+    return {title:warning.subject + ' is low on disk space',
       detail:Math.floor(warning.free / byteGB) + ' GB free on ' + warning.drive + '.', open:'Open machine'};
   }
   var limit = warning.subject + ': ' + warning.window;
   var reset = 'It resets ' + warningWhen(warning.resets_at, now) + '.';
   if (warning.percent >= 100) return {title:limit + ' is used up', detail:reset, open:'Show usage'};
 
-  var detail = warning.percent + '% used. ';
+  var detail = Math.floor(warning.percent) + '% used. ';
   if (warning.full_at === null) detail += reset;
   else {
     var hours = Math.floor((warning.resets_at - warning.full_at) / hourMs);
