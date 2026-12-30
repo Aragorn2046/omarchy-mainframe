@@ -22,7 +22,7 @@ function current(input, shown, now) {
       var id = 'disk:' + host.id + ':' + drive.label;
       if (Number.isFinite(drive.total) && drive.total >= 64 * byteGB &&
           Number.isFinite(drive.free) && drive.free >= 0 && drive.free < (shownIds.has(id) ? 60 : 50) * byteGB) {
-        drives.push({id:id, kind:'disk', subject:host.name, drive:drive.label, free:drive.free});
+        drives.push({id:id, kind:'disk', subject:host.name, drive:drive.label, free:Math.floor(drive.free / byteGB) * byteGB});
       }
     });
   });
@@ -40,7 +40,8 @@ function current(input, shown, now) {
   }).slice(0, 20 - rows.length);
   return rows.concat(limits.map(function(limit) {
     var shared = longLimits.some(function(other) { return other !== limit && other.account === limit.account; });
-    return {id:limitId(limit), kind:'limit', subject:limit.name + (shared ? ' · ' + limit.label : ''),
+    var label = longLimits.some(function(other) { return other !== limit && other.account === limit.account && other.label === limit.label; }) ? limit.raw_label : limit.label;
+    return {id:limitId(limit), kind:'limit', subject:limit.name + (shared ? ' · ' + label : ''),
       full_at:limit.full_at, resets_at:limit.resets_at, percent:limit.percent};
   }));
 }

@@ -663,7 +663,7 @@ ShellRoot {
     })
     hostWarningWatches = watches
     var limits = Agents.warningLimits(agentsView.arranged.cards, now)
-    var rows = Warnings.current({hosts:hosts, limits:limits}, warningRows, now)
+    var rows = Warnings.current({hosts:hosts, limits:limits}, interrupted ? [] : warningRows, now)
     if (JSON.stringify(rows) !== JSON.stringify(warningRows)) warningRows = rows
   }
 

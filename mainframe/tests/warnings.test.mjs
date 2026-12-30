@@ -26,13 +26,14 @@ test('machines appear after 15 minutes of watching and show when silence started
 test('drives qualify below 50 GB and clear at 60 GB or when the machine stops reporting', () => {
   const read = (drives, shown = []) => Warnings.current({hosts:[{...machine, watched_since:null, drives}]}, shown, now);
   const first = read([drive]);
-  assert.deepEqual(first, [{id:'disk:acorn:/', kind:'disk', subject:'Acorn', drive:'/', free:drive.free}]);
+  assert.deepEqual(first, [{id:'disk:acorn:/', kind:'disk', subject:'Acorn', drive:'/', free:49 * gb}]);
+  assert.deepEqual(read([{...drive, free:drive.free - 2}], first), first);
   for (const [total, count] of [[64 * gb - 1, 0], [64 * gb, 1], [64 * gb + 1, 1]]) {
     assert.equal(read([{...drive, total}], first).length, count);
   }
-  for (const free of [50 * gb, 50 * gb + 1, 60 * gb - 1]) {
+  for (const [free, rounded] of [[50 * gb, 50 * gb], [50 * gb + 1, 50 * gb], [60 * gb - 1, 59 * gb]]) {
     assert.deepEqual(read([{...drive, free}]), []);
-    assert.deepEqual(read([{...drive, free}], first), [{...first[0], free}]);
+    assert.deepEqual(read([{...drive, free}], first), [{...first[0], free:rounded}]);
   }
   for (const free of [60 * gb, 60 * gb + 1]) assert.deepEqual(read([{...drive, free}], first), []);
   assert.deepEqual(read([{...drive, free:55 * gb}], read(null, first)), []);
@@ -202,6 +203,22 @@ test('the page restarts the watch after gaps longer than 30 seconds or a clock r
     assert.equal(context.hostWarningWatches[key].watched, resumed);
     assert.equal(context.hostWarningWatches[key].silent, now);
     assert.equal(page.watch(resumed + 30000, resumed + silence).length, 1);
+  }
+});
+
+test('a gap clears disk warning hysteresis whether the fresh reading comes first or later', () => {
+  for (const freshFirst of [true, false]) {
+    const page = warningPage(), {context} = page;
+    const drive = {mount:'/', total:100 * gb, used:55 * gb};
+    context.collectorUp = true;
+    context.lastLineMs = now;
+    context.localView = {filesystems:[drive]};
+    assert.deepEqual(page.read(now).map(row => row.kind), ['disk']);
+    const resumed = now + 31000;
+    if (!freshFirst) assert.deepEqual(page.read(resumed), []);
+    drive.used = 45 * gb;
+    context.lastLineMs = freshFirst ? resumed : resumed + 1;
+    assert.deepEqual(page.read(context.lastLineMs), []);
   }
 });
 

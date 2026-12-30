@@ -183,8 +183,8 @@ machine list remains until the file is fixed. A missing file at startup shows th
 Optional `user`, `port`, and `identity` fields set the SSH login name, port, and private-key path
 for that host. `identity` must be an absolute path or start with `~/`. SSH expands the home path.
 
-When rolling back, older releases ignore `os`, `user`, `port`, `identity`, `pending`, and `always_on`. Before
-checking out an earlier release, remove the affected host entries or those keys from `hosts.json`.
+Older releases ignore `always_on`, so it can stay in `hosts.json`. Before checking out an earlier
+release, remove `os`, `user`, `port`, `identity`, and `pending` or remove the affected host entries.
 
 For Linux, macOS and WSL, requirements are key login (`BatchMode`, no password prompt) and `python3` on the host.
 Mainframe does not install anything there and does not open a port. While a remote tab is selected

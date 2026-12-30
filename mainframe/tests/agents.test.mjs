@@ -61,10 +61,21 @@ test('long windows sharing a label stay distinct in either order', () => {
   };
   const id = window => 'limit:' + JSON.stringify(['example', window.label, window.title]);
   for (const windows of [[weekly, opus], [opus, weekly], [weekly, daily], [daily, weekly]]) {
+    const sharedTitle = windows[0].title === windows[1].title;
     assert.deepEqual(read(windows).map(row => [row.id, row.subject, row.percent]),
-      windows.map(window => [id(window), 'Claude · ' + window.title, window.percent]));
+      windows.map(window => [id(window), 'Claude · ' + (sharedTitle ? window.label : window.title), window.percent]));
   }
   assert.equal(read([weekly])[0].id, id(weekly));
+});
+
+test('a long window without a reset names the other window without showing a warning of its own', () => {
+  const report = {id:'example', provider:'claude', name:'Example', limitsFetchedAt:now, limits:[
+    {label:'Daily', percent:100, resetsAt:new Date(now + 3600000).toISOString()}, {label:'Weekly', percent:100}
+  ]};
+  const card = A.parse(JSON.stringify(report), report.id, now, report.id);
+  const limits = A.warningLimits([{id:report.id, card}], now);
+  assert.deepEqual(limits.map(limit => [limit.raw_label, limit.resets_at]), [['Daily', now + 3600000], ['Weekly', null]]);
+  assert.deepEqual(Warnings.current({limits}, [], now).map(row => row.subject), ['Example · Daily']);
 });
 
 test('quota warnings show over-limit readings as full and omit missing readings', () => {
