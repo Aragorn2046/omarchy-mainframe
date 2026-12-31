@@ -772,6 +772,13 @@ test("file dump keeps the latest batch and restores bytes", () => {
   assert.deepEqual(Model.parseFileDump("").files, {});
 });
 
+test("a device name with the batch mark keeps the records before it", () => {
+  const name = "/sys/class/block/dm-0/dm/name";
+  const dump = Model.parseFileDump(`MARK 1\nROOT /dev/dm-0\nF 1 /proc/stat cpu 1\nF 2 ${name} BENCHMARK drive\nF 3 /proc/meminfo x\n`);
+  assert.equal(dump.root, "/dev/dm-0");
+  assert.deepEqual(dump.files, { "/proc/stat": "cpu 1", [name]: "BENCHMARK drive", "/proc/meminfo": "x" });
+});
+
 test("formatters", () => {
   assert.equal(Model.formatPercent(null), Model.DASH);
   assert.equal(Model.formatPercent(0), "0%");

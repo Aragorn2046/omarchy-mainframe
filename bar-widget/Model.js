@@ -524,7 +524,8 @@ function unescapeText(text) {
 function parseFileDump(text) {
   var dump = { files: {}, times: {}, uuids: [], hardware: [], root: "" };
   var src = String(text || "");
-  var lines = src.slice(Math.max(0, src.lastIndexOf("MARK "))).split("\n");
+  var lines = src.split("\n");
+  lines = lines.slice(Math.max(0, lines.lastIndexOf("MARK 1")));
   var i;
   for (i = 0; i < lines.length; i++) {
     var line = lines[i];

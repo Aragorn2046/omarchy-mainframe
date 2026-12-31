@@ -226,6 +226,36 @@ Item {
       process("df").finish(0, "1B-blocks Used\\n1000 300")
       compare(panel.view.diskPercent, 30)
     }
+    function test_failed_df_gives_way_to_btrfs_data() {
+      return [{ tag: "exit code", code: 1, text: "" }, { tag: "unreadable", code: 0, text: "nonsense" }, { tag: "timeout", code: 143, text: "", late: true }]
+    }
+    function test_failed_df_gives_way_to_btrfs(data) {
+      var fs = "/sys/fs/btrfs/12345678-1234-1234-1234-123456789abc/"
+      var dump = "MARK 1\\nF 1 /sys/class/block/sda1/size 1000\\nF 1 " + fs + "allocation/data/disk_used 256000\\nF 1 "
+        + fs + "allocation/metadata/disk_used 0\\nF 1 " + fs + "allocation/system/disk_used 0"
+      var panel = panelOf()
+      widget.open()
+      wait(20)
+      process("sample").finish(0, "MARK 1")
+      process("discover").finish(0, "MARK 1\\nROOT /dev/sda1\\nDIR " + fs.split("/")[4] + "\\nF 1 " + fs + "devices/sda1/size 1000")
+      process("df").finish(0, "1B-blocks Used\\n1000 250")
+      process("sample").finish(0, dump)
+      compare(panel.view.diskPercent, 25)
+      panel.dfCachedAt = 1
+      panel.sampleFull()
+      process("sample").finish(0, dump)
+      compare(panel.view.diskPercent, 25)
+      if (!data.late) process("df").finish(data.code, data.text)
+      tryVerify(function() { return panel.view.diskPercent === null }, data.late ? 3000 : 0)
+      compare(panel.dfCachedAt, -1)
+      if (process("sample").running) process("sample").finish(0, dump)
+      panel.sampleFull()
+      verify(process("sample").command.join(" ").indexOf("btrfs") > 0)
+      process("sample").finish(0, dump)
+      compare(panel.view.diskPercent, 50)
+      process("df").finish(data.code, data.text)
+      compare(panel.view.diskPercent, 50)
+    }
     function test_core_bars_are_kept_between_samples() {
       function find(item) {
         if ("itemAt" in item) return item

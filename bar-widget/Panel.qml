@@ -216,10 +216,20 @@ Ui.Panel {
 
   function finishDf(text) {
     var pct = Model.parseDfUsage(text)
-    if (pct == null) return
+    if (pct == null) {
+      failDf()
+      return
+    }
     dfTextCache = text
     dfCachedAt = Date.now()
     applyView(viewWithDisk(view, pct))
+  }
+
+  function failDf() {
+    if (!dfTextCache) return
+    dfTextCache = ""
+    dfCachedAt = -1
+    applyView(viewWithDisk(view, null))
   }
 
   function sampleFull() {
@@ -324,6 +334,7 @@ Ui.Panel {
     property int failures: 0
     property double retryAt: 0
     signal finished(string text)
+    signal failed()
 
     function launch(args) {
       if (running || Date.now() < retryAt) return
@@ -351,6 +362,7 @@ Ui.Panel {
       onTriggered: {
         reader.abandon()
         reader.backOff()
+        reader.failed()
       }
     }
 
@@ -363,6 +375,7 @@ Ui.Panel {
       abandon()
       if (exitCode !== 0) {
         backOff()
+        failed()
         return
       }
       failures = 0
@@ -384,6 +397,7 @@ Ui.Panel {
   Reader {
     id: dfReader
     onFinished: function(text) { root.finishDf(text) }
+    onFailed: root.failDf()
   }
 
   Process {
