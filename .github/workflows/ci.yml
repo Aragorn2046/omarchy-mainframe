@@ -50,7 +50,7 @@ jobs:
       - name: Give test user ownership of checkout
         run: chown -R mainframe-ci:mainframe-ci "$GITHUB_WORKSPACE"
       - name: JavaScript tests
-        run: runuser -u mainframe-ci -- env HOME=/home/mainframe-ci XDG_RUNTIME_DIR=/tmp/mainframe-ci-runtime node --test mainframe/tests/
+        run: runuser -u mainframe-ci -- env HOME=/home/mainframe-ci XDG_RUNTIME_DIR=/tmp/mainframe-ci-runtime node --test mainframe/tests/ bar-widget/tests/
       - name: Python tests
         run: |
           # Match GitHub's unlimited stack to exercise the explicit JSON depth limit.
