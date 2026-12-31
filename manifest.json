@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.aragorn2046.mainframe",
+  "name": "Mainframe",
+  "version": "1.16.0",
+  "author": "Aragorn Meulendijks",
+  "license": "MIT",
+  "description": "CPU, memory, GPU, network, disk and battery behind one quiet bar icon, plus an optional full-window dashboard.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "bar-widget/BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Mainframe",
+    "description": "CPU, memory, GPU, network, disk and battery behind one quiet bar icon, plus an optional full-window dashboard.",
+    "category": "System",
+    "defaultSection": "right",
+    "allowMultiple": false,
+    "settingsForm": "mainframeSettings",
+    "defaults": {
+      "showCpu": false
+    },
+    "schema": [
+      {
+        "key": "showCpu",
+        "type": "boolean",
+        "label": "Show CPU in the bar",
+        "description": "Show the CPU percentage beside the icon. Horizontal bars only. Samples every 5 seconds while the popup is closed.",
+        "defaultValue": false
+      }
+    ]
+  }
+}

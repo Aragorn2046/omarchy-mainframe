@@ -54,13 +54,55 @@ Choose Classic (the default) or Cyberpunk in settings. Cyberpunk follows the act
 
 ## Tested on
 
-One machine: an Omarchy laptop with an Intel Core Ultra (16 threads), Intel Arc graphics (`xe` driver), an NVMe
-drive and a battery. The `i915`, `amdgpu`, many-core, SATA/eMMC and no-battery paths are written and unit-tested
-with sample data, but have not run on real hardware. This is shared as-is, so others can pick it up and adapt it.
+Omarchy laptops and a mini PC: an Intel Core Ultra with Intel Arc graphics (`xe` driver), an AMD Ryzen 9 7940HS with
+Radeon 780M and an AMD Ryzen AI Max+ 395 with Radeon 8060S (both `amdgpu`), all with NVMe drives. The `i915`,
+SATA/eMMC and 32+ core paths are written and unit-tested with sample data, but have not run on real hardware. If you run
+Mainframe on something else, an issue with a screenshot helps.
 
-Not yet tested on AMD hardware. If you run Mainframe on an AMD CPU or GPU, please open an issue with a screenshot.
+## Omarchy bar plugin
 
-## Install
+Mainframe also ships as a small widget for the Omarchy bar: one icon sits in the bar, and hovering or giving it
+keyboard focus opens a panel with CPU, per-core load, temperature, memory, GPU, network, disk and battery. It reads
+`/proc` and `/sys` only while the panel is open (and checks root disk usage with `df`). Network counts hardware
+interfaces only, so traffic through a bridge or VPN is not counted twice. Enable the `showCpu` setting to show the CPU
+percentage beside the icon on a horizontal bar; while the panel is closed, that reads `/proc/stat` every 5 seconds. A
+vertical bar shows no percentage and reads nothing while the panel is closed. With more than one battery, the panel
+shows the first.
+
+Install the plugin:
+
+```bash
+omarchy plugin add https://github.com/Aragorn2046/omarchy-mainframe --enable
+```
+
+The full window is optional. Run this once to link it; after that, clicking the icon opens it as its own window
+outside the shell. Without that link, or when it leads to another copy of Mainframe, clicking toggles the panel:
+
+```bash
+~/.config/omarchy/plugins/io.github.aragorn2046.mainframe/install.sh
+```
+
+To remove it, run `uninstall.sh` first only if you installed the full window from the plugin, then remove the plugin:
+
+```bash
+~/.config/omarchy/plugins/io.github.aragorn2046.mainframe/uninstall.sh  # only if installed from the plugin
+omarchy plugin remove io.github.aragorn2046.mainframe
+```
+
+Dependencies: Omarchy 4.6 or newer. Nothing else is downloaded or installed, and it needs no root and no services.
+
+**What it can reach.** Like every Omarchy plugin it runs unsandboxed, as your user.
+
+- The bar panel makes no network connection.
+- The full window connects over SSH only to machines that you add to `hosts.json`.
+- Its Agents page runs Omarchy's own usage collectors for the coding agents that you use. Those ask the provider for
+  your plan limits. It also reads the local records of those agents (Claude and Codex transcripts, the account name in
+  `.claude.json`) to count tokens. Account commands run only when you add them yourself.
+- Its Storage page measures folder sizes, only when you ask for it.
+
+This plugin and its tests were written with AI coding tools, directed by the author, who uses it on his own machines.
+
+## Install the full window by hand
 
 ```bash
 git clone https://github.com/Aragorn2046/omarchy-mainframe.git ~/.local/share/omarchy-mainframe
