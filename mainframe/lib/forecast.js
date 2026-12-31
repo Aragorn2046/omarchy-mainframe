@@ -45,10 +45,10 @@ function forecast(limit, nowMs) {
   var hit = nowMs + (100 - limit.percent) / rate * 3600000;
   var hitText = 'at this pace full ';
   if (isFinite(reset)) {
-    if (hit < reset) return {kind:'full', text:hitText + forecastWhen(hit, nowMs), warn:true, at:hit};
+    if (hit < reset) return {kind:'full', text:hitText + forecastWhen(hit, nowMs), warn:true};
     var projected = Math.min(99, Math.max(Math.ceil(limit.percent), Math.round((limit.percent + rate * (reset - nowMs) / 3600000) / 5) * 5));
     return {kind:'ends', text:'on pace for ~' + projected + '%', warn:false};
   }
-  return hit <= nowMs + 7 * 86400000 ? {kind:'full', text:hitText + forecastWhen(hit, nowMs), warn:true, at:hit} : null;
+  return hit <= nowMs + 7 * 86400000 ? {kind:'full', text:hitText + forecastWhen(hit, nowMs), warn:true} : null;
 }
 if (typeof module !== 'undefined' && module.exports) module.exports = {forecast:forecast, windowHours:windowHours, when:forecastWhen};

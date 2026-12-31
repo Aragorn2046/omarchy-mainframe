@@ -34,7 +34,7 @@ test('Gemini and Claude forecasts use the same quota wording', () => {
     limits:[limit(overrides)]}), id, now).limits[0].forecast;
   const beforeReset = {resetsAt:new Date(now + 10 * h).toISOString()};
   const ends = {kind:'ends', text:'on pace for ~60%', warn:false};
-  const full = {kind:'full', text:'at this pace full ' + F.when(now + 30 * h, now), warn:true, at:now + 30 * h};
+  const full = {kind:'full', text:'at this pace full ' + F.when(now + 30 * h, now), warn:true};
   for (const id of ['gemini-team-premium', 'claude']) {
     assert.deepEqual(parseForecast(id, beforeReset), ends);
     assert.deepEqual(parseForecast(id), full);
