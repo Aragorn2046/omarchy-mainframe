@@ -9,167 +9,10 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 const require = createRequire(import.meta.url);
 const A = require('../lib/agents.js');
-const Arrange = require('../lib/arrange.js');
 const H = require('../lib/hosts.js');
-const Warnings = require('../lib/warnings.js');
 const now = Date.parse('2026-11-01T12:00:00Z');
 const creditReading = {remaining_cents:5001, total_cents:9000, expires_at:'2026-11-07', observed_at:'2026-10-31T12:00:00Z'};
 const unavailableCredits = ['claude-1','claude-2','openai-1'].map(pool => ({pool, status:'unavailable'}));
-
-test('visible cards share the freshest reading for each account and window', () => {
-  const hour = 3600000;
-  const resetsAt = new Date(now + 4 * 24 * hour).toISOString();
-  const id = 'claude:id:1111111111111111', email = 'claude:email:2222222222222222';
-  const weekly = {label:'Weekly', title:'This week', resetsAt};
-  const reports = [
-    {id:'older', provider:'claude', name:'Older', limitsFetchedAt:now - hour, accountKeys:[id, email],
-      limits:[{...weekly, percent:95, history:[[(now - 13 * hour) / 1000, 83], [(now - hour) / 1000, 95]]},
-        {...weekly, title:'Weekly Opus', percent:100}]},
-    {id:'newer', provider:'claude', name:'Newer', limitsFetchedAt:now, accountKeys:[email],
-      limits:[{...weekly, percent:70, history:[[(now - 12 * hour) / 1000, 58], [now / 1000, 70]]}]}
-  ];
-  const cards = A.fold(reports.map(report => A.parse(JSON.stringify(report), report.id, now, report.id)));
-  const items = A.arrangeItems(A.sections(cards));
-  const older = items.find(item => item.name === 'Older'), newer = items.find(item => item.name === 'Newer');
-  const read = (hidden, at = now) => A.warningLimits(A.layers(Arrange.visible(items, {hidden})).cards, at);
-  const limits = read([]);
-  assert.deepEqual(limits.find(limit => limit.label === weekly.title),
-    {account:id, card:newer.id, name:'Claude Newer', raw_label:'Weekly', label:'This week', percent:70,
-      resets_at:Date.parse(resetsAt), full_at:now + 30 * hour, window_hours:168, fresh:true});
-  assert.equal(limits.length, 2);
-  assert.deepEqual(Warnings.current({limits}, [], now).map(row => [row.subject, row.window, row.account]),
-    [['Claude Newer', 'This week limit', newer.id], ['Claude Older', 'Weekly Opus limit', older.id]]);
-  assert.equal(read(newer.ids)[0].percent, 95);
-  assert.equal(read(older.ids).find(limit => limit.label === weekly.title).percent, 70);
-  assert.deepEqual(read(newer.ids.concat(older.ids)), []);
-  for (const [offset, fresh] of [[-1, true], [0, true], [1, false]]) {
-    assert.equal(read([], now + 2 * hour + offset).find(limit => limit.label === weekly.title).fresh, fresh);
-  }
-});
-
-test('quota warnings use the measured pace after 12 hours of readings', () => {
-  const hour = 3600000, end = now / 1000;
-  const resetsAt = new Date(now + 55 * hour).toISOString();
-  for (const [hours, start, kind, warns] of [
-    [0, 79, 'full', false],
-    [11, 60, 'full', false],
-    [12, 60, 'full', true],
-    [24, 72, 'ends', false],
-    [24, 58, 'full', true]
-  ]) {
-    const history = [[end, 79]];
-    if (hours) history.unshift([end - hours * 3600, start]);
-    const report = {id:'example', provider:'claude', limitsFetchedAt:now,
-      limits:[{label:'Weekly', percent:79, resetsAt, history}]};
-    const card = A.parse(JSON.stringify(report), report.id, now, report.id);
-    const limits = A.warningLimits([{id:report.id, card}], now);
-    assert.equal(card.limits[0].forecast.kind, kind, `${hours} hours from ${start}%`);
-    assert.equal(limits[0].fresh, true, `${hours} hours from ${start}%`);
-    if (warns) assert.ok(Date.parse(resetsAt) - limits[0].full_at >= 12 * hour);
-    else assert.equal(limits[0].full_at, null);
-    assert.equal(Warnings.current({limits}, [], now).length, Number(warns), `${hours} hours from ${start}%`);
-  }
-});
-
-test('a newer quota reading without history replaces the older reading without warning', () => {
-  const hour = 3600000, olderAt = now - hour;
-  const quota = {label:'Weekly', resetsAt:new Date(now + 55 * hour).toISOString()};
-  const account = {provider:'claude', accountKeys:['claude:id:1111111111111111']};
-  const measured = [[(olderAt - 24 * hour) / 1000, 58], [olderAt / 1000, 79]];
-  for (const [olderPercent, olderHistory, newerPercent] of [[100, [], 40], [79, measured, 79]]) {
-    const reports = [
-      {...account, id:'older', limitsFetchedAt:olderAt, limits:[{...quota, percent:olderPercent, history:olderHistory}]},
-      {...account, id:'newer', limitsFetchedAt:now, limits:[{...quota, percent:newerPercent}]}
-    ];
-    const cards = reports.map(report => ({id:report.id, card:A.parse(JSON.stringify(report), report.id, now, report.id)}));
-    const shown = Warnings.current({limits:A.warningLimits([cards[0]], now)}, [], now);
-    assert.equal(shown.length, 1);
-    for (const visible of [cards, cards.slice().reverse()]) {
-      const limits = A.warningLimits(visible, now);
-      assert.deepEqual(limits.map(limit => [limit.card, limit.fresh, limit.percent, limit.full_at]), [['newer', true, newerPercent, null]]);
-      assert.deepEqual(Warnings.current({limits}, [], now), []);
-      assert.deepEqual(Warnings.current({limits}, shown, now), []);
-    }
-  }
-});
-
-test('warning links point to the arranged card that shows the folded reading', () => {
-  const reports = ['example', 'mirror'].map((id, index) => {
-    const report = {id, name:index === 0 ? 'Example Primary' : 'Example Mirror', provider:'command',
-      limitsFetchedAt:now - index * 1000, limits:[{label:'Weekly', percent:100, resetsAt:new Date(now + 3637000).toISOString()}]};
-    return A.parse(JSON.stringify(report), id, now, id);
-  });
-  const items = A.arrangeItems(A.sections(A.fold(reports)));
-  const cards = A.layers(Arrange.visible(items, {})).cards;
-  assert.equal(cards.length, 1);
-  const [card] = cards;
-  assert.equal(card.ids.length, 2);
-  const [limit] = A.warningLimits(cards, now);
-  assert.equal(limit.name, 'Example Primary');
-  assert.equal(limit.card, card.ids[0]);
-  assert.equal(Warnings.current({limits:[limit]}, [], now)[0].account, card.ids[0]);
-});
-
-test('warning names add Claude once and leave other providers alone', () => {
-  for (const [provider, name, expected] of [
-    ['claude', 'Example', 'Claude Example'], ['claude', 'Example CLAUDE', 'Example CLAUDE'],
-    ['claude', 'Claude', 'Claude'], ['codex', 'Example', 'Example']
-  ]) {
-    const card = {provider, name, meterAt:now, limits:[
-      {label:'Weekly', quotaLabel:'Weekly', percent:100, resetMs:now + 3600000, stale:false}
-    ]};
-    assert.equal(A.warningLimits([{id:'example', card}], now)[0].name, expected);
-  }
-});
-
-test('long windows sharing a label stay distinct in either order', () => {
-  const hour = 3600000;
-  const resetsAt = new Date(now + 4 * 24 * hour).toISOString();
-  const weekly = {label:'Weekly', title:'This week', percent:70, resetsAt,
-    history:[[(now - 12 * hour) / 1000, 58], [now / 1000, 70]]};
-  const opus = {label:'Weekly', title:'Weekly Opus', percent:100, resetsAt};
-  const daily = {...opus, label:'Daily', title:weekly.title};
-  const read = windows => {
-    const report = {id:'example', provider:'claude', name:'Claude', limitsFetchedAt:now, limits:windows};
-    const card = A.parse(JSON.stringify(report), report.id, now, report.id);
-    const limits = A.warningLimits([{id:report.id, card}], now);
-    return Warnings.current({limits}, [], now);
-  };
-  const id = window => 'limit:' + JSON.stringify(['example', window.label, window.title]);
-  for (const windows of [[weekly, opus], [opus, weekly], [weekly, daily], [daily, weekly]]) {
-    const sharedTitle = windows[0].title === windows[1].title;
-    assert.deepEqual(read(windows).map(row => [row.id, row.subject, row.window, row.percent]),
-      windows.map(window => [id(window), 'Claude', (sharedTitle ? window.label : window.title) + ' limit', window.percent]));
-  }
-  assert.equal(read([weekly])[0].id, id(weekly));
-});
-
-test('a long window without a reset names the other window without showing a warning of its own', () => {
-  const report = {id:'example', provider:'claude', name:'Example', limitsFetchedAt:now, limits:[
-    {label:'Daily', percent:100, resetsAt:new Date(now + 3600000).toISOString()}, {label:'Weekly', percent:100}
-  ]};
-  const card = A.parse(JSON.stringify(report), report.id, now, report.id);
-  const limits = A.warningLimits([{id:report.id, card}], now);
-  assert.deepEqual(limits.map(limit => [limit.raw_label, limit.resets_at]), [['Daily', now + 3600000], ['Weekly', null]]);
-  assert.deepEqual(Warnings.current({limits}, [], now).map(row => [row.subject, row.window]), [['Claude Example', 'daily limit']]);
-});
-
-test('quota warnings show over-limit readings as full and omit missing readings', () => {
-  const at = new Date(2026, 0, 9, 15).getTime();
-  const resetsAt = new Date(2026, 0, 10, 8, 3).toISOString();
-  const read = reading => {
-    const report = {id:'example', provider:'claude', name:'Example', limitsFetchedAt:at,
-      limits:[{label:'Weekly', resetsAt, ...reading}]};
-    const card = A.parse(JSON.stringify(report), report.id, at, report.id);
-    return Warnings.current({limits:A.warningLimits([{id:report.id, card}], at)}, [], at);
-  };
-  const rows = read({percent:104});
-  assert.equal(rows.length, 1);
-  assert.equal(rows[0].percent, 100);
-  assert.equal(Warnings.line(rows[0], at).detail, 'It resets tomorrow 08:03.');
-  assert.equal(read({percent:100}).length, 1);
-  assert.deepEqual(read({}), []);
-});
 
 test('API credit validation is bounded, independent and allowlisted', () => {
   const clean = {pool:'claude-1', status:'ok', reading:creditReading};
@@ -582,7 +425,7 @@ test('known model names stay readable and every other model text keeps the filte
       assert.match(shown, /\[redacted\]/, name);
     }
   }
-  const context = vm.createContext({Qt:{include() {}}, forecast() {}, windowHours() {}, measuredHours() {}});
+  const context = vm.createContext({Qt:{include() {}}, forecast() {}});
   vm.runInContext(readFileSync(new URL('../lib/agents.js', import.meta.url), 'utf8'), context);
   for (const value of [undefined, null, 5, {}, ['gpt-6']]) assert.equal(context.modelName(value), '');
   // The filter for all other texts does not change.

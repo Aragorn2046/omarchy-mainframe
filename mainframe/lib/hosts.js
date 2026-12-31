@@ -49,7 +49,6 @@ function validAlias(alias) {
 function validOptions(host) {
   if (Object.prototype.hasOwnProperty.call(host, "os") && host.os !== "windows") return false;
   if (Object.prototype.hasOwnProperty.call(host, "pending") && typeof host.pending !== "boolean") return false;
-  if (Object.prototype.hasOwnProperty.call(host, "always_on") && typeof host.always_on !== "boolean") return false;
   if (Object.prototype.hasOwnProperty.call(host, "user") && (typeof host.user !== "string" || !USER.test(host.user) || /[\r\n\u2028\u2029]/.test(host.user))) return false;
   if (Object.prototype.hasOwnProperty.call(host, "port") && (typeof host.port !== "number" || !isFinite(host.port) || Math.floor(host.port) !== host.port || host.port < 1 || host.port > 65535)) return false;
   if (Object.prototype.hasOwnProperty.call(host, "identity") && (typeof host.identity !== "string" || !IDENTITY.test(host.identity) || /[\r\n\u2028\u2029]/.test(host.identity) || host.identity.split("/").indexOf("..") >= 0)) return false;
@@ -143,7 +142,7 @@ function parseHosts(text, missing) {
     }
     seen[ssh] = true;
     var host = { name: name, ssh: ssh };
-    ["os", "pending", "always_on", "user", "port", "identity", "agentCap", "agentAccounts"].forEach(function(key) {
+    ["os", "pending", "user", "port", "identity", "agentCap", "agentAccounts"].forEach(function(key) {
       if (Object.prototype.hasOwnProperty.call(item, key)) host[key] = item[key];
     });
     hosts.push(host);

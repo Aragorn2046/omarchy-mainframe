@@ -41,12 +41,6 @@ Rectangle {
     if (target < 0 || target >= items.length) return
     var x = items[index]; items[index] = items[target]; items[target] = x; save('hosts', {hosts:items})
   }
-  function setAlwaysOn(index, enabled) {
-    var configHosts = config.hosts
-    var items = configHosts.hosts.slice()
-    items[index] = Object.assign({}, items[index], {always_on:enabled})
-    save('hosts', Object.assign({}, configHosts, {hosts:items}))
-  }
   MouseArea { anchors.fill: parent; onClicked: root.close() }
   Rectangle {
     anchors.centerIn: parent; width: Math.min(parent.width - 32, 720); height: Math.min(parent.height - 32, 850)
@@ -61,37 +55,13 @@ Rectangle {
         Text { textFormat: Text.PlainText; text: 'MACHINES'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 15; font.bold: true }
         Repeater {
           model: root.config.hosts.hosts
-          delegate: ColumnLayout {
+          delegate: RowLayout {
             required property var modelData; required property int index
             Layout.fillWidth: true
-            spacing: 2
-            RowLayout {
-              Layout.fillWidth: true
-              Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: Agents.safeHelp(modelData.name) + '  ·  ' + Agents.safeHelp(modelData.ssh); color: root.ink; font.family: 'monospace'; font.pixelSize: 15; elide: Text.ElideRight }
-              ThemedButton { ink: root.ink; mutedInk: root.mutedInk; accent: root.accent; cardColor: root.cardColor; borderColor: root.borderColor; Layout.preferredWidth: 30; text: '↑'; onClicked: root.reorder(index, -1) }
-              ThemedButton { ink: root.ink; mutedInk: root.mutedInk; accent: root.accent; cardColor: root.cardColor; borderColor: root.borderColor; Layout.preferredWidth: 30; text: '↓'; onClicked: root.reorder(index, 1) }
-              ThemedButton { ink: root.ink; mutedInk: root.mutedInk; accent: root.accent; cardColor: root.cardColor; borderColor: root.borderColor; text: 'Remove'; onClicked: { var a = root.config.hosts.hosts.slice(); a.splice(index, 1); root.save('hosts', {hosts:a}) } }
-            }
-            RowLayout {
-              Layout.fillWidth: true
-              ThemedCheckBox {
-                objectName: 'host-always-on-' + modelData.ssh
-                ink: root.ink; mutedInk: root.mutedInk; accent: root.accent; cardColor: root.cardColor; borderColor: root.borderColor
-                text: 'Always on'; checked: modelData.always_on === true
-                Accessible.name: text + ' · ' + Agents.safeHelp(modelData.name)
-                Accessible.description: alwaysOnHelp.text
-                onClicked: {
-                  root.setAlwaysOn(index, checked)
-                  checked = Qt.binding(function() { return modelData.always_on === true })
-                }
-              }
-              Text {
-                id: alwaysOnHelp
-                Layout.fillWidth: true; Layout.minimumWidth: 0
-                textFormat: Text.PlainText; wrapMode: Text.Wrap
-                text: 'Warn when it does not answer'; color: root.mutedInk; font.family: 'monospace'; font.pixelSize: 12
-              }
-            }
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: Agents.safeHelp(modelData.name) + '  ·  ' + Agents.safeHelp(modelData.ssh); color: root.ink; font.family: 'monospace'; font.pixelSize: 15; elide: Text.ElideRight }
+            ThemedButton { ink: root.ink; mutedInk: root.mutedInk; accent: root.accent; cardColor: root.cardColor; borderColor: root.borderColor; Layout.preferredWidth: 30; text: '↑'; onClicked: root.reorder(index, -1) }
+            ThemedButton { ink: root.ink; mutedInk: root.mutedInk; accent: root.accent; cardColor: root.cardColor; borderColor: root.borderColor; Layout.preferredWidth: 30; text: '↓'; onClicked: root.reorder(index, 1) }
+            ThemedButton { ink: root.ink; mutedInk: root.mutedInk; accent: root.accent; cardColor: root.cardColor; borderColor: root.borderColor; text: 'Remove'; onClicked: { var a = root.config.hosts.hosts.slice(); a.splice(index, 1); root.save('hosts', {hosts:a}) } }
           }
         }
         RowLayout {

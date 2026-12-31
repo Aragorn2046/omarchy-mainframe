@@ -33,8 +33,6 @@ TestCase {
     view.accountActivity = AccountActivity.build([], [], Date.now())
     view.valueData = valueData(0, [])
     testCase.width = 900
-    testCase.height = 700
-    view.visible = true
   }
   function cleanup() {
     view.geminiClock = Date.now()
@@ -68,67 +66,6 @@ TestCase {
   }
   function agentCard(name) {
     return agentCards().find(function(card) { return card.modelData.name === name })
-  }
-  function revealRows() {
-    return Array.from({length:9}, function(_, i) {
-      return {id:'plan-' + i, usageId:'plan-' + i, name:'Plan ' + i, provider:'claude',
-        limits:[{label:'Weekly', percent:100}], foldedIds:i === 8 ? ['folded-report'] : []}
-    })
-  }
-  function fullyVisible(card) {
-    return card.y >= view.flick.contentY - 0.01 && card.y + card.height <= view.flick.contentY + view.flick.height + 0.01
-  }
-  function test_reveal_offscreen_and_after_columns_change() {
-    testCase.width = 360
-    testCase.height = 295
-    view.rows = revealRows()
-    tryVerify(function() { return view.checkLayout() === 0 && agentCards().length === 9 })
-    var card = agentCard('Plan 8')
-    var border = findChild(card, 'agents-reveal-border')
-    var snapshot = JSON.stringify(view.arrangement)
-    verify(!fullyVisible(card))
-    verify(view.hasCard('folded-report'))
-    verify(view.reveal('folded-report'))
-    tryVerify(function() { return fullyVisible(card) && border.visible })
-    compare(border.border.color, view.critical)
-    compare(border.opacity, 1)
-    verify(!findChild(agentCard('Plan 0'), 'agents-reveal-border').visible)
-    var previousTop = card.y
-    testCase.width = 867
-    tryVerify(function() { return card.y < previousTop && view.checkLayout() === 0 && fullyVisible(card) })
-    compare(JSON.stringify(view.arrangement), snapshot)
-  }
-  function test_reveal_visible_and_unknown() {
-    view.rows = revealRows()
-    tryVerify(function() { return view.checkLayout() === 0 && agentCards().length === 9 })
-    var card = agentCard('Plan 4')
-    verify(fullyVisible(card))
-    view.flick.contentY = 0
-    verify(view.reveal(card.ids[0]))
-    var border = findChild(card, 'agents-reveal-border')
-    tryCompare(border, 'opacity', 1)
-    compare(view.flick.contentY, 0)
-    verify(!view.hasCard('unknown'))
-    verify(!view.reveal('unknown'))
-    compare(border.opacity, 1)
-    compare(view.flick.contentY, 0)
-    wait(3000)
-    compare(border.opacity, 1)
-    tryCompare(border, 'visible', false, 2000)
-  }
-  function test_reveal_just_shown_and_taller_than_the_view() {
-    view.visible = false
-    var rows = revealRows()
-    rows[8].limits = Array.from({length:16}, function(_, i) { return {label:'Limit ' + i, percent:100} })
-    view.rows = rows
-    testCase.width = 412
-    testCase.height = 295
-    view.visible = true
-    verify(view.reveal('folded-report'))
-    var card = agentCard('Plan 8')
-    tryVerify(function() { return card.height > view.flick.height && card.y - view.flick.contentY === 8 })
-    verify(findChild(card, 'agents-reveal-border').visible)
-    tryVerify(function() { return view.checkLayout() === 0 })
   }
   function test_api_credits_attach_once_and_wrap_with_provider_fallback() {
     var now = Date.now(), oldReading = new Date(now - 90000000).toISOString()
