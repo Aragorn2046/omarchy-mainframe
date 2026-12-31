@@ -92,13 +92,10 @@ test('stale or unknown update times suppress forecasts', () => {
   assert.equal(parse(new Date(now - 7200001).toISOString()).limits[0].forecast, null);
   assert.equal(parse(undefined).limits[0].forecast, null);
 });
-test('forecast and measured hours filter and sort samples before applying the cap', () => {
+test('forecast ignores invalid, future, and unsorted samples before applying the cap', () => {
   const samples = Array.from({length:205}, (_, i) => [now/1000 - (204-i)*60, 20 + i/100]);
   const unordered = samples.slice().reverse().concat([[now/1000+1,100],[NaN,1],[Infinity,2],[0,NaN],[0,Infinity],[0,'2'],[0,-1],[0,101]]);
   assert.deepEqual(F.forecast(limit({history:unordered}), now), F.forecast(limit({history:samples.slice(-200)}), now));
-  assert.equal(F.measuredHours(limit({history:unordered}), now), 199 / 60);
-  assert.equal(F.measuredHours(limit({history:samples.slice(-1)}), now), 0);
-  assert.equal(F.measuredHours(limit({history:[]}), now), 0);
   for (const value of [NaN, Infinity, -Infinity, '40']) assert.equal(F.forecast(limit({percent:value}), now), null);
   assert.equal(F.forecast(limit(), Infinity), null);
 });

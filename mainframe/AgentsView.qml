@@ -50,10 +50,7 @@ Item {
   readonly property var hostRows: Agents.evenRows(reportingHosts.length, machineGrid.width, 160)
   readonly property string displayFamily: cyberStyle && cyberStyle.displayFont ? cyberStyle.fontFamily : 'monospace'
   property double geminiClock: Date.now()
-  onVisibleChanged: if (visible) {
-    geminiClock = Date.now()
-    if (revealedId) scheduleLayout()
-  }
+  onVisibleChanged: if (visible) geminiClock = Date.now()
   onApiCreditsChanged: geminiClock = Date.now()
   Timer {
     interval: 60000 - root.geminiClock % 60000; repeat: true
@@ -95,54 +92,6 @@ Item {
   property bool busy: false
   property string status: ''
   signal refresh()
-  property string revealedId: ''
-  property string revealedGeometry: ''
-  property real revealOpacity: 0
-  function revealIndex(id) {
-    return arranged.cards.findIndex(function(item) { return item.ids.indexOf(id) >= 0 })
-  }
-  function hasCard(id) { return revealIndex(id) >= 0 }
-  function reveal(id) {
-    if (!hasCard(id)) return false
-    revealHighlight.stop()
-    revealedId = id
-    revealedGeometry = ''
-    revealOpacity = 0
-    scheduleLayout()
-    return true
-  }
-  function positionRevealedCard() {
-    if (!revealedId || !visible || scrollView.height <= 0) return
-    var index = revealIndex(revealedId)
-    if (index < 0) {
-      revealHighlight.stop()
-      revealedId = ''
-      revealOpacity = 0
-      return
-    }
-    var card = cardRepeater.itemAt(index)
-    if (!card || card.height <= 0) return
-    var geometry = [card.y, card.height, scrollView.height, scrollView.contentHeight].join(':')
-    if (geometry === revealedGeometry) return
-    if (!revealedGeometry) {
-      scrollView.cancelFlick()
-      revealHighlight.start()
-    }
-    revealedGeometry = geometry
-    var top = card.y, bottom = top + card.height
-    var y = scrollView.contentY, height = scrollView.height
-    if (card.height > height) y = top - 8
-    else if (top < y) y = top
-    else if (bottom > y + height) y = bottom - height
-    scrollView.contentY = Math.max(0, Math.min(y, scrollView.contentHeight - height))
-  }
-  SequentialAnimation {
-    id: revealHighlight
-    PropertyAction { target: root; property: 'revealOpacity'; value: 1 }
-    PauseAnimation { duration: 4000 }
-    NumberAnimation { target: root; property: 'revealOpacity'; to: 0; duration: 350 }
-    onFinished: root.revealedId = ''
-  }
   function tapTargetAt(item, point) {
     if (scrollView.mapFromItem(item, point).y < 0) return false
     var target = scrollView.contentItem
@@ -189,7 +138,6 @@ Item {
       if (layer < 2) top = placeRows(cardRows[layer], cardRepeater, layer ? arranged.upperCount : 0, top)
     }
     valueCard.y = top
-    positionRevealedCard()
   }
   function checkLayout() {
     var failures = 0
@@ -289,8 +237,6 @@ Item {
       id: scrollView
       Layout.fillWidth: true; Layout.fillHeight: true; clip: true
       contentWidth: width; contentHeight: sections.y + sections.height
-      onHeightChanged: if (root.revealedId) root.scheduleLayout()
-      onContentHeightChanged: if (root.revealedId) root.scheduleLayout()
       Item {
         id: sections; width: scrollView.width; height: valueCard.y + valueCard.height + (root.hiddenItems.length ? hiddenLine.height + 10 : 0)
         Rectangle {
@@ -392,7 +338,6 @@ Item {
             onContentHeightChanged: root.scheduleLayout()
             Text { id: heading; objectName: 'agents-provider-heading'; visible: card.showHeading; y: -height - 10; width: parent.width; text: root.cyberStyle && root.cyberStyle.hudFrames ? (card.entry.subtitle || '').toUpperCase() : (card.entry.subtitle || ''); textFormat: Text.PlainText; color: root.mutedInk; font.family: root.displayFamily; font.pixelSize: 12; elide: Text.ElideRight; onImplicitHeightChanged: root.scheduleLayout() }
             Rectangle {
-              id: cardBody
               objectName: 'agents-card-body'
               anchors.fill: parent; clip: true
               radius: root.cyberStyle && root.cyberStyle.hudFrames ? 0 : 10; color: root.cardColor; border.width: root.cyberStyle && root.cyberStyle.hudFrames ? 0 : 1; border.color: root.borderColor
@@ -599,13 +544,6 @@ Item {
                   }
                 }
               }
-            }
-            Rectangle {
-              objectName: 'agents-reveal-border'
-              anchors.fill: parent; radius: cardBody.radius; color: 'transparent'
-              border.width: 2; border.color: root.critical
-              opacity: root.revealOpacity
-              visible: opacity > 0 && card.ids.indexOf(root.revealedId) >= 0
             }
           }
         }

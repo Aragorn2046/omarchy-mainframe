@@ -295,11 +295,7 @@ Mainframe is a community project: issues, fixes, hardware support and design ide
 
 Overview has Systems and Agents views. Systems shows CPU, memory, and every reported drive for each machine. Select a machine card to open its dashboard, or choose `Storage ›` on the local card for the detailed local storage scan. Collectors run independently for all machines while Overview is open.
 
-**Needs attention** appears above both views. Turn on **Always on** in Settings to flag a remote machine after 15 minutes of checks without an answer. Drives of at least 64 GB appear below 50 GB free and stay until 60 GB free while the machine reports them. A fresh quota from a visible Agents card appears for an open window of at least 24 hours when it is full, or when it is at least 50% used and on pace to run out at least 12 hours early. A forecast warning needs at least 12 hours between recorded readings. The forecast threshold drops to 6 hours while that warning is shown. The strip shows up to 20 warnings and starts fresh each run.
-
-Machine warnings show **No answer since** and the time. Drive warnings say the machine **is low on disk space** and show the free space on the affected drive. Quota warnings round the percentage used down to a whole number.
-
-Select a warning to open the machine, its Storage page, or the matching Agents usage card. The usage card is highlighted for four seconds. Four warnings appear first. Use **and n more** to show the rest.
+**Needs attention** appears above both views. Turn on **Always on** in Settings to flag a remote machine after 15 minutes of checks without an answer. Drives of at least 64 GB appear below 50 GB free and stay until 60 GB free while the machine reports them. A fresh quota from a visible Agents card appears for an open window of at least 24 hours when it is full, or when it is at least 50% used and on pace to run out at least 12 hours early. The forecast threshold drops to 6 hours while that warning is shown. The strip shows up to 20 warnings and starts fresh each run.
 
 ## Agents and AI subscriptions
 

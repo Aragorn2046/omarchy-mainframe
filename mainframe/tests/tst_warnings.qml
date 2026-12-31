@@ -11,8 +11,6 @@ TestCase {
   when: windowShown
   readonly property double stamp: new Date(2026, 0, 9, 14, 20).getTime()
   property bool capHeight: false
-  property bool parentDragEnabled: false
-  property int parentDrags: 0
 
   ColumnLayout {
     id: layout
@@ -25,17 +23,10 @@ TestCase {
       Layout.fillWidth: true
       Layout.maximumHeight: test.capHeight ? Math.floor(layout.height * 0.6) : Infinity
       now: test.stamp
-      ink: "#eeeeee"; mutedInk: "#888888"; critical: "#ff6666"; accent: "#7799ff"; cardColor: "#202020"
+      ink: "#eeeeee"; mutedInk: "#888888"; critical: "#ff6666"; cardColor: "#202020"
     }
     Rectangle { id: following; implicitHeight: 12; Layout.fillWidth: true; Layout.fillHeight: test.capHeight }
-    DragHandler {
-      enabled: test.parentDragEnabled
-      target: null
-      onActiveChanged: if (active) test.parentDrags++
-    }
   }
-
-  SignalSpy { id: opened; target: strip; signalName: "opened" }
 
   function warning(subject, index) {
     return {id:"host:" + index, kind:"host", subject:subject, since:stamp}
@@ -45,12 +36,7 @@ TestCase {
     layout.width = 360
     strip.warnings = []
     strip.toggleHeight = 0
-    strip.driveOpenText = ""
     capHeight = false
-    parentDragEnabled = false
-    parentDrags = 0
-    tryCompare(following, "y", 20)
-    opened.clear()
   }
 
   function test_empty_has_no_space() {
@@ -63,19 +49,13 @@ TestCase {
   function test_one_line_and_accessible_name() {
     strip.warnings = [warning("Acorn", 1)]
     tryCompare(strip, "visible", true)
-    tryVerify(function() { return following.y > 20 })
+    verify(following.y > 20)
     compare(findChild(strip, "warnings-heading").text, "Needs attention · 1")
     var line = findChild(strip, "warnings-rows").itemAt(0)
-    compare(line.Accessible.role, Accessible.Button)
-    compare(line.Accessible.name, "Acorn does not answer. No answer since today 14:20. This machine should always be on.")
-    verify(findChild(line, "warning-title").font.bold)
-    compare(findChild(line, "warning-title").color, strip.ink)
-    compare(findChild(line, "warning-detail").color, strip.mutedInk)
-    compare(findChild(line, "warning-action").color, strip.accent)
+    compare(line.Accessible.name, "Acorn does not answer, since 14:20")
+    verify(findChild(line, "warning-subject").font.bold)
+    verify(findChild(line, "warning-since").visible)
     verify(!findChild(strip, "warnings-toggle").visible)
-    line.Accessible.pressAction()
-    compare(opened.count, 1)
-    compare(opened.signalArguments[0][0], strip.warnings[0])
   }
 
   function test_expand_and_collapse() {
@@ -98,45 +78,19 @@ TestCase {
     tryCompare(rows, "count", 4)
   }
 
-  function test_warning_list_changes_during_click_data() {
-    return [
-      {tag:"reordered", pressed:0, updated:[warning("Birch", 2), warning("Acorn updated", 1)], opens:1, target:1},
-      {tag:"replaced", pressed:0, updated:[warning("Cedar", 3), warning("Birch", 2)], opens:0},
-      {tag:"shrank", pressed:1, updated:[warning("Birch", 2)], opens:1, target:0}
-    ]
-  }
-
-  function test_warning_list_changes_during_click(data) {
-    strip.warnings = [warning("Acorn", 1), warning("Birch", 2)]
-    var rows = findChild(strip, "warnings-rows")
-    tryCompare(rows, "count", 2)
-    tryVerify(function() { return following.y > 20 })
-    verify(waitForPolish(layout))
-    var at = rows.itemAt(data.pressed).mapToItem(strip, 8, 8)
-    mousePress(strip, at.x, at.y)
-    strip.warnings = data.updated
-    tryCompare(rows, "count", data.updated.length)
-    verify(waitForPolish(layout))
-    mouseRelease(strip, at.x, at.y)
-    compare(opened.count, data.opens)
-    if (data.opens) compare(opened.signalArguments[0][0], data.updated[data.target])
-  }
-
-  function test_action_labels() {
-    layout.width = 520
+  function test_non_machine_lines_have_no_since() {
     strip.warnings = [
       {kind:"disk", subject:"Acorn", since:stamp, drive:"/", free:41e9},
-      {kind:"limit", subject:"Example", window:"weekly limit", percent:75, full_at:null, resets_at:stamp},
-      warning("Acorn", 1)
+      {kind:"limit", subject:"Example", since:stamp, percent:75, full_at:null}
     ]
     var rows = findChild(strip, "warnings-rows")
-    tryCompare(strip, "width", 520)
-    var driveAction = findChild(rows.itemAt(0), "warning-action")
-    compare(driveAction.text, "Open machine ›")
-    strip.driveOpenText = "Open storage"
-    compare(driveAction.text, "Open storage ›")
-    compare(findChild(rows.itemAt(1), "warning-action").text, "Show usage ›")
-    compare(findChild(rows.itemAt(2), "warning-action").text, "Open machine ›")
+    compare(rows.itemAt(0).Accessible.name, "Acorn 41 GB free on /")
+    compare(rows.itemAt(1).Accessible.name, "Example needs attention")
+    for (var i = 0; i < rows.count; i++) {
+      var since = findChild(rows.itemAt(i), "warning-since")
+      compare(since.text, "")
+      verify(!since.visible)
+    }
   }
 
   function test_width_data() {
@@ -145,43 +99,35 @@ TestCase {
   }
 
   function verifyLineLayout(row) {
-    var title = findChild(row, "warning-title")
-    var detail = findChild(row, "warning-detail")
+    var subject = findChild(row, "warning-subject")
     var action = findChild(row, "warning-action")
-    for (var item of [title, detail, action]) {
-      var origin = item.mapToItem(row, 0, 0)
+    var since = findChild(row, "warning-since")
+    for (var item of [subject, action, since]) {
       compare(item.truncated, false, item.objectName)
+      if (!item.visible) continue
       verify(item.paintedWidth <= item.width + 1, item.objectName + " exceeds its width")
       verify(item.paintedHeight <= item.height + 1, item.objectName + " exceeds its height")
-      verify(origin.x >= 0 && origin.x + item.width <= row.width, item.objectName + " exceeds line width")
-      verify(origin.y >= 0 && origin.y + item.height <= row.height, item.objectName + " exceeds line height")
+      verify(item.x + item.width <= row.width, item.objectName + " exceeds line width")
+      verify(item.y + item.height <= row.height, item.objectName + " exceeds line height")
     }
-    verify(title.y + title.height <= detail.y, "title overlaps detail")
-    verify(title.mapToItem(row, title.width, 0).x < action.x, "title overlaps action")
-    verify(detail.mapToItem(row, detail.width, 0).x < action.x, "detail overlaps action")
-    fuzzyCompare(action.y + action.height / 2, row.height / 2, 1)
+    verify(subject.x + subject.width <= action.x || subject.y + subject.height <= action.y,
+      "subject overlaps action")
+    if (since.visible) {
+      verify(subject.x + subject.width <= since.x, "subject overlaps since")
+      verify(action.x + action.width <= since.x, "action overlaps since")
+    }
   }
 
   function test_width(data) {
     layout.width = data.width
-    strip.toggleHeight = data.width < 600 ? 44 : 0
-    strip.driveOpenText = "Open storage"
     strip.warnings = [{id:"disk:example", kind:"disk", subject:"Example machine", since:stamp,
-      drive:"/data/" + "maps".repeat(10), free:41e9}, warning("Acorn", 2)]
+      drive:"/data/" + "maps".repeat(10), free:41e9}]
     var row = findChild(strip, "warnings-rows").itemAt(0)
-    var detail = findChild(row, "warning-detail")
+    var text = findChild(row, "warning-action"), since = findChild(row, "warning-since")
     tryCompare(strip, "width", data.width)
-    compare(findChild(row, "warning-action").text, data.width < 520 ? "›" : "Open storage ›")
-    verify(row.height >= strip.toggleHeight)
+    tryCompare(since, "visible", false)
     verifyLineLayout(row)
-    compare(detail.lineCount > 1, data.wrap)
-
-    tryCompare(findChild(strip, "warnings-scroll"), "contentY", 0)
-    verify(waitForPolish(layout))
-    compare(opened.count, 0)
-    mouseClick(row, 8, 8)
-    compare(opened.count, 1, JSON.stringify(opened.signalArguments))
-    compare(opened.signalArguments[0][0], strip.warnings[0])
+    compare(text.lineCount > 1, data.wrap)
   }
 
   function test_long_plain_text_data() {
@@ -194,11 +140,14 @@ TestCase {
     strip.warnings = [warning(subject, 0), warning("Example machine " + "name".repeat(12), 1)]
     var rows = findChild(strip, "warnings-rows")
     var row = rows.itemAt(0), second = rows.itemAt(1)
-    var title = findChild(row, "warning-title")
+    var name = findChild(row, "warning-subject"), action = findChild(row, "warning-action")
     tryCompare(row, "width", data.width - 2 * strip.inset)
-    verify(title.lineCount > 1)
-    compare(title.text, subject + " does not answer")
-    compare(title.textFormat, Text.PlainText)
+    verify(name.lineCount > 1)
+    compare(name.text, subject)
+    compare(name.textFormat, Text.PlainText)
+    verify(!findChild(row, "warning-since").visible)
+    compare(action.y, name.height)
+    compare(findChild(second, "warning-since").visible, !data.wrap)
     verifyLineLayout(row)
     verifyLineLayout(second)
   }
@@ -217,9 +166,8 @@ TestCase {
     verify(scroller.contentHeight > scroller.height)
     var pageY = following.y, pageHeight = following.height
     verify(pageHeight > 0)
-    mouseDrag(rows.itemAt(0), 30, 70, 0, -65)
+    scroller.flick(0, -1200)
     tryVerify(function() { return scroller.contentY > 0 })
-    compare(opened.count, 0)
     scroller.cancelFlick()
     for (var i = 0; i < rows.count; i++) {
       var row = rows.itemAt(i)
@@ -230,15 +178,5 @@ TestCase {
       compare(following.height, pageHeight)
     }
     verify(scroller.atYEnd)
-  }
-
-  function test_parent_can_take_a_drag_from_a_warning() {
-    strip.warnings = [warning("Acorn", 1)]
-    parentDragEnabled = true
-    var row = findChild(strip, "warnings-rows").itemAt(0)
-    tryVerify(function() { return following.y > 20 })
-    mouseDrag(row, 30, 10, 100, 0)
-    compare(parentDrags, 1)
-    compare(opened.count, 0)
   }
 }

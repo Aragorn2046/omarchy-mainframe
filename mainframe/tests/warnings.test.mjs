@@ -13,20 +13,20 @@ const now = new Date(2026, 0, 9, 15).getTime();
 const since = new Date(2026, 0, 9, 14, 20).getTime();
 const machine = {id:'acorn', name:'Acorn', silent_since:since, watched_since:now - silence, drives:null};
 const drive = {label:'/', total:64 * gb, free:50 * gb - 1};
-const daily = {account:'example', card:'example-card', name:'Example', raw_label:'24h', label:'Daily', window_hours:24,
+const daily = {account:'example', name:'Example', raw_label:'24h', label:'Daily', window_hours:24,
   percent:50, resets_at:now + 24 * hour, full_at:now + 12 * hour, fresh:true};
 
 test('machines appear after 15 minutes of watching and show when silence started', () => {
   for (const [offset, count] of [[-1, 0], [0, 1], [1, 1]]) {
     const rows = Warnings.current({hosts:[machine]}, [], now + offset);
-    assert.deepEqual(rows, count ? [{id:'host:acorn', kind:'host', host:'acorn', subject:'Acorn', since}] : []);
+    assert.deepEqual(rows, count ? [{id:'host:acorn', kind:'host', subject:'Acorn', since}] : []);
   }
 });
 
 test('drives qualify below 50 GB and clear at 60 GB or when the machine stops reporting', () => {
   const read = (drives, shown = []) => Warnings.current({hosts:[{...machine, watched_since:null, drives}]}, shown, now);
   const first = read([drive]);
-  assert.deepEqual(first, [{id:'disk:acorn:/', kind:'disk', host:'acorn', subject:'Acorn', drive:'/', free:49 * gb}]);
+  assert.deepEqual(first, [{id:'disk:acorn:/', kind:'disk', subject:'Acorn', drive:'/', free:49 * gb}]);
   assert.deepEqual(read([{...drive, free:drive.free - 2}], first), first);
   for (const [total, count] of [[64 * gb - 1, 0], [64 * gb, 1], [64 * gb + 1, 1]]) {
     assert.equal(read([{...drive, total}], first).length, count);
@@ -42,15 +42,15 @@ test('drives qualify below 50 GB and clear at 60 GB or when the machine stops re
 
 test('subscriptions use fresh open windows of at least 24 hours and at least 50 percent', () => {
   const read = (changes, time = now) => Warnings.current({limits:[{...daily, ...changes}]}, [], time);
-  assert.deepEqual(read({}), [{id:'limit:["example","24h","Daily"]', kind:'limit', account:'example-card',
-    subject:'Example', window:'daily limit', full_at:daily.full_at, resets_at:daily.resets_at, percent:50}]);
+  assert.deepEqual(read({}), [{id:'limit:["example","24h","Daily"]', kind:'limit', subject:'Example',
+    full_at:daily.full_at, resets_at:daily.resets_at, percent:50}]);
   for (const [window_hours, count] of [[23.999, 0], [24, 1], [24.001, 1]]) {
     assert.equal(read({window_hours}).length, count);
   }
   for (const [percent, count] of [[49.999, 0], [50, 1], [50.001, 1]]) {
     assert.equal(read({percent}).length, count);
   }
-  for (const [percent, count] of [[99.999, 0], [100, 1], [100.001, 1]]) {
+  for (const [percent, count] of [[99.999, 0], [100, 1], [100.001, 0]]) {
     assert.equal(read({percent, full_at:null}).length, count);
   }
   for (const [offset, count] of [[-1, 1], [0, 0], [1, 0]]) {
@@ -114,34 +114,13 @@ test('rows follow input order within each kind and stop at 20', () => {
   assert.deepEqual(Warnings.current(input, shown, now), shown);
 });
 
-test('all limit rows keep the subscription name and give the window its own label', () => {
+test('only long windows on the same account make the subject include a window label', () => {
   const weekly = {...daily, name:'Other', raw_label:'7d', label:'Weekly', window_hours:168};
-  const wording = limits => Warnings.current({limits:freeze(limits)}, [], now).map(row => [row.subject, row.window]);
-  assert.deepEqual(wording([daily, {...daily, label:'Session', window_hours:5}]), [['Example', 'daily limit']]);
-  assert.deepEqual(wording([daily, weekly]), [['Example', 'daily limit'], ['Other', 'weekly limit']]);
-  const sameText = {...weekly, label:'Daily (7-day)'};
-  assert.deepEqual(wording([daily, sameText]), [['Example', 'Daily limit'], ['Other', 'Daily (7-day) limit']]);
-  assert.deepEqual(wording([daily, {...sameText, fresh:false}]), [['Example', 'Daily limit']]);
-  assert.deepEqual(wording([daily, {...sameText, account:'other'}]), [['Example', 'daily limit'], ['Other', 'daily limit']]);
-  assert.deepEqual(wording([daily, {...sameText, window_hours:5}]), [['Example', 'daily limit']]);
-});
-
-test('colliding short labels keep their qualifiers and use raw labels only if their full labels match', () => {
-  const opus = {...daily, raw_label:'7d quota', label:'Weekly (Opus)', window_hours:168};
-  const other = {...opus, raw_label:'7d'};
-  const read = limits => Warnings.current({limits}, [], now).map(row => row.window);
-  assert.deepEqual(read([opus, {...other, label:'Weekly (General)'}]), ['Weekly (Opus) limit', 'Weekly (General) limit']);
-  assert.deepEqual(read([{...other, label:'Weekly (General)'}, opus]), ['Weekly (General) limit', 'Weekly (Opus) limit']);
-  assert.deepEqual(read([opus, other]), ['7d quota', '7d limit']);
-});
-
-test('window text trims a trailing qualifier and adds a limit suffix when needed', () => {
-  for (const [label, expected] of [
-    ['Weekly (7-day)', 'weekly limit'], ['Daily', 'daily limit'], [' Monthly ', 'monthly limit'],
-    ['Fable Weekly', 'Fable Weekly limit'], ['Model (preview) Weekly', 'Model (preview) Weekly limit'],
-    ['Daily quota [24h]', 'Daily quota'], ['Spending Limit', 'Spending Limit'],
-    ['Monthly credits', 'Monthly credits'], ['Weekly usage (7-day)', 'Weekly usage']
-  ]) assert.equal(Warnings.windowText(label), expected, label);
+  const subjects = limits => Warnings.current({limits:freeze(limits)}, [], now).map(row => row.subject);
+  assert.deepEqual(subjects([daily, {...daily, label:'Session', window_hours:5}]), ['Example']);
+  assert.deepEqual(subjects([daily, {...weekly, fresh:false}]), ['Example · Daily']);
+  assert.deepEqual(subjects([daily, weekly]), ['Example · Daily', 'Other · Weekly']);
+  assert.deepEqual(subjects([daily, {...weekly, account:'other', name:daily.name}]), ['Example', 'Example']);
 });
 
 test('colons in quota identities do not share warning hysteresis', () => {
@@ -153,29 +132,22 @@ test('colons in quota identities do not share warning hysteresis', () => {
   assert.deepEqual(read([{...second, full_at:daily.full_at + hour}], read([first])), []);
 });
 
-test('each warning explains the problem and names its action', () => {
+test('only machine lines show since, including when another caller supplies it', () => {
   const full = new Date(2026, 0, 11, 8, 3).getTime();
-  const limit = {kind:'limit', subject:'Example', window:'weekly limit', full_at:full, resets_at:full + 78 * hour, percent:81.5};
-  assert.deepEqual(Warnings.line({kind:'host', subject:'Acorn', since}, now), {
-    title:'Acorn does not answer', detail:'No answer since today 14:20. This machine should always be on.', open:'Open machine'
-  });
-  assert.deepEqual(Warnings.line({kind:'disk', subject:'Acorn', drive:'/', free:41.9 * gb}, now), {
-    title:'Acorn is low on disk space', detail:'41 GB free on /.', open:'Open machine'
-  });
-  for (const [hours, duration] of [[1, '1 hour'], [47.9, '47 hours'], [48, '2 days'], [78, '3 days']]) {
-    assert.deepEqual(Warnings.line({...limit, resets_at:full + hours * hour}, now), {
-      title:'Example: weekly limit runs out early',
-      detail:'81% used. At this pace it is full Sun 08:03, ' + duration + ' before it resets.', open:'Show usage'
-    });
-  }
+  const limit = {kind:'limit', since, full_at:full, resets_at:full + 78 * hour, percent:81};
+  assert.deepEqual(Warnings.line({kind:'host', since}, now), {text:'does not answer', since:'since 14:20'});
+  assert.deepEqual(Warnings.line({kind:'disk', since, drive:'/', free:41.9 * gb}, now),
+    {text:'41 GB free on /', since:''});
+  assert.deepEqual(Warnings.line(limit, now), {text:'runs out Sun 08:03, 3 days before its reset', since:''});
+  assert.equal(Warnings.line({...limit, resets_at:full + 47.9 * hour}, now).text,
+    'runs out Sun 08:03, 47 hours before its reset');
   assert.deepEqual(Warnings.line({...limit, percent:100, full_at:null, resets_at:full}, now),
-    {title:'Example: weekly limit is used up', detail:'It resets Sun 08:03.', open:'Show usage'});
-  assert.deepEqual(Warnings.line({...limit, full_at:null, resets_at:now + hour}, now),
-    {title:'Example: weekly limit runs out early', detail:'81% used. It resets today 16:00.', open:'Show usage'});
+    {text:'is full until Sun 08:03', since:''});
+  assert.deepEqual(Warnings.line({...limit, full_at:null}, now), {text:'needs attention', since:''});
 });
 
 const shell = readFileSync(new URL('../shell.qml', import.meta.url), 'utf8');
-const pageFunctions = ['warningDrives', 'warningHostId', 'openWarning', 'evaluateWarnings', 'applyHostsText', 'copyMap'].map(name =>
+const pageFunctions = ['warningDrives', 'warningHostId', 'evaluateWarnings', 'applyHostsText', 'copyMap'].map(name =>
   shell.match(new RegExp('  function ' + name + '\\([^]*?\\n  \\}'))[0]).join('\n');
 const acorn = {ssh:'acorn', name:'Acorn', always_on:true};
 
@@ -209,7 +181,7 @@ test('the page waits 15 minutes, omits silent drives, and clears the watch when 
   context.remoteBuckets.acorn = {generation:session.generation, view:{filesystems:[{mount:'/', total:64 * gb, used:24 * gb}]}};
   assert.deepEqual(page.watch(now, now + silence - 1), []);
   const rows = page.read(now + silence);
-  assert.deepEqual(rows, [{id:'host:' + key, kind:'host', host:key, subject:'Acorn', since}]);
+  assert.deepEqual(rows, [{id:'host:' + key, kind:'host', subject:'Acorn', since}]);
   assert.equal(page.read(now + silence + 1), rows);
   session.lastGood = now + silence + 2;
   session.phase = 'connected';
@@ -258,7 +230,7 @@ test('a clock rewind past the last answer clamps silence without treating the ol
   page.read(rewound);
   assert.equal(context.hostWarningWatches[key].silent, rewound);
   assert.deepEqual(page.watch(since, rewound + silence),
-    [{id:'host:' + key, kind:'host', host:key, subject:'Acorn', since:rewound}]);
+    [{id:'host:' + key, kind:'host', subject:'Acorn', since:rewound}]);
   session.lastGood = rewound + silence + 1;
   assert.deepEqual(page.read(session.lastGood), []);
   assert.equal(context.hostWarningWatches[key].watched, session.lastGood);
@@ -305,43 +277,4 @@ test('an unreadable machine list clears remote warnings and keeps current local 
   assert.deepEqual(Object.keys(context.hostWarningWatches), []);
   page.update();
   assert.deepEqual(page.read(context.lastLineMs + 1).map(row => row.id), ['disk:local:/']);
-});
-
-test('the strip opens usage, the matching machine, and local or remote storage', () => {
-  const {context, key, update} = warningPage();
-  const source = shell.match(/WarningStrip\s*\{[^]*?onOpened: function\(warning\) \{ (.*?) \}/);
-  assert.ok(source);
-  const open = new Function('shell', 'warning', source[1]);
-  const calls = [];
-  context.overviewView = 'systems';
-  context.setOverviewView = value => { context.overviewView = value; calls.push(value); };
-  context.agentsView.hasCard = account => context.agentsView.arranged.cards.some(card => card.id === account);
-  context.agentsView.reveal = account => calls.push(account);
-  context.selectTab = index => calls.push(index);
-  context.showStorage = () => calls.push('storage');
-
-  const limit = Warnings.current({limits:[daily]}, [], now)[0];
-  open(context, limit);
-  assert.equal(context.overviewView, 'systems');
-  assert.deepEqual(calls, []);
-  context.agentsView.arranged.cards = [{id:daily.card}];
-  open(context, limit);
-  assert.deepEqual(calls.splice(0), ['agents', daily.card]);
-  open(context, limit);
-  assert.deepEqual(calls.splice(0), [daily.card]);
-
-  const local = Warnings.current({hosts:[{id:'local', drives:[drive]}]}, [], now)[0];
-  const [unreachable, disk] = Warnings.current({hosts:[{...machine, id:key, drives:[{...drive, label:'/:data'}]}]}, [], now);
-  update([{ssh:'birch', name:'Acorn'}, acorn]);
-  open(context, unreachable);
-  assert.deepEqual(calls.splice(0), [3]);
-  open(context, disk);
-  assert.deepEqual(calls.splice(0), [3, 'storage']);
-  open(context, local);
-  assert.deepEqual(calls.splice(0), ['storage']);
-
-  update([{ssh:'birch', name:'Acorn'}]);
-  open(context, unreachable);
-  open(context, disk);
-  assert.deepEqual(calls, []);
 });

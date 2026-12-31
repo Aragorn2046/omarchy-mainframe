@@ -631,25 +631,6 @@ ShellRoot {
     return "ssh:" + JSON.stringify([host.ssh, host.user || "", host.port || 0])
   }
 
-  function openWarning(warning) {
-    if (quitting) return
-    if (warning.kind === "limit") {
-      if (!agentsView.hasCard(warning.account)) return
-      if (overviewView !== "agents") setOverviewView("agents")
-      agentsView.reveal(warning.account)
-      return
-    }
-    if (warning.host === "local") {
-      if (warning.kind === "disk") showStorage()
-      else selectTab(1)
-      return
-    }
-    var index = fleet.hosts.findIndex(function(host) { return warningHostId(host) === warning.host })
-    if (index < 0) return
-    selectTab(index + 2)
-    if (warning.kind === "disk") showStorage()
-  }
-
   function evaluateWarnings() {
     if (quitting) return
     var now = Date.now(), watches = {}
@@ -2359,11 +2340,8 @@ ShellRoot {
         visible: shell.page === "overview" && !shell.storageOpen && warnings.length > 0
         warnings: shell.warningRows
         now: shell.fleetAccountClock
-        ink: shell.themeFg; mutedInk: shell.themeLabel; accent: shell.themeAccent
+        ink: shell.themeFg; mutedInk: shell.themeLabel
         critical: shell.sensorColor; cardColor: shell.themeCard
-        toggleHeight: width < 600 ? 44 : 0
-        driveOpenText: "Open storage"
-        onOpened: function(warning) { shell.openWarning(warning) }
       }
       OverviewView {
         cyberStyle: cyberAppearance
