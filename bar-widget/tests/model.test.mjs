@@ -312,7 +312,7 @@ test("discoverPaths handles a missing tree and a real layout", () => {
   assert.equal(throwing.gpu, null);
   assert.equal(throwing.tempPath, "");
 
-  const uuid = "9e534f03-4978-4aff-94c6-1090b31ed604";
+  const uuid = "12345678-1234-1234-1234-123456789abc";
   const map = {
     "/sys/class/hwmon/hwmon1/name": "k10temp\n",
     "/sys/class/hwmon/hwmon1/temp1_label": "Tctl\n",
