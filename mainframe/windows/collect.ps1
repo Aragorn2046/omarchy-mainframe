@@ -160,7 +160,7 @@ function Find-SshAncestor {
             $process = [Diagnostics.Process]::GetProcessById($parentId)
             $ticks = $process.StartTime.ToUniversalTime().Ticks
             if ($ticks -gt $childTicks) { return 'gone' }
-            if ($byId[$parentId] -imatch '\Asshd(?:-session)?(?:#[0-9]+)?\z') {
+            if ($byId[$parentId] -imatch '\Asshd(?:-session)?(?:[#_][0-9]+)?\z') {
                 $script:sshdStartTicks = $ticks - ($ticks % 10000L)
                 $script:sshdPid = $parentId
                 return 'found'

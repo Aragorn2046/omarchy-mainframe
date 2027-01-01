@@ -215,9 +215,15 @@ class WindowsScriptTests(unittest.TestCase):
                 self.assertRegex(line, r"-OperationTimeoutSec\s+(?:2|5)\b")
         ancestor = function_body(self.collect, "Find-SshAncestor")
         for token in ("Read-Category 'Process'", "$data['ID Process']", "$data['Creating Process ID']",
-                      "while ($true)", r"-imatch '\Asshd(?:-session)?(?:#[0-9]+)?\z'",
+                      "while ($true)",
                       "[Diagnostics.Process]::GetProcessById($parentId)", "$process.StartTime"):
             self.assertIn(token, ancestor)
+        pattern = re.search(r"-imatch '([^']+)'", ancestor)[1]
+        name_check = re.compile(pattern.replace(r"\z", r"\Z"), re.IGNORECASE)
+        for name in ("sshd", "SSHD-session", "sshd#1", "sshd_1234", "sshd-session#2", "sshd-session_5678"):
+            self.assertRegex(name, name_check)
+        for name in ("notsshd", "sshd_", "sshd_abc", "sshd_123#4", "sshd_1234\n"):
+            self.assertNotRegex(name, name_check)
         check = function_body(self.collect, "Test-SshSession")
         self.assertIn("[Diagnostics.Process]::GetProcessById($sshdPid)", check)
         self.assertIn("$process.StartTime", check)

@@ -6712,6 +6712,10 @@ class _SharedStdoutStalled(TimeoutError):
     pass
 
 
+class _SharedReaderSilent(Exception):
+    pass
+
+
 def _shared_write(data, deadline=None):
     if deadline is None:
         deadline = time.monotonic() + _SHARED_STDOUT_STALL_MS / 1000
@@ -6745,7 +6749,7 @@ def _shared_save(path, line):
 
 def _shared_config_marker(path):
     info = os.stat(path)
-    return info.st_dev, info.st_ino, info.st_mtime_ns
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns
 
 
 def _shared_holder(alias, snapshot, poller):
@@ -6777,8 +6781,7 @@ def _shared_holder(alias, snapshot, poller):
                     return 0
                 now = time.monotonic()
                 if now >= silent_at:
-                    print("shared reader is silent", file=sys.stderr)
-                    return 1
+                    raise _SharedReaderSilent
                 if now >= next_check:
                     next_check = now + _SHARED_CONFIG_CHECK_S
                     try:
@@ -6851,8 +6854,7 @@ def _shared_follow(alias, snapshot, lock, started):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 if now >= silent_at:
-                    print("shared reader is silent", file=sys.stderr)
-                    return 1
+                    raise _SharedReaderSilent
             else:
                 return _shared_holder(alias, snapshot, poller)
         try:
@@ -6891,6 +6893,9 @@ def serve_shared(alias):
             return _shared_follow(alias, stem + ".jsonl", lock, started)
     except (BrokenPipeError, _SharedStdoutStalled):
         return 0
+    except _SharedReaderSilent:
+        print("shared reader is silent", file=sys.stderr)
+        return 1
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as exc:
         print("mainframe shared: %s" % exc, file=sys.stderr)
         return 1

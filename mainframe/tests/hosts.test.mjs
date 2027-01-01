@@ -556,26 +556,31 @@ test("ten hub outages during unfinished shared attempts respect the retry pause"
   }
 });
 
-test("both shared routes return within 11 minutes after Windows has been off for 12 hours", () => {
+test("both shared routes return within 11 minutes at every wake phase after a 12-hour outage", (t) => {
   for (const share of [false, true]) {
-    const fleet = viaFleet(false, share);
-    const awake = 1000 + 12 * 60 * 60 * 1000;
-    let restoredAt;
-    for (let now = 1000; now <= awake + 660000; now += 1000) {
-      H.tick(fleet, now);
-      const job = atlasJob(fleet);
-      if (!job) continue;
-      if (job.shared) startShared(fleet, now);
-      if (now < awake) H.noteExit(fleet, "atlas", job.generation, 255, "offline", now);
-      else {
-        atlasSample(fleet, now);
+    let worst = 0;
+    for (let offset = 0; offset < 600000; offset += 20000) {
+      const fleet = viaFleet(false, share);
+      const awake = 1000 + 12 * 60 * 60 * 1000 + offset;
+      let restoredAt;
+      for (let now = 1000; now <= awake + 660000; now += 10000) {
+        H.tick(fleet, now);
+        const job = atlasJob(fleet);
+        if (!job) continue;
         if (job.shared) {
+          if (!fleet.sessions.atlas.shared.attempt) startShared(fleet, now);
+          if (fleet.sessions.atlas.shared.attempt.startedAt < awake) continue;
+          atlasSample(fleet, now);
           restoredAt = now;
           break;
         }
+        if (now < awake) H.noteExit(fleet, "atlas", job.generation, 255, "offline", now);
+        else atlasSample(fleet, now);
       }
+      assert.ok(restoredAt >= awake && restoredAt <= awake + 660000, `share=${share}, offset=${offset}`);
+      worst = Math.max(worst, restoredAt - awake);
     }
-    assert.ok(restoredAt >= awake && restoredAt <= awake + 660000, `share=${share}`);
+    t.diagnostic(`${share ? "share" : "via"}: maximum recovery ${worst / 1000}s across 30 wake phases`);
   }
 });
 
@@ -588,10 +593,10 @@ test("both shared routes recover after a direct reading before a 12-hour outage"
       H.noteExit(fleet, "atlas", startShared(fleet, now), 255, "offline", now);
     }
     for (let pause = 600000; ; pause *= 2) {
-      atlasSample(fleet, failedAt + 1000);
       assert.equal(fleet.sessions.atlas.shared.retryAt, failedAt + pause);
       if (pause === pauseBeforeNight) break;
       failedAt += pause;
+      atlasSample(fleet, failedAt - 1000);
       H.tick(fleet, failedAt);
       H.noteExit(fleet, "atlas", startShared(fleet, failedAt), 255, "offline", failedAt);
     }
@@ -618,27 +623,30 @@ test("both shared routes recover after a direct reading before a 12-hour outage"
   }
 });
 
-test("only an accepted direct reading within 60 seconds can double the pause", () => {
-  for (const delay of [60000, 60001]) {
+test("only an accepted direct reading within 60 seconds before the attempt can double the pause", () => {
+  for (const age of [null, 60000, 60001]) for (const clockStep of [0, 100000]) {
     const fleet = viaFleet(false, true);
-    const failedAt = 631000;
-    let generation;
-    for (const now of [1000, 31000, failedAt]) {
+    for (const now of [1000, 31000]) {
       H.tick(fleet, now);
-      generation = startShared(fleet, now);
-      H.noteExit(fleet, "atlas", generation, 1, "offline", now);
+      H.noteExit(fleet, "atlas", startShared(fleet, now), 1, "offline", now);
     }
-    assert.equal(H.noteSample(fleet, "atlas", generation, {os: "windows"}, failedAt + 1), false);
-    assert.equal(fleet.sessions.atlas.shared.retryAt, failedAt + 600000);
-    atlasSample(fleet, failedAt + delay);
-    const retryAt = failedAt + (delay === 60000 ? 1200000 : 600000);
+    const startedAt = 631000;
+    const directGeneration = atlasJob(fleet).generation;
+    if (age !== null) atlasSample(fleet, startedAt - age);
+    H.tick(fleet, startedAt);
+    const generation = startShared(fleet, startedAt);
+    H.tick(fleet, startedAt - clockStep);
+    const failedAt = startedAt - clockStep + 30000;
+    assert.equal(H.noteSample(fleet, "atlas", directGeneration, {os: "windows"}, failedAt - 1), false);
+    H.noteExit(fleet, "atlas", generation, 1, "offline", failedAt);
+    const retryAt = failedAt + (age === 60000 ? 1200000 : 600000);
     assert.equal(fleet.sessions.atlas.shared.retryAt, retryAt);
-    atlasSample(fleet, failedAt + delay + 1);
+    atlasSample(fleet, failedAt + 1);
     assert.equal(fleet.sessions.atlas.shared.retryAt, retryAt);
   }
 });
 
-test("permanently broken shared streams interrupt healthy direct streams only at doubling intervals", () => {
+test("permanently broken shared streams interrupt healthy direct streams only at doubling intervals", (t) => {
   for (const share of [false, true]) {
     const fleet = viaFleet(false, share);
     const attempts = [];
@@ -666,6 +674,7 @@ test("permanently broken shared streams interrupt healthy direct streams only at
     assert.deepEqual(attempts, expected);
     assert.equal(directGenerations.size - 1, expected.length - 2);
     assert.ok(directGenerations.size - 1 <= 9);
+    t.diagnostic(`${share ? "share" : "via"}: ${directGenerations.size - 1} interruptions in 24 hours`);
   }
 });
 

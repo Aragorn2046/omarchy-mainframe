@@ -16,6 +16,7 @@ COLLECT = Path(__file__).resolve().parents[1] / "collect.py"
 ATLAS = {"name": "Atlas", "ssh": "atlas", "os": "windows"}
 HUB = {"name": "Hub", "ssh": "hub"}
 FAKE_SSH = r"""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -23,6 +24,9 @@ import sys
 import time
 
 root = Path(os.environ["SHARED_TEST"])
+if os.environ.get("SHARED_TEST_FILL_STDERR"):
+    fd = sys.stderr.fileno()
+    os.write(fd, b"x" * fcntl.fcntl(fd, fcntl.F_GETPIPE_SZ))
 with (root / "starts").open("a") as log:
     print(json.dumps([os.getpid(), sys.argv[1:]]), file=log)
 if os.environ.get("SHARED_TEST_FAIL"):
@@ -256,6 +260,28 @@ class SharedReaderTest(unittest.TestCase):
         self.assert_silent_holder_exited(holder, timeout=1.5)
         self.assertEqual(output.read_bytes(), b"")
 
+    def test_silent_holder_releases_ssh_and_lock_with_full_stderr(self):
+        self.env["SHARED_TEST_FILL_STDERR"] = "1"
+        holder, _ = self.reader("holder", FIRST_LINE_S=0.6)
+        self.until(lambda: len(self.started()) == 1, "SSH did not fill stderr")
+        (ssh_pid, _), = self.started()
+        lock_path, = self.shared.glob("*.lock")
+        with lock_path.open("rb") as lock:
+            def released():
+                if Path(f"/proc/{ssh_pid}").exists():
+                    return False
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return False
+                return True
+
+            self.until(released, "SSH or lock outlived the silence limit", timeout=1.5)
+        capacity = fcntl.fcntl(holder.stderr, fcntl.F_GETPIPE_SZ)
+        _, stderr = holder.communicate(timeout=1)
+        self.assertEqual(holder.returncode, 1)
+        self.assertEqual(stderr, b"x" * capacity + b"shared reader is silent\n")
+
     def test_holder_exits_when_silent_after_one_complete_line(self):
         holder, output = self.reader("holder", FIRST_LINE_S=3, SILENCE_S=0.6)
         frame = b'{"before":true}\n'
@@ -350,6 +376,26 @@ class SharedReaderTest(unittest.TestCase):
         after = b'{"after":true}\n'
         self.emit(after)
         self.until(lambda: seen.read_bytes().endswith(after), "follower did not read from the new stream")
+        self.assertIsNone(follower.poll())
+
+    def test_in_place_config_edit_with_restored_mtime_hands_off_ssh(self):
+        self.configure(dict(ATLAS, port=2200))
+        holder, output = self.reader("holder", CONFIG_CHECK_S=0.5)
+        self.emit(b'{"before":true}\n')
+        self.until(lambda: output.stat().st_size > 0, "holder did not read from SSH")
+        (old_ssh, _), = self.started()
+        follower, seen = self.reader("follower", POLL_MS=50)
+        self.until(lambda: seen.stat().st_size > 0, "follower did not start")
+
+        before = self.config.stat()
+        self.configure(dict(ATLAS, port=2201))
+        os.utime(self.config, ns=(before.st_atime_ns, before.st_mtime_ns))
+        after = self.config.stat()
+        self.assertEqual((after.st_ino, after.st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+        self.assertEqual(holder.wait(timeout=1.5), 0)
+        self.assertFalse(Path(f"/proc/{old_ssh}").exists())
+        self.until(lambda: len(self.started()) == 2, "follower did not take over", timeout=1.5)
+        self.assertIn("2201", self.started()[1][1])
         self.assertIsNone(follower.poll())
 
     def test_new_holder_after_a_port_change_does_not_share_the_old_snapshot(self):

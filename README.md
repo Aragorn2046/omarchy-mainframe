@@ -247,9 +247,9 @@ and the Windows tab uses its own SSH settings.
 Both shared routes fail after 30 seconds without a first accepted reading,
 20 seconds without another accepted reading, or an exit before 60 seconds of
 readings. After two failures, Mainframe goes direct and tries the shared route
-once after 10 minutes. A failed retry resets the wait to 10 minutes. If the direct
-route gives an accepted reading within 60 seconds of the failure, Mainframe doubles
-the previous wait, up to 4 hours, counted from the failure.
+once after 10 minutes. A failed retry doubles the previous wait, up to 4 hours,
+if the direct route gave an accepted reading in the 60 seconds before the retry
+began. Otherwise the wait returns to 10 minutes. The wait starts at the failure.
 A shared stream that gives 60 seconds of readings resets the wait and the failure count.
 
 When the hub is away for 30 seconds, Mainframe goes direct. It can return once
