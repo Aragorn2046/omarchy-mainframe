@@ -100,11 +100,6 @@ $cpuClockMhz = $null
 $ramTotal = 0L
 $logicalCpus = [Environment]::ProcessorCount
 $staticErrors = @{}
-# The framework exposes physical memory without a synchronous CIM inventory.
-try {
-    $null = [Reflection.Assembly]::LoadWithPartialName('Microsoft.VisualBasic')
-    $ramTotal = [long](New-Object Microsoft.VisualBasic.Devices.ComputerInfo).TotalPhysicalMemory
-} catch { }
 
 # Reuse category objects while they work. A failed read must allow a fresh
 # object on the next attempt because categories can appear at runtime.
@@ -138,11 +133,11 @@ function Get-Rate($Old, $New) {
     return [Math]::Max(0.0, $value)
 }
 function Find-SshAncestor {
-    $process = $null
+    $process = $null; $collector = $null
     try {
         $data = Read-Category 'Process'
         $ids = $data['ID Process']; $parents = $data['Creating Process ID']
-        if ($null -eq $ids -or $null -eq $parents) { return }
+        if ($null -eq $ids -or $null -eq $parents) { return 'unknown' }
         $byId = @{}
         foreach ($datum in $ids.Values) {
             $instance = [string]$datum.InstanceName
@@ -150,20 +145,34 @@ function Find-SshAncestor {
             if ($null -ne $parent) { $byId[[string]$datum.RawValue] = @{name=($instance -replace '#\d+$', ''); parent=[int]$parent.RawValue} }
         }
         $parentId = $PID
-        for ($depth = 0; $depth -le 5 -and $parentId -gt 0; $depth++) {
-            $entry = $byId[[string]$parentId]
+        while ($parentId -gt 0) {
+            $key = [string]$parentId
+            $entry = $byId[$key]
             if ($null -eq $entry) { break }
-            if ($depth -gt 0 -and $entry.name -imatch '^sshd') {
-                $process = [Diagnostics.Process]::GetProcessById($parentId)
-                $ticks = $process.StartTime.ToUniversalTime().Ticks
+            # Reused parent PIDs can form a cycle in the snapshot.
+            $byId.Remove($key)
+            if ($parentId -ne $PID -and $entry.name -imatch '^sshd') {
+                try { $process = [Diagnostics.Process]::GetProcessById($parentId) }
+                catch [ArgumentException] { return 'gone' }
+                try { $ticks = $process.StartTime.ToUniversalTime().Ticks }
+                catch {
+                    if ($process.HasExited) { return 'gone' }
+                    return 'unknown'
+                }
+                $collector = [Diagnostics.Process]::GetCurrentProcess()
+                if ($ticks -gt $collector.StartTime.ToUniversalTime().Ticks) { return 'gone' }
                 $script:sshdStartTicks = $ticks - ($ticks % 10000L)
                 $script:sshdPid = $parentId
-                break
+                return 'found'
             }
             $parentId = $entry.parent
         }
-    } catch { }
-    finally { if ($null -ne $process) { $process.Dispose() } }
+        return 'gone'
+    } catch { return 'unknown' }
+    finally {
+        if ($null -ne $process) { $process.Dispose() }
+        if ($null -ne $collector) { $collector.Dispose() }
+    }
 }
 function Read-Uptime {
     if ($null -ne $uptimeAtAnchor) {
@@ -730,11 +739,19 @@ $processError = $null
 $sampleIndex = 0
 $nextTick = 0L
 try {
+if ($hasOriginalCommand) {
+    $sshAncestor = Find-SshAncestor
+    if ($sshAncestor -eq 'gone') { exit 0 }
+}
+# The framework exposes physical memory without a synchronous CIM inventory.
+try {
+    $null = [Reflection.Assembly]::LoadWithPartialName('Microsoft.VisualBasic')
+    $ramTotal = [long](New-Object Microsoft.VisualBasic.Devices.ComputerInfo).TotalPhysicalMemory
+} catch { }
 Poll-Gpu $clock.ElapsedMilliseconds
 # Read cheap inventory before the first sample, then refresh it once a minute.
 Refresh-Static
 Refresh-Inventory
-Find-SshAncestor
 $nextInventory = $clock.ElapsedMilliseconds + 60000L
 # Establish CPU and process baselines over the same interval.
 try { $null = Read-Cpu } catch { }
@@ -749,10 +766,17 @@ while ($true) {
     Start-Sleep -Milliseconds 25
 }
 while ($clock.ElapsedMilliseconds -lt 86400000L) {
+    $now = $clock.ElapsedMilliseconds
+    if ($now -ge $nextInventory) {
+        if ($hasOriginalCommand -and $sshAncestor -eq 'unknown') {
+            $sshAncestor = Find-SshAncestor
+            if ($sshAncestor -eq 'gone') { break }
+        }
+        Refresh-Inventory
+        $nextInventory = $clock.ElapsedMilliseconds + 60000L
+    }
     if (-not (Test-SshSession)) { break }
     $sampleIndex++
-    $now = $clock.ElapsedMilliseconds
-    if ($now -ge $nextInventory) { Refresh-Inventory; $nextInventory = $clock.ElapsedMilliseconds + 60000L }
     $errors = @{}
     foreach ($key in $staticErrors.Keys) { $errors[$key] = $staticErrors[$key] }
     foreach ($key in $slowErrors.Keys) { $errors[$key] = $slowErrors[$key] }
