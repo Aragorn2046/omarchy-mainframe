@@ -241,6 +241,38 @@ class SharedReaderTest(unittest.TestCase):
         self.stop(holder)
         self.assertFalse(Path(f"/proc/{ssh_pid}").exists())
 
+    def assert_silent_holder_exited(self, holder, timeout):
+        _, stderr = holder.communicate(timeout=timeout)
+        self.assertEqual(holder.returncode, 1)
+        self.assertEqual(stderr, b"shared reader is silent\n")
+        (ssh_pid, _), = self.started()
+        self.assertFalse(Path(f"/proc/{ssh_pid}").exists())
+        lock_path, = self.shared.glob("*.lock")
+        with lock_path.open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_holder_exits_when_silent_from_the_start(self):
+        holder, output = self.reader("holder", FIRST_LINE_S=0.6)
+        self.assert_silent_holder_exited(holder, timeout=1.5)
+        self.assertEqual(output.read_bytes(), b"")
+
+    def test_holder_exits_when_silent_after_one_complete_line(self):
+        holder, output = self.reader("holder", FIRST_LINE_S=3, SILENCE_S=0.6)
+        frame = b'{"before":true}\n'
+        self.emit(frame)
+        self.until(lambda: output.read_bytes() == frame, "holder did not read the line")
+        self.assert_silent_holder_exited(holder, timeout=1.5)
+
+    def test_half_line_does_not_change_the_holder_silence_limit(self):
+        holder, output = self.reader("holder", FIRST_LINE_S=1.5, SILENCE_S=0.3, STDOUT_STALL_MS=300)
+        partial = b"x" * (2 * 1024 * 1024)
+        self.emit(partial)
+        self.until(lambda: output.stat().st_size == len(partial), "holder did not read the partial line")
+        with self.assertRaises(subprocess.TimeoutExpired):
+            holder.wait(timeout=0.55)
+        self.assert_silent_holder_exited(holder, timeout=1.4)
+        self.assertEqual(list(self.shared.glob("*.jsonl")), [])
+
     def test_ssh_eof_reaps_ssh_and_releases_lock(self):
         self.env["SHARED_TEST_CLOSE_STDOUT"] = "1"
         holder = self.start(subprocess.PIPE, EOF_WAIT_S=0.3)
@@ -287,6 +319,23 @@ class SharedReaderTest(unittest.TestCase):
         self.configure(dict(ATLAS, port=0))
         self.assertEqual([proc.wait(timeout=2.5) for proc, _ in followers], [1, 1])
         self.assertFalse(Path(f"/proc/{self.started()[1][0]}").exists())
+
+    def test_new_holder_after_a_port_change_does_not_share_the_old_snapshot(self):
+        holder, output = self.reader("holder", CONFIG_CHECK_S=0.2)
+        before = b'{"before":true}\n'
+        self.emit(before)
+        self.until(lambda: output.read_bytes() == before, "holder did not read from SSH")
+        self.samples.write_bytes(b"")
+        self.configure(dict(ATLAS, port=2200))
+        self.assertEqual(holder.wait(timeout=1.5), 0)
+
+        self.reader("new-holder")
+        self.until(lambda: len(self.started()) == 2, "new holder did not start SSH")
+        self.assertIn("2200", self.started()[1][1])
+        follower, seen = self.reader("new-follower", FIRST_LINE_S=0.6, SILENCE_S=3)
+        self.assertEqual(follower.wait(timeout=1.5), 1)
+        self.assertEqual(seen.read_bytes(), b"")
+        self.assertEqual(len(self.started()), 2)
 
     def test_snapshot_write_failure_keeps_holder_output(self):
         holder, output = self.reader("holder")

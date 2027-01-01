@@ -154,6 +154,7 @@ with status 2 when run directly. With a PowerShell `DefaultShell` wrapper, the
 SSH exit status may be 1 instead.
 Disconnect to stop the collector. If the SSH parent is unclear at startup,
 the collector checks again every 10 seconds. A stream also stops after 24 hours.
+Without a forced command, a collector whose connection drops during startup can run until the 24-hour limit.
 
 ### Share a stream
 
@@ -170,15 +171,16 @@ per entry. The hub needs its own Windows entry and its own SSH key to reach
 `atlas`. Use the same login for readers sharing the hub. Keep direct SSH
 access on each monitor for fallback. The reader uses the Linux runtime
 directory from `XDG_RUNTIME_DIR` or `/run/user/<uid>`. One reader per alias
-holds the SSH connection. Followers exit after 30 seconds without a first
-line or 15 seconds without another line. Each output line has 10 seconds to
+holds the SSH connection. Holders and followers exit after 30 seconds without
+a first complete line or 15 seconds without another. Each output line has 3 seconds to
 reach its monitor. The holder gives SSH up to 2 seconds to exit after EOF and
 checks for changes to its SSH options every 5 seconds. If it cannot save the
 latest reading, it keeps sending readings to its own monitor.
 
 Mainframe [switches to direct SSH](../../README.md#monitor-your-other-machines) after two
 failed shared attempts. It retries the shared route with a wait that starts at
-10 minutes and doubles after each failed retry, up to 4 hours.
+10 minutes. A failed retry doubles the wait, up to 4 hours, only if the direct
+route gave an accepted reading since Mainframe switched to it.
 
 ## Metrics and limits
 

@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
+import { runInNewContext } from "node:vm";
 
 const require = createRequire(import.meta.url);
 const H = require("../lib/hosts.js");
@@ -329,7 +331,6 @@ function startShared(fleet, now) {
 
 function atlasSample(fleet, now) {
   const job = atlasJob(fleet);
-  if (job.shared) H.noteSharedLine(fleet, job.ssh, job.generation, now);
   assert.equal(H.noteSample(fleet, "atlas", job.generation, {os: "windows"}, now), true);
 }
 
@@ -464,10 +465,25 @@ test("a single reading followed by exit fails for share and via", () => {
   }
 });
 
-test("shared timeouts wait for a slot, then allow 30 seconds to start and 20 seconds between lines", () => {
+test("shared timeouts wait for a slot and count only accepted readings", () => {
   const fleet = viaFleet(false);
+  const shell = readFileSync(new URL("../shell.qml", import.meta.url), "utf8");
+  const [handler] = shell.match(/^  function ingestRemote\(mark, line\) \{[\s\S]*?^  }/m);
+  let readingAt;
+  const mark = {ssh: "atlas", index: 0, token: 1, shared: true};
+  const ingestRemote = runInNewContext(handler + "\ningestRemote", {
+    fleet, Hosts: H, quitting: false, currentMark: () => mark, Date: {now: () => readingAt},
+  });
+  function invalidLines(first, last) {
+    mark.gen = atlasJob(fleet).generation;
+    for (readingAt = first; readingAt <= last; readingAt += 1000) {
+      ingestRemote(mark, "not a reading");
+      H.tick(fleet, readingAt);
+    }
+  }
   H.tick(fleet, 100000);
   const first = startShared(fleet, 100000);
+  invalidLines(101000, 129000);
   H.tick(fleet, 129999);
   assert.equal(atlasJob(fleet).generation, first);
   H.tick(fleet, 130000);
@@ -475,11 +491,57 @@ test("shared timeouts wait for a slot, then allow 30 seconds to start and 20 sec
   H.tick(fleet, 160000);
   const second = startShared(fleet, 160000);
   atlasSample(fleet, 161000);
+  invalidLines(162000, 180000);
   H.tick(fleet, 180999);
   assert.equal(atlasJob(fleet).generation, second);
   H.tick(fleet, 181000);
   assert.equal(atlasJob(fleet).shared, false);
   assert.equal(H.noteSample(fleet, "atlas", second, {}, 181001), false);
+});
+
+test("a shared timeout sets the retry pause when the hub outage expires in the same tick", () => {
+  const fleet = viaFleet();
+  hubSample(fleet, 1000);
+  H.noteExit(fleet, "atlas", startShared(fleet, 1000), 1, "offline", 1100);
+  hubSample(fleet, 31100);
+  startShared(fleet, 31100);
+  H.noteExit(fleet, "hub", fleet.sessions.hub.generation, 1, "offline", 31100);
+  H.tick(fleet, 31100);
+
+  H.tick(fleet, 61100);
+  assert.equal(atlasJob(fleet).shared, false);
+  assert.equal(fleet.sessions.atlas.shared.failures, 2);
+  assert.equal(fleet.sessions.atlas.shared.retryAt, 661100);
+
+  H.tick(fleet, 61101);
+  hubSample(fleet, 61101);
+  hubSample(fleet, 121101);
+  assert.equal(atlasJob(fleet).shared, false);
+  hubSample(fleet, 661100);
+  assert.equal(atlasJob(fleet).shared, true);
+});
+
+test("both shared routes return within 11 minutes after Windows has been off for 12 hours", () => {
+  for (const share of [false, true]) {
+    const fleet = viaFleet(false, share);
+    const awake = 1000 + 12 * 60 * 60 * 1000;
+    let restoredAt;
+    for (let now = 1000; now <= awake + 660000; now += 1000) {
+      H.tick(fleet, now);
+      const job = atlasJob(fleet);
+      if (!job) continue;
+      if (job.shared) startShared(fleet, now);
+      if (now < awake) H.noteExit(fleet, "atlas", job.generation, 255, "offline", now);
+      else {
+        atlasSample(fleet, now);
+        if (job.shared) {
+          restoredAt = now;
+          break;
+        }
+      }
+    }
+    assert.ok(restoredAt >= awake && restoredAt <= awake + 660000, `share=${share}`);
+  }
 });
 
 test("permanently broken shared streams interrupt healthy direct streams only at doubling intervals", () => {
@@ -509,6 +571,7 @@ test("permanently broken shared streams interrupt healthy direct streams only at
     }
     assert.deepEqual(attempts, expected);
     assert.equal(directGenerations.size - 1, expected.length - 2);
+    assert.ok(directGenerations.size - 1 <= 9);
   }
 });
 
@@ -517,6 +580,7 @@ test("60 seconds of shared readings reset the failure streak and retry pause", (
   for (const now of [1000, 31000, 631000]) {
     H.tick(fleet, now);
     H.noteExit(fleet, "atlas", startShared(fleet, now), 1, "offline", now);
+    if (atlasJob(fleet)?.shared === false) atlasSample(fleet, now);
   }
   H.tick(fleet, 1831000);
   const generation = startShared(fleet, 1831000);
@@ -533,6 +597,30 @@ test("60 seconds of shared readings reset the failure streak and retry pause", (
   assert.equal(atlasJob(fleet).shared, false);
   H.tick(fleet, 2551000);
   assert.equal(atlasJob(fleet).shared, true);
+});
+
+test("correcting the via host's port clears a shared pause and immediately allows a route switch", () => {
+  const fleet = viaFleet(false);
+  for (const now of [1000, 31000]) {
+    H.tick(fleet, now);
+    H.noteExit(fleet, "atlas", startShared(fleet, now), 1, "offline", now);
+  }
+  const direct = atlasJob(fleet);
+  assert.equal(direct.shared, false);
+  atlasSample(fleet, 32000);
+  H.applyConfig(fleet, {hosts: [direct.host, {...hub, port: 2223}]}, 33000);
+  assert.deepEqual(atlasJob(fleet), direct);
+  assert.equal(fleet.sessions.atlas.shared.retryAt, null);
+  H.tick(fleet, 33000);
+
+  const via = atlasJob(fleet);
+  assert.equal(via.via.port, 2223);
+  assert.equal(via.generation, direct.generation + 1);
+  startShared(fleet, 33000);
+  H.applyConfig(fleet, {hosts: [via.host, {...hub, port: 2224}]}, 34000);
+  H.tick(fleet, 34000);
+  assert.equal(atlasJob(fleet).via.port, 2224);
+  assert.equal(atlasJob(fleet).generation, via.generation + 1);
 });
 
 test("connection option changes restart selected, overview and lingering streams", () => {

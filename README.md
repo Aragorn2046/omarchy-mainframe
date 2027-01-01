@@ -244,11 +244,12 @@ for both paths. On the other monitor, use an active Linux entry for the hub.
 If the hub entry is missing, pending, or unsuitable, Settings shows a warning
 and the Windows tab uses its own SSH settings.
 
-Both shared routes fail after 30 seconds without a first line, 20 seconds
-without another line, or an exit before 60 seconds of readings. After two
-failures, Mainframe goes direct and tries the shared route once after 10 minutes.
-Each failed retry doubles the wait, up to 4 hours. A shared stream that gives
-60 seconds of readings resets the wait and the failure count.
+Both shared routes fail after 30 seconds without a first accepted reading,
+20 seconds without another accepted reading, or an exit before 60 seconds of
+readings. After two failures, Mainframe goes direct and tries the shared route
+once after 10 minutes. A failed retry doubles the wait, up to 4 hours, only if
+the direct route gave an accepted reading since Mainframe switched to it.
+A shared stream that gives 60 seconds of readings resets the wait and the failure count.
 
 When the hub is away for 30 seconds, Mainframe goes direct. It can return once
 the hub has been connected for 60 seconds and the retry wait has ended.

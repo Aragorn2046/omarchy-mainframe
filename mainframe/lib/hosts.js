@@ -312,12 +312,14 @@ function applyConfig(fleet, parsed, now) {
     var existing = fleet.sessions && fleet.sessions[next[i].ssh];
     var connectionChanged = before && CONNECTION_KEYS.some(function(key) { return before[key] !== next[i][key]; });
     var routeChanged = before && (before.via !== next[i].via || (before.share === true) !== (next[i].share === true));
-    var oldHub = before && oldHosts[before.via];
+    var oldHub = before && before.via && oldHosts[before.via];
     var newHub = next[i].via && next.find(function(host) { return host.ssh === next[i].via; });
-    var hubChanged = validVia(oldHub) && validVia(newHub) && existing && existing.shared && existing.shared.route === "shared"
-      && CONNECTION_KEYS.some(function(key) { return oldHub[key] !== newHub[key]; });
+    var hubChanged = !!oldHub !== !!newHub || (oldHub && newHub
+      && CONNECTION_KEYS.some(function(key) { return oldHub[key] !== newHub[key]; }));
+    var restartVia = hubChanged && existing && existing.shared && existing.shared.route === "shared";
     if (existing && routeChanged) delete existing.shared;
-    if (existing && (connectionChanged || routeChanged || hubChanged)) {
+    else if (existing && existing.shared && hubChanged) existing.shared = newSharedState(existing.shared.route);
+    if (existing && (connectionChanged || routeChanged || restartVia)) {
       var wasRunning = ["connecting", "connected", "lingering"].indexOf(existing.phase) >= 0;
       var lingerUntil = existing.phase === "lingering" ? existing.lingerUntil : 0;
       stopSession(existing);
@@ -468,6 +470,18 @@ function sharedRoute(state, now, ended) {
     next.pause = SHARED_PAUSE_MS;
     next.retryAt = null;
   }
+  var silent = attempt && (attempt.firstReading === null
+    ? now - attempt.startedAt >= SHARED_FIRST_LINE_MS
+    : now - attempt.lastReading >= SHARED_SILENCE_MS);
+  var failed = state.route === "shared" && attempt && (silent || (ended && !healthy));
+  if (failed) {
+    next.attempt = null;
+    next.failures += 1;
+    if (next.failures >= 2) {
+      if (next.failures > 2 && state.directReading) next.pause = Math.min(next.pause * 2, SHARED_MAX_PAUSE_MS);
+      next.retryAt = now + next.pause;
+    }
+  }
   if (state.hubInvalid || (state.awaySince !== null && now - state.awaySince >= VIA_AWAY_MS)) {
     next.hubFallback = true;
   } else if (state.connectedSince !== null && now - state.connectedSince >= SHARED_HEALTHY_MS) {
@@ -475,29 +489,21 @@ function sharedRoute(state, now, ended) {
   }
   if (next.hubFallback || (next.retryAt !== null && now < next.retryAt)) next.route = "direct";
   else if (state.awaySince === null) next.route = "shared";
+  if (state.route !== "direct" && next.route === "direct") next.directReading = false;
 
-  var silent = attempt && (attempt.lastLine === null
-    ? now - attempt.startedAt >= SHARED_FIRST_LINE_MS
-    : now - attempt.lastLine >= SHARED_SILENCE_MS);
-  var failed = next.route === "shared" && attempt && (silent || (ended && !healthy));
-  if (failed) {
-    next.attempt = null;
-    next.failures += 1;
-    if (next.failures >= 2) {
-      if (next.failures > 2) next.pause = Math.min(next.pause * 2, SHARED_MAX_PAUSE_MS);
-      next.retryAt = now + next.pause;
-      next.route = "direct";
-    }
-  }
   return { state: next, failed: !!failed };
+}
+
+function newSharedState(route) {
+  return { route: route, connectedSince: null, awaySince: null, hubGeneration: null, hubFallback: false,
+    failures: 0, retryAt: null, pause: SHARED_PAUSE_MS, attempt: null, directReading: false };
 }
 
 function updateShared(fleet, host, session, selected, now, ended) {
   if ((!host.via && host.share !== true) || (!session.shared && session.phase === "idle")) return "";
   var hubHost = host.via && fleet.hosts.find(function(item) { return item.ssh === host.via; });
   var hub = host.via && fleet.sessions[host.via];
-  var state = session.shared || { route: "waiting", connectedSince: null, awaySince: null,
-    hubGeneration: null, hubFallback: false, failures: 0, retryAt: null, pause: SHARED_PAUSE_MS, attempt: null };
+  var state = session.shared || newSharedState("waiting");
   state.hubInvalid = !!host.via && !validVia(hubHost);
   if (state.hubInvalid || !hub || hub.phase === "idle") {
     state.connectedSince = null;
@@ -530,14 +536,7 @@ function noteSharedStart(fleet, ssh, generation, now) {
   followClock(fleet, now);
   var session = fleet.sessions[ssh];
   if (!session || session.generation !== generation || !session.shared || session.shared.route !== "shared") return;
-  session.shared.attempt = { startedAt: now, lastLine: null, firstReading: null, lastReading: null };
-}
-
-function noteSharedLine(fleet, ssh, generation, now) {
-  var session = fleet.sessions[ssh];
-  if (!session || session.generation !== generation || !session.shared || !session.shared.attempt) return;
-  followClock(fleet, now);
-  session.shared.attempt.lastLine = now;
+  session.shared.attempt = { startedAt: now, firstReading: null, lastReading: null };
 }
 
 function tick(fleet, now) {
@@ -623,6 +622,8 @@ function noteSample(fleet, ssh, generation, sample, now) {
   if (attempt) {
     if (attempt.firstReading === null) attempt.firstReading = now;
     attempt.lastReading = now;
+  } else if (session.shared && session.shared.route === "direct") {
+    session.shared.directReading = true;
   }
   if (session.phase === "lingering") {
     // Still the background collector. The dot stays "connected".
@@ -876,7 +877,6 @@ var api = {
   streamCommand: streamCommand,
   sharedRoute: sharedRoute,
   noteSharedStart: noteSharedStart,
-  noteSharedLine: noteSharedLine,
   groupCleanupCommand: groupCleanupCommand,
   parseHosts: parseHosts,
   sanitizeError: sanitizeError,

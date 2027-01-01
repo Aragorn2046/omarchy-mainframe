@@ -6599,7 +6599,7 @@ def _serve():
 
 
 _SHARED_POLL_MS = 250
-_SHARED_STDOUT_STALL_MS = 10000
+_SHARED_STDOUT_STALL_MS = 3000
 _SHARED_FIRST_LINE_S = 30
 _SHARED_SILENCE_S = 15
 _SHARED_CONFIG_CHECK_S = 5
@@ -6726,6 +6726,7 @@ def _shared_write(data, deadline=None):
         if not ready[0][1] & select.POLLOUT:
             raise BrokenPipeError
         # A writable pipe accepts PIPE_BUF bytes without changing inherited flags.
+        # See pipe(7): https://man7.org/linux/man-pages/man7/pipe.7.html
         written = os.write(fd, remaining[:select.PIPE_BUF])
         remaining = remaining[written:]
 
@@ -6745,10 +6746,16 @@ def _shared_config_marker(path):
 
 
 def _shared_holder(alias, snapshot, poller):
+    try:
+        os.unlink(snapshot)
+    except FileNotFoundError:
+        pass
     config_path = _shared_config_path()
     config_marker = _shared_config_marker(config_path)
     argv = _shared_ssh_argv(alias)
-    next_check = time.monotonic() + _SHARED_CONFIG_CHECK_S
+    now = time.monotonic()
+    next_check = now + _SHARED_CONFIG_CHECK_S
+    silent_at = now + _SHARED_FIRST_LINE_S
     warned = False
     parent = os.getpid()
     with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -6761,10 +6768,14 @@ def _shared_holder(alias, snapshot, poller):
             partial = bytearray()
             deadline = None
             while True:
-                ready = poller.poll(_SHARED_POLL_MS)
+                wait_ms = math.ceil((silent_at - time.monotonic()) * 1000)
+                ready = poller.poll(max(0, min(_SHARED_POLL_MS, wait_ms)))
                 if any(fd == sys.stdout.fileno() for fd, _ in ready):
                     return 0
                 now = time.monotonic()
+                if now >= silent_at:
+                    print("shared reader is silent", file=sys.stderr)
+                    return 1
                 if now >= next_check:
                     next_check = now + _SHARED_CONFIG_CHECK_S
                     marker = _shared_config_marker(config_path)
@@ -6772,8 +6783,6 @@ def _shared_holder(alias, snapshot, poller):
                         if _shared_ssh_argv(alias) != argv:
                             return 0
                         config_marker = marker
-                if deadline is not None and now >= deadline:
-                    raise _SharedStdoutStalled
                 if not ready:
                     continue
                 chunk = os.read(source, 65536)
@@ -6788,6 +6797,7 @@ def _shared_holder(alias, snapshot, poller):
                     return code if code >= 0 else 128 - code
                 pieces = chunk.split(b"\n")
                 for piece in pieces[:-1]:
+                    silent_at = time.monotonic() + _SHARED_SILENCE_S
                     line = piece + b"\n"
                     if partial is not None:
                         partial.extend(line)
@@ -6818,6 +6828,7 @@ def _shared_holder(alias, snapshot, poller):
 def _shared_follow(alias, snapshot, lock, started):
     poller = select.poll()
     # A pipe reports POLLERR when its reader closes, even without a write.
+    # See poll(2): https://man7.org/linux/man-pages/man2/poll.2.html
     poller.register(sys.stdout.fileno(), 0)
     last_seen = None
     silent_at = started + _SHARED_FIRST_LINE_S
