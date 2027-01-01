@@ -152,7 +152,8 @@ and `mainframe stream` are accepted too. Every other SSH command, including an
 empty command or a plain shell request, returns `{"status":"refused"}`. It exits
 with status 2 when run directly. With a PowerShell `DefaultShell` wrapper, the
 SSH exit status may be 1 instead.
-Disconnect to stop the collector. A stream also stops after 24 hours.
+Disconnect to stop the collector. If the SSH parent is unclear at startup,
+the collector checks again every 10 seconds. A stream also stops after 24 hours.
 
 ### Share a stream
 
@@ -168,7 +169,16 @@ Other monitors can use that reader by setting `"via": "hub"` on their
 per entry. The hub needs its own Windows entry and its own SSH key to reach
 `atlas`. Use the same login for readers sharing the hub. Keep direct SSH
 access on each monitor for fallback. The reader uses the Linux runtime
-directory from `XDG_RUNTIME_DIR` or `/run/user/<uid>`.
+directory from `XDG_RUNTIME_DIR` or `/run/user/<uid>`. One reader per alias
+holds the SSH connection. Followers exit after 30 seconds without a first
+line or 15 seconds without another line. Each output line has 10 seconds to
+reach its monitor. The holder gives SSH up to 2 seconds to exit after EOF and
+checks for changes to its SSH options every 5 seconds. If it cannot save the
+latest reading, it keeps sending readings to its own monitor.
+
+Mainframe [switches to direct SSH](../../README.md#monitor-your-other-machines) after two
+failed shared attempts. It retries the shared route with a wait that starts at
+10 minutes and doubles after each failed retry, up to 4 hours.
 
 ## Metrics and limits
 

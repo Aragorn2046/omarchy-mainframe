@@ -255,8 +255,10 @@ const atlas = {name: "Atlas", ssh: "atlas", os: "windows", port: 2200};
 test("Windows streaming commands use the configured local or via reader", () => {
   const direct = {host: atlas, ssh: atlas.ssh};
   assert.deepEqual(H.streamCommand(direct, "/mainframe/collect.py"), H.sshCommand(atlas));
-  assert.deepEqual(H.streamCommand({...direct, host: {...atlas, share: true}}, "/mainframe/collect.py").slice(3),
+  const share = {...direct, host: {...atlas, share: true}};
+  assert.deepEqual(H.streamCommand({...share, shared: true}, "/mainframe/collect.py").slice(3),
     ["python3", "-u", "/mainframe/collect.py", "--shared", "atlas"]);
+  assert.deepEqual(H.streamCommand({...share, shared: false}, "/mainframe/collect.py"), H.sshCommand(atlas));
   const via = {...direct, host: {...atlas, via: "hub"}, via: hub};
   assert.deepEqual(H.streamCommand(via, "/mainframe/collect.py"),
     [...H.sshCommand(hub).slice(0, -1), "--shared", "atlas"]);
@@ -268,48 +270,45 @@ test("share and via are validated with the other host options", () => {
   const parse = (...hosts) => H.parseHosts(JSON.stringify({hosts}));
   const via = {...atlas, via: "hub"};
   assert.deepEqual(parse(via, hub).hosts, [via, hub]);
-  assert.deepEqual(parse({...via, via: "missing"}, via, hub).hosts, [via, hub]);
+  const missing = {...via, via: "missing"};
+  assert.deepEqual(parse(missing, via, hub).hosts, [missing, hub]);
   assert.deepEqual(parse({...via, share: false}, hub).hosts, [{...via, share: false}, hub]);
   assert.deepEqual(parse({...atlas, share: true}).hosts, [{...atlas, share: true}]);
   for (const host of [
     {...atlas, share: "true"}, {...atlas, via: true}, {...via, share: true},
-    {...via, via: "-hub"}, {...via, via: "missing"}, {...via, via: "atlas"},
+    {...via, via: "-hub"},
   ]) {
     const result = parse(host, hub);
     assert.deepEqual(result.hosts, [hub]);
     assert.equal(result.warning, "Skipped 1 invalid host entry");
     assert.equal(result.rawAliases.atlas, true);
   }
-  for (const target of [
-    {...hub, pending: true}, {...hub, os: "windows"}, {...hub, os: "windows", via: "desk"},
-    {...hub, port: 0},
-  ]) {
-    assert.equal(parse(via, target, {name: "Desk", ssh: "desk"}).hosts.some(row => row.ssh === "atlas"), false);
-  }
   for (const option of [{share: false}, {share: true}, {via: "desk"}])
     assert.deepEqual(parse({...hub, ...option}).hosts, []);
 });
 
-test("via route uses the grace period, recovery time and cooldown", () => {
-  const waiting = {route: "waiting", awaySince: 1000, connectedSince: null, cooldownUntil: 0};
-  assert.equal(H.viaRoute(waiting, 30999), "waiting");
-  assert.equal(H.viaRoute(waiting, 31000), "direct");
-  assert.equal(H.viaRoute({...waiting, connectedSince: 2000, awaySince: null}, 2000), "via");
-  const via = {...waiting, route: "via"};
-  assert.equal(H.viaRoute(via, 30999), "via");
-  assert.equal(H.viaRoute(via, 31000), "direct");
-  const direct = {route: "direct", connectedSince: 32000, awaySince: null, cooldownUntil: 0};
-  assert.equal(H.viaRoute(direct, 91999), "direct");
-  assert.equal(H.viaRoute(direct, 92000), "via");
-  assert.equal(H.viaRoute({...direct, connectedSince: null}, 92000), "direct");
-  assert.equal(H.viaRoute({...direct, cooldownUntil: 631000}, 630999), "direct");
-  assert.equal(H.viaRoute({...direct, cooldownUntil: 631000}, 631000), "via");
-  assert.equal(H.viaRoute({...via, cooldownUntil: 631000}, 4000), "direct");
+test("an unavailable via host leaves the Windows tab on direct SSH and names it in the warning", () => {
+  for (const target of [
+    null, {...hub, pending: true}, {...hub, os: "windows"},
+    {...hub, os: "windows", via: "desk"}, {...hub, port: 0},
+  ]) {
+    const host = {...atlas, via: "hub"};
+    const fleet = H.createFleet("local");
+    const parsed = H.parseHosts(JSON.stringify({hosts: [host, ...(target ? [target] : [])]}));
+    assert.deepEqual(parsed.hosts[0], host);
+    assert.match(parsed.warning, /Atlas: via host hub unavailable/);
+    H.applyConfig(fleet, parsed, 1000);
+    H.setOverview(fleet, true, 1000);
+    H.tick(fleet, 1000);
+    assert.equal(atlasJob(fleet).shared, false);
+    assert.deepEqual(H.streamCommand(atlasJob(fleet), "/mainframe/collect.py"), H.sshCommand(atlas));
+  }
 });
 
-function viaFleet(overview = true) {
+function viaFleet(overview = true, share = false) {
   const fleet = H.createFleet("Desk");
-  H.applyConfig(fleet, H.parseHosts(JSON.stringify({hosts: [{...atlas, via: "hub"}, hub]})), 1000);
+  const hosts = share ? [{...atlas, share: true}] : [{...atlas, via: "hub"}, hub];
+  H.applyConfig(fleet, H.parseHosts(JSON.stringify({hosts})), 1000);
   if (overview) H.setOverview(fleet, true, 1000);
   else H.selectIndex(fleet, 1, 1000);
   H.tick(fleet, 1000);
@@ -318,6 +317,20 @@ function viaFleet(overview = true) {
 
 function atlasJob(fleet) {
   return H.desired(fleet).find(job => job.ssh === "atlas");
+}
+
+function startShared(fleet, now) {
+  const job = atlasJob(fleet);
+  assert.equal(job?.shared, true);
+  assert.ok(!job.defer);
+  H.noteSharedStart(fleet, job.ssh, job.generation, now);
+  return job.generation;
+}
+
+function atlasSample(fleet, now) {
+  const job = atlasJob(fleet);
+  if (job.shared) H.noteSharedLine(fleet, job.ssh, job.generation, now);
+  assert.equal(H.noteSample(fleet, "atlas", job.generation, {os: "windows"}, now), true);
 }
 
 function hubSample(fleet, now) {
@@ -331,9 +344,12 @@ test("opening the Windows page starts and keeps the via connection with an idle 
   const job = atlasJob(fleet);
   assert.equal(job?.via.ssh, "hub");
   assert.equal(job.defer, false);
-  assert.equal(H.noteSample(fleet, "atlas", job.generation, {os: "windows"}, 1200), true);
+  startShared(fleet, 1000);
 
-  for (let now = 2000; now <= 601000; now += 1000) H.tick(fleet, now);
+  for (let now = 2000; now <= 601000; now += 1000) {
+    atlasSample(fleet, now);
+    H.tick(fleet, now);
+  }
   assert.deepEqual(atlasJob(fleet), job);
 });
 
@@ -341,6 +357,7 @@ test("two failed via attempts on the Windows page go direct until cooldown ends"
   const fleet = viaFleet(false);
   const first = atlasJob(fleet);
   assert.equal(first?.via.ssh, "hub");
+  startShared(fleet, 1000);
   H.noteExit(fleet, "atlas", first.generation, 255, "offline", 1100);
   H.tick(fleet, 1100);
   assert.equal(atlasJob(fleet), undefined);
@@ -349,8 +366,8 @@ test("two failed via attempts on the Windows page go direct until cooldown ends"
   assert.equal(retry.via.ssh, "hub");
   assert.equal(retry.defer, false);
 
+  startShared(fleet, 31100);
   H.noteExit(fleet, "atlas", retry.generation, 255, "offline", 31200);
-  H.tick(fleet, 31200);
   const direct = atlasJob(fleet);
   assert.equal(direct.via, undefined);
   H.tick(fleet, 631199);
@@ -406,17 +423,23 @@ test("a via switch replaces the generation and keeps the last Windows reading", 
   hubSample(fleet, 1200);
   const via = atlasJob(fleet);
   assert.equal(via.via.ssh, "hub");
-  assert.equal(H.noteSample(fleet, "atlas", via.generation, {os: "windows"}, 1300), true);
+  startShared(fleet, 1200);
+  atlasSample(fleet, 1300);
   H.noteExit(fleet, "hub", fleet.sessions.hub.generation, 1, "offline", 1500);
   H.tick(fleet, 1500);
   assert.equal(atlasJob(fleet).defer, true);
+  for (let now = 2500; now < 31499; now += 1000) {
+    atlasSample(fleet, now);
+    H.tick(fleet, now);
+  }
   H.tick(fleet, 31499);
   assert.equal(atlasJob(fleet).generation, via.generation);
   H.tick(fleet, 31500);
   const direct = atlasJob(fleet);
   assert.equal(direct.via, undefined);
   assert.equal(direct.generation, via.generation + 1);
-  assert.equal(fleet.sessions.atlas.lastGood, 1300);
+  assert.equal(fleet.sessions.atlas.lastGood, 30500);
+  assert.equal(fleet.sessions.atlas.shared.failures, 0);
   assert.equal(H.noteSample(fleet, "atlas", via.generation, {}, 31600), false);
   assert.deepEqual(H.tabModel(fleet, 31600).map(tab => tab.ssh), ["", "atlas", "hub"]);
   hubSample(fleet, 32000);
@@ -427,32 +450,89 @@ test("a via switch replaces the generation and keeps the last Windows reading", 
   assert.equal(atlasJob(fleet).generation, direct.generation + 1);
 });
 
-test("two via exits without a reading trigger a cooldown and a reading clears the streak", () => {
-  const fleet = viaFleet();
-  hubSample(fleet, 1100);
-  const endVia = now => {
-    const job = atlasJob(fleet);
-    assert.equal(job.via.ssh, "hub");
-    H.noteExit(fleet, "atlas", job.generation, 255, "permission denied", now);
-    H.tick(fleet, now);
-  };
-  endVia(1200);
-  hubSample(fleet, 31200);
-  assert.equal(H.noteSample(fleet, "atlas", atlasJob(fleet).generation, {os: "windows"}, 31300), true);
-  endVia(31400);
-  hubSample(fleet, 61400);
-  endVia(61500);
+test("a single reading followed by exit fails for share and via", () => {
+  for (const share of [false, true]) {
+    const fleet = viaFleet(false, share);
+    for (const start of [1000, 31200]) {
+      H.tick(fleet, start);
+      const generation = startShared(fleet, start);
+      atlasSample(fleet, start + 100);
+      H.noteExit(fleet, "atlas", generation, 0, "", start + 200);
+    }
+    assert.equal(atlasJob(fleet).shared, false);
+    assert.equal(fleet.sessions.atlas.lastGood, 31300);
+  }
+});
+
+test("shared timeouts wait for a slot, then allow 30 seconds to start and 20 seconds between lines", () => {
+  const fleet = viaFleet(false);
+  H.tick(fleet, 100000);
+  const first = startShared(fleet, 100000);
+  H.tick(fleet, 129999);
+  assert.equal(atlasJob(fleet).generation, first);
+  H.tick(fleet, 130000);
   assert.equal(atlasJob(fleet), undefined);
-  hubSample(fleet, 91500);
-  const generation = atlasJob(fleet).generation;
-  endVia(91600);
-  assert.equal(atlasJob(fleet).via, undefined);
-  assert.equal(atlasJob(fleet).generation, generation + 1);
-  assert.equal(fleet.sessions.atlas.lastGood, 31300);
-  hubSample(fleet, 691599);
-  assert.equal(atlasJob(fleet).via, undefined);
-  hubSample(fleet, 691600);
-  assert.equal(atlasJob(fleet).via.ssh, "hub");
+  H.tick(fleet, 160000);
+  const second = startShared(fleet, 160000);
+  atlasSample(fleet, 161000);
+  H.tick(fleet, 180999);
+  assert.equal(atlasJob(fleet).generation, second);
+  H.tick(fleet, 181000);
+  assert.equal(atlasJob(fleet).shared, false);
+  assert.equal(H.noteSample(fleet, "atlas", second, {}, 181001), false);
+});
+
+test("permanently broken shared streams interrupt healthy direct streams only at doubling intervals", () => {
+  for (const share of [false, true]) {
+    const fleet = viaFleet(false, share);
+    const attempts = [];
+    const directGenerations = new Set();
+    const end = 1000 + 24 * 60 * 60 * 1000;
+    for (let now = 1000; now <= end; now += 1000) {
+      H.tick(fleet, now);
+      const job = atlasJob(fleet);
+      if (job?.shared) {
+        attempts.push(now);
+        const generation = startShared(fleet, now);
+        H.noteExit(fleet, "atlas", generation, 1, "offline", now);
+      }
+      const direct = atlasJob(fleet);
+      if (direct?.shared === false) {
+        directGenerations.add(direct.generation);
+        atlasSample(fleet, now);
+      }
+    }
+    const expected = [1000, 31000];
+    for (let now = 31000, pause = 600000; now + pause <= end; pause = Math.min(pause * 2, 14400000)) {
+      now += pause;
+      expected.push(now);
+    }
+    assert.deepEqual(attempts, expected);
+    assert.equal(directGenerations.size - 1, expected.length - 2);
+  }
+});
+
+test("60 seconds of shared readings reset the failure streak and retry pause", () => {
+  const fleet = viaFleet(false, true);
+  for (const now of [1000, 31000, 631000]) {
+    H.tick(fleet, now);
+    H.noteExit(fleet, "atlas", startShared(fleet, now), 1, "offline", now);
+  }
+  H.tick(fleet, 1831000);
+  const generation = startShared(fleet, 1831000);
+  for (let now = 1831000; now <= 1891000; now += 1000) {
+    atlasSample(fleet, now);
+    H.tick(fleet, now);
+  }
+  H.noteExit(fleet, "atlas", generation, 0, "", 1891000);
+  for (const now of [1921000, 1951000]) {
+    H.tick(fleet, now);
+    H.noteExit(fleet, "atlas", startShared(fleet, now), 1, "offline", now);
+  }
+  H.tick(fleet, 2550999);
+  assert.equal(atlasJob(fleet).shared, false);
+  H.tick(fleet, 2551000);
+  assert.equal(atlasJob(fleet).shared, true);
 });
 
 test("connection option changes restart selected, overview and lingering streams", () => {

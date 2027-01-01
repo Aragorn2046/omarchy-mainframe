@@ -6600,6 +6600,10 @@ def _serve():
 
 _SHARED_POLL_MS = 250
 _SHARED_STDOUT_STALL_MS = 10000
+_SHARED_FIRST_LINE_S = 30
+_SHARED_SILENCE_S = 15
+_SHARED_CONFIG_CHECK_S = 5
+_SHARED_EOF_WAIT_S = 2
 _SHARED_ALIAS = re.compile(r"[A-Za-z0-9._@-]{1,64}")
 _SHARED_USER = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._-]{0,63}")
 _SHARED_IDENTITY = re.compile(r"(~/|/)[A-Za-z0-9._/@+-]{1,255}")
@@ -6652,35 +6656,27 @@ def _shared_host_options(host):
     return True
 
 
+def _shared_config_path():
+    config = os.environ.get("XDG_CONFIG_HOME", "").strip() or os.path.expanduser("~/.config")
+    return os.path.join(config, "mainframe", "hosts.json")
+
+
 def _shared_ssh_argv(alias):
     if not _shared_alias(alias):
         raise ValueError("invalid SSH alias")
-    config = os.environ.get("XDG_CONFIG_HOME", "").strip() or os.path.expanduser("~/.config")
     def invalid_constant(_value):
         raise ValueError("non-finite host value")
-    with open(os.path.join(config, "mainframe", "hosts.json"), encoding="utf-8") as handle:
+    with open(_shared_config_path(), encoding="utf-8") as handle:
         data = json.load(handle, parse_constant=invalid_constant)
     if not isinstance(data, dict) or not isinstance(data.get("hosts"), list):
         raise ValueError("invalid hosts.json")
-    targets = {}
-    candidates = []
-    for host in data["hosts"]:
-        if isinstance(host, dict) and _shared_alias(host.get("ssh")) and _shared_host_options(host):
-            targets.setdefault(host["ssh"], host)
-            if host["ssh"] == alias:
-                candidates.append(host)
-    for host in candidates:
-        if "via" in host:
-            hub = targets.get(host["via"])
-            if not hub or "os" in hub or hub.get("pending") or "via" in hub:
-                continue
-        break
-    else:
-        host = None
+    host = next((item for item in data["hosts"]
+                 if isinstance(item, dict) and item.get("ssh") == alias and _shared_host_options(item)), None)
     if not host or host.get("os") != "windows":
         raise ValueError("SSH alias must match a Windows entry in hosts.json")
     argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
-            "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2"]
+            "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
+            "-o", "ControlMaster=no", "-o", "ControlPath=none"]
     if "port" in host:
         argv.extend(("-p", str(int(host["port"]))))
     if "user" in host:
@@ -6713,14 +6709,19 @@ class _SharedStdoutStalled(TimeoutError):
     pass
 
 
-def _shared_write(data):
+def _shared_write(data, deadline=None):
+    if deadline is None:
+        deadline = time.monotonic() + _SHARED_STDOUT_STALL_MS / 1000
     fd = sys.stdout.fileno()
     poller = select.poll()
     poller.register(fd, select.POLLOUT)
     remaining = memoryview(data)
     while remaining:
-        ready = poller.poll(_SHARED_STDOUT_STALL_MS)
-        if not ready:
+        remaining_ms = math.ceil((deadline - time.monotonic()) * 1000)
+        if remaining_ms <= 0:
+            raise _SharedStdoutStalled
+        ready = poller.poll(remaining_ms)
+        if not ready or time.monotonic() >= deadline:
             raise _SharedStdoutStalled
         if not ready[0][1] & select.POLLOUT:
             raise BrokenPipeError
@@ -6738,7 +6739,17 @@ def _shared_save(path, line):
     os.replace(temporary, path)
 
 
-def _shared_holder(argv, snapshot, poller):
+def _shared_config_marker(path):
+    info = os.stat(path)
+    return info.st_dev, info.st_ino, info.st_mtime_ns
+
+
+def _shared_holder(alias, snapshot, poller):
+    config_path = _shared_config_path()
+    config_marker = _shared_config_marker(config_path)
+    argv = _shared_ssh_argv(alias)
+    next_check = time.monotonic() + _SHARED_CONFIG_CHECK_S
+    warned = False
     parent = os.getpid()
     with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           start_new_session=True,
@@ -6748,62 +6759,81 @@ def _shared_holder(argv, snapshot, poller):
             source = proc.stdout.fileno()
             poller.register(source, select.POLLIN)
             partial = bytearray()
+            deadline = None
             while True:
                 ready = poller.poll(_SHARED_POLL_MS)
                 if any(fd == sys.stdout.fileno() for fd, _ in ready):
                     return 0
+                now = time.monotonic()
+                if now >= next_check:
+                    next_check = now + _SHARED_CONFIG_CHECK_S
+                    marker = _shared_config_marker(config_path)
+                    if marker != config_marker:
+                        if _shared_ssh_argv(alias) != argv:
+                            return 0
+                        config_marker = marker
+                if deadline is not None and now >= deadline:
+                    raise _SharedStdoutStalled
                 if not ready:
-                    if proc.stdout.closed and proc.poll() is not None:
-                        return proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
                     continue
                 chunk = os.read(source, 65536)
                 if not chunk:
-                    poller.unregister(source)
-                    proc.stdout.close()
+                    eof_deadline = time.monotonic() + _SHARED_EOF_WAIT_S
                     if partial:
-                        _shared_write(partial)
-                    continue
+                        _shared_write(partial, min(eof_deadline, time.monotonic() + _SHARED_STDOUT_STALL_MS / 1000))
+                    try:
+                        code = proc.wait(timeout=max(0, eof_deadline - time.monotonic()))
+                    except subprocess.TimeoutExpired:
+                        return 1
+                    return code if code >= 0 else 128 - code
                 pieces = chunk.split(b"\n")
-                output = []
                 for piece in pieces[:-1]:
                     line = piece + b"\n"
                     if partial is not None:
                         partial.extend(line)
                         line = partial
                         if len(line) <= _JSON_LINE_LIMIT:
-                            _shared_save(snapshot, line)
-                    output.append(line)
+                            try:
+                                _shared_save(snapshot, line)
+                            except OSError as exc:
+                                if not warned:
+                                    print("mainframe shared: cannot save snapshot: %s" % exc, file=sys.stderr)
+                                    warned = True
+                    _shared_write(line, deadline)
                     partial = bytearray()
+                    deadline = None
                 tail = pieces[-1]
                 if partial is None:
-                    output.append(tail)
+                    _shared_write(tail, deadline)
                 else:
                     partial.extend(tail)
                     if len(partial) >= _JSON_LINE_LIMIT:
-                        output.append(partial)
+                        deadline = time.monotonic() + _SHARED_STDOUT_STALL_MS / 1000
+                        _shared_write(partial, deadline)
                         partial = None
-                for data in output:
-                    _shared_write(data)
         finally:
             _stop_group(proc)
 
 
-def _shared_follow(argv, snapshot, lock, earliest):
+def _shared_follow(alias, snapshot, lock, started):
     poller = select.poll()
     # A pipe reports POLLERR when its reader closes, even without a write.
     poller.register(sys.stdout.fileno(), 0)
     last_seen = None
+    silent_at = started + _SHARED_FIRST_LINE_S
     next_lock = 0
     while not poller.poll(0):
         now = time.monotonic()
-        if now >= next_lock:
+        if now >= min(next_lock, silent_at):
             next_lock = now + 1
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                pass
+                if now >= silent_at:
+                    print("shared reader is silent", file=sys.stderr)
+                    return 1
             else:
-                return _shared_holder(argv, snapshot, poller)
+                return _shared_holder(alias, snapshot, poller)
         try:
             fd = os.open(snapshot, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except FileNotFoundError:
@@ -6812,27 +6842,32 @@ def _shared_follow(argv, snapshot, lock, earliest):
             with os.fdopen(fd, "rb") as handle:
                 info = os.fstat(fd)
                 marker = (info.st_ino, info.st_mtime_ns)
-                if (marker != last_seen and info.st_mtime_ns >= earliest
-                        and stat.S_ISREG(info.st_mode) and info.st_size <= _JSON_LINE_LIMIT):
+                if (marker != last_seen and stat.S_ISREG(info.st_mode)
+                        and 0 < info.st_size <= _JSON_LINE_LIMIT):
+                    fresh = last_seen is not None or info.st_mtime_ns >= time.time_ns() - 5_000_000_000
                     last_seen = marker
-                    _shared_write(handle.read(_JSON_LINE_LIMIT))
-        if poller.poll(_SHARED_POLL_MS):
+                    if fresh:
+                        silent_at = time.monotonic() + _SHARED_SILENCE_S
+                        _shared_write(handle.read(_JSON_LINE_LIMIT))
+        wait_ms = math.ceil((silent_at - time.monotonic()) * 1000)
+        if poller.poll(max(0, min(_SHARED_POLL_MS, wait_ms))):
             break
     return 0
 
 
 def serve_shared(alias):
-    earliest = time.time_ns() - 5_000_000_000
+    started = time.monotonic()
     try:
-        argv = _shared_ssh_argv(alias)
-        key = hashlib.sha256(json.dumps(argv).encode("ascii")).hexdigest()
-        stem = os.path.join(_shared_runtime(), "v1-" + key)
+        if not _shared_alias(alias):
+            raise ValueError("invalid SSH alias")
+        key = hashlib.sha256(alias.encode("ascii")).hexdigest()
+        stem = os.path.join(_shared_runtime(), "v2-" + key)
         install_remote_signals()
         lock = os.open(stem + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
         with os.fdopen(lock, "rb"):
             if not stat.S_ISREG(os.fstat(lock).st_mode):
                 raise ValueError("invalid shared collection lock")
-            return _shared_follow(argv, stem + ".jsonl", lock, earliest)
+            return _shared_follow(alias, stem + ".jsonl", lock, started)
     except (BrokenPipeError, _SharedStdoutStalled):
         return 0
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as exc:

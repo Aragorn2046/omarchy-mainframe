@@ -1,7 +1,9 @@
 import ctypes
+import fcntl
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import subprocess
 import sys
@@ -26,6 +28,9 @@ with (root / "starts").open("a") as log:
 if os.environ.get("SHARED_TEST_FAIL"):
     print("Permission denied (publickey).", file=sys.stderr)
     sys.exit(255)
+if os.environ.get("SHARED_TEST_CLOSE_STDOUT"):
+    os.close(sys.stdout.fileno())
+    time.sleep(60)
 offset = 0
 while True:
     with (root / "samples").open("rb") as source:
@@ -86,12 +91,14 @@ class SharedReaderTest(unittest.TestCase):
             _, stderr = proc.communicate(timeout=3)
             self.fail(f"reader did not stop: {stderr!r}")
 
-    def start(self, output=None, from_stdin=False, stall_ms=None):
+    def start(self, output=None, from_stdin=False, **limits):
         argv = [sys.executable, "-u", "-" if from_stdin else COLLECT, "--shared", "atlas"]
-        if stall_ms is not None:
-            argv[2:3] = ["-c", "import sys; sys.path.insert(0, sys.argv.pop(1)); import collect; "
-                         "collect._SHARED_STDOUT_STALL_MS = int(sys.argv.pop(1)); sys.exit(collect._main())",
-                         str(COLLECT.parent), str(stall_ms)]
+        if limits:
+            argv[2:3] = [
+                "-c", "import json, sys; sys.path.insert(0, sys.argv.pop(1)); import collect; "
+                "vars(collect).update(json.loads(sys.argv.pop(1))); sys.exit(collect._main())",
+                str(COLLECT.parent), json.dumps({"_SHARED_" + key: value for key, value in limits.items()}),
+            ]
         proc = subprocess.Popen(argv, env=self.env, stdout=output, stderr=subprocess.PIPE,
                                 stdin=subprocess.PIPE if from_stdin else subprocess.DEVNULL)
         self.addCleanup(self.stop, proc)
@@ -101,10 +108,10 @@ class SharedReaderTest(unittest.TestCase):
             proc.stdin = None
         return proc
 
-    def reader(self, name, from_stdin=False):
+    def reader(self, name, from_stdin=False, **limits):
         output = self.root / name
         with output.open("wb") as stream:
-            return self.start(stream, from_stdin=from_stdin), output
+            return self.start(stream, from_stdin=from_stdin, **limits), output
 
     def run_shared(self, *args, **changes):
         return subprocess.run([sys.executable, COLLECT, "--shared", *args], env=dict(self.env, **changes),
@@ -127,7 +134,7 @@ class SharedReaderTest(unittest.TestCase):
         time.sleep(0.5)
         self.assertTrue(all(output.read_bytes() == expected for _, output in readers))
         self.assertEqual(len(self.started()), 1)
-        snapshot, = self.shared.glob("v1-*.jsonl")
+        snapshot, = self.shared.glob("v2-*.jsonl")
         self.assertEqual(snapshot.read_bytes(), frame)
         self.assertEqual(snapshot.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.shared.stat().st_mode & 0o777, 0o700)
@@ -159,9 +166,7 @@ class SharedReaderTest(unittest.TestCase):
         self.assertEqual(len(self.started()), 2)
 
     def test_holder_with_stalled_stdout_hands_off_to_one_follower(self):
-        import fcntl
-
-        holder = self.start(subprocess.PIPE, stall_ms=2000)
+        holder = self.start(subprocess.PIPE, STDOUT_STALL_MS=2000)
         self.until(lambda: len(self.started()) == 1, "SSH did not start")
         old_ssh = self.started()[0][0]
         followers = [self.reader(f"follower-{index}") for index in range(2)]
@@ -188,6 +193,114 @@ class SharedReaderTest(unittest.TestCase):
                    "followers did not continue")
         self.assertEqual(len(self.started()), 2)
         self.assertTrue(Path(f"/proc/{self.started()[1][0]}").exists())
+
+    def test_slow_stdout_drain_does_not_extend_a_line_deadline(self):
+        holder = self.start(subprocess.PIPE, STDOUT_STALL_MS=700)
+        self.until(lambda: len(self.started()) == 1, "SSH did not start")
+        capacity = fcntl.fcntl(holder.stdout, fcntl.F_GETPIPE_SZ)
+        self.emit(b"x" * max(capacity * 2, 128 * 1024) + b"\n")
+        self.until(lambda: bool(list(self.shared.glob("*.jsonl"))), "line did not reach holder")
+        drained = 0
+        deadline = time.monotonic() + 1.15
+        while time.monotonic() < deadline and holder.poll() is None:
+            if select.select([holder.stdout], [], [], 0.08)[0]:
+                drained += len(os.read(holder.stdout.fileno(), 4096))
+            time.sleep(0.08)
+        self.assertGreaterEqual(drained, 3 * 4096)
+        self.assertEqual(holder.wait(timeout=0.15), 0)
+        self.assertFalse(Path(f"/proc/{self.started()[0][0]}").exists())
+
+    def test_stopped_holder_leaves_followers_free_to_exit(self):
+        holder, output = self.reader("holder")
+        self.emit(b'{"before":true}\n')
+        self.until(lambda: output.stat().st_size > 0, "holder did not read from SSH")
+        ssh_pid = self.started()[0][0]
+        holder.send_signal(signal.SIGSTOP)
+        try:
+            limits = dict(POLL_MS=50, FIRST_LINE_S=1.5, SILENCE_S=0.55)
+            follower, seen = self.reader("seen", **limits)
+            self.until(lambda: seen.stat().st_size > 0, "follower did not get the initial snapshot")
+            snapshot, = self.shared.glob("*.jsonl")
+            old = time.time() - 10
+            os.utime(snapshot, (old, old))
+            waiting, empty = self.reader("waiting", **limits)
+            _, stderr = follower.communicate(timeout=1.2)
+            self.assertEqual(follower.returncode, 1)
+            self.assertEqual(stderr, b"shared reader is silent\n")
+            self.assertIsNone(waiting.poll())
+            _, stderr = waiting.communicate(timeout=2)
+            self.assertEqual(waiting.returncode, 1)
+            self.assertEqual(stderr, b"shared reader is silent\n")
+            self.assertEqual(empty.read_bytes(), b"")
+            self.assertIsNone(holder.poll())
+            self.assertEqual(len(self.started()), 1)
+        finally:
+            holder.send_signal(signal.SIGCONT)
+        self.emit(b'{"after":true}\n')
+        self.until(lambda: output.read_bytes().endswith(b'{"after":true}\n'), "holder did not resume")
+        self.stop(holder)
+        self.assertFalse(Path(f"/proc/{ssh_pid}").exists())
+
+    def test_ssh_eof_reaps_ssh_and_releases_lock(self):
+        self.env["SHARED_TEST_CLOSE_STDOUT"] = "1"
+        holder = self.start(subprocess.PIPE, EOF_WAIT_S=0.3)
+        self.until(lambda: len(self.started()) == 1, "SSH did not start")
+        old_ssh = self.started()[0][0]
+        del self.env["SHARED_TEST_CLOSE_STDOUT"]
+        follower, output = self.reader("follower", POLL_MS=50)
+        self.assertEqual(holder.wait(timeout=1.5), 1)
+        self.assertFalse(Path(f"/proc/{old_ssh}").exists())
+        self.until(lambda: len(self.started()) == 2, "follower did not get the lock")
+        self.emit(b'{"after":true}\n')
+        self.until(lambda: output.stat().st_size > 0, "follower did not read from SSH")
+        self.assertIsNone(follower.poll())
+
+    def test_config_change_restarts_one_ssh_with_new_options(self):
+        holder, output = self.reader("holder", CONFIG_CHECK_S=0.2, POLL_MS=50)
+        self.emit(b'{"before":true}\n')
+        self.until(lambda: output.stat().st_size > 0, "holder did not read from SSH")
+        old_ssh = self.started()[0][0]
+        followers = [self.reader(f"follower-{index}", CONFIG_CHECK_S=0.2, POLL_MS=50)
+                     for index in range(2)]
+        self.until(lambda: all(out.stat().st_size > 0 for _, out in followers), "followers did not start")
+
+        self.configure(dict(ATLAS, name="Renamed", via="missing"))
+        time.sleep(0.4)
+        self.assertIsNone(holder.poll())
+        self.assertEqual(len(self.started()), 1)
+
+        replacement = self.config.with_suffix(".tmp")
+        replacement.write_text(json.dumps({"hosts": [dict(ATLAS, port=2200, via="missing")]}))
+        stamp = self.config.stat().st_mtime_ns
+        os.utime(replacement, ns=(stamp, stamp))
+        replacement.replace(self.config)
+        self.assertEqual(holder.wait(timeout=1.5), 0)
+        self.assertFalse(Path(f"/proc/{old_ssh}").exists())
+        self.until(lambda: len(self.started()) == 2, "new options did not start an SSH stream")
+        self.assertIn("2200", self.started()[1][1])
+        self.assertEqual(len(list(self.shared.glob("*.lock"))), 1)
+        self.emit(b'{"after":true}\n')
+        self.until(lambda: all(out.read_bytes().endswith(b'{"after":true}\n') for _, out in followers),
+                   "followers did not get the new stream")
+        self.assertEqual(len(self.started()), 2)
+
+        self.configure(dict(ATLAS, port=0))
+        self.assertEqual([proc.wait(timeout=2.5) for proc, _ in followers], [1, 1])
+        self.assertFalse(Path(f"/proc/{self.started()[1][0]}").exists())
+
+    def test_snapshot_write_failure_keeps_holder_output(self):
+        holder, output = self.reader("holder")
+        self.until(lambda: len(self.started()) == 1, "SSH did not start")
+        self.shared.chmod(0o500)
+        self.addCleanup(self.shared.chmod, 0o700)
+        for frame in (b'{"number":1}\n', b'{"number":2}\n'):
+            self.emit(frame)
+            self.until(lambda: output.read_bytes().endswith(frame), "holder dropped a line")
+        holder.terminate()
+        _, stderr = holder.communicate(timeout=2)
+        self.assertEqual(holder.returncode, 0)
+        self.assertEqual(stderr.count(b"cannot save snapshot"), 1)
+        self.assertEqual(list(self.shared.glob("*.jsonl")), [])
 
     @staticmethod
     def reap_if_adopted(pid):
@@ -222,7 +335,10 @@ class SharedReaderTest(unittest.TestCase):
         _, output = self.reader("follower")
         time.sleep(0.65)
         self.assertEqual(output.read_bytes(), b"")
-        self.emit(b'{"new":true}\n')
+        replacement = snapshot.with_suffix(".replacement")
+        replacement.write_bytes(b'{"new":true}\n')
+        os.utime(replacement, (old - 20, old - 20))
+        replacement.replace(snapshot)
         self.until(lambda: output.read_bytes() == b'{"new":true}\n', "new line was not forwarded")
 
     def test_oversized_lines_are_forwarded_but_not_saved(self):
@@ -238,7 +354,7 @@ class SharedReaderTest(unittest.TestCase):
         self.assertEqual(snapshot.read_bytes(), b'{"small":true}\n')
 
     def test_ssh_failure_and_configured_argv_pass_through(self):
-        self.configure(dict(ATLAS, via="missing"),
+        self.configure(dict(ATLAS, via="-bad"),
                        dict(ATLAS, port=2200.0, user="desk", identity="~/.ssh/atlas", share=True))
         result = self.run_shared("atlas", SHARED_TEST_FAIL="1")
         self.assertEqual(result.returncode, 255)
@@ -246,7 +362,8 @@ class SharedReaderTest(unittest.TestCase):
         self.assertEqual(result.stderr, b"Permission denied (publickey).\n")
         self.assertEqual(self.started()[0][1], [
             "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=5",
-            "-o", "ServerAliveCountMax=2", "-p", "2200", "-l", "desk", "-i", "~/.ssh/atlas",
+            "-o", "ServerAliveCountMax=2", "-o", "ControlMaster=no", "-o", "ControlPath=none",
+            "-p", "2200", "-l", "desk", "-i", "~/.ssh/atlas",
             "-o", "IdentitiesOnly=yes", "--", "atlas", "mainframe", "stream",
         ])
 
@@ -261,7 +378,7 @@ class SharedReaderTest(unittest.TestCase):
     def test_hostile_config_values_are_refused(self):
         for option in ({"user": "-root"}, {"user": "desk\n"}, {"port": "22"}, {"port": True},
                        {"port": 65536}, {"identity": "~/../desk"}, {"identity": "/a;desk"},
-                       {"via": "atlas"}, {"via": "-hub"}, {"share": "true"}, {"name": "Atlas\n"},
+                       {"via": "-hub"}, {"share": "true"}, {"name": "Atlas\n"},
                        {"share": True, "via": "hub"}, {"os": "linux"}):
             with self.subTest(option=option):
                 self.configure(dict(ATLAS, **option), HUB)

@@ -1059,6 +1059,7 @@ ShellRoot {
       token: slotToken,
       gen: job.generation,
       ssh: job.ssh,
+      shared: job.shared === true,
       sendSource: job.host.os !== "windows" || !!job.via,
       index: index,
       stopping: false,
@@ -1073,6 +1074,7 @@ ShellRoot {
     bindSlot(index, mark)
     proc.stdinEnabled = true
     proc.command = copy
+    if (mark.shared) Hosts.noteSharedStart(fleet, mark.ssh, mark.gen, Date.now())
     proc.running = true
   }
 
@@ -1150,15 +1152,16 @@ ShellRoot {
   }
 
   function ingestRemote(mark, line) {
-    if (quitting || !mark || mark.stopping || !line) return
+    if (quitting || !mark || mark.stopping) return
     var current = currentMark(mark.index)
     if (!current || current.token !== mark.token || current.stopping) return
     var ssh = mark.ssh
     var gen = mark.gen
     if (!ssh) return
+    var now = Date.now()
+    if (mark.shared) Hosts.noteSharedLine(fleet, ssh, gen, now)
     var raw = Hosts.parseSampleLine(line)
     if (!raw) return
-    var now = Date.now()
     // Hosts.noteSample updates session.since on every line, so capture the connection start first.
     var session = fleet.sessions && fleet.sessions[ssh]
     var wasPending = session && session.pending && !session.activated

@@ -241,10 +241,18 @@ monitor, add the Linux host and point the Windows entry at its SSH alias.
 The hub needs its own Windows entry with SSH key access to `atlas`. Set
 `"share": true` there if Mainframe also runs on the hub. Use the same hub login
 for both paths. On the other monitor, use an active Linux entry for the hub.
-When the hub has been away for 30 seconds or two via attempts end without a
-sample, the monitor connects to Windows directly using its own SSH settings.
-It returns to the hub after 60 seconds of connection and a 10-minute cooldown
-after two failed attempts.
+If the hub entry is missing, pending, or unsuitable, Settings shows a warning
+and the Windows tab uses its own SSH settings.
+
+Both shared routes fail after 30 seconds without a first line, 20 seconds
+without another line, or an exit before 60 seconds of readings. After two
+failures, Mainframe goes direct and tries the shared route once after 10 minutes.
+Each failed retry doubles the wait, up to 4 hours. A shared stream that gives
+60 seconds of readings resets the wait and the failure count.
+
+When the hub is away for 30 seconds, Mainframe goes direct. It can return once
+the hub has been connected for 60 seconds and the retry wait has ended.
+An idle hub leaves the route as it is.
 
 When rolling back, older releases ignore `os`, `user`, `port`, `identity`, and `pending`. Before
 checking out an earlier release, remove the affected host entries or those keys from `hosts.json`.

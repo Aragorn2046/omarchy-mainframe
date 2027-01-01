@@ -66,16 +66,9 @@ def validate_host(item, seen):
     seen.add(alias)
 
 
-def valid_via(item, hosts):
-    if 'via' not in item:
-        return True
-    hub = hosts.get(item['via'])
-    return bool(hub and 'os' not in hub and not hub.get('pending') and 'via' not in hub)
-
-
 def parsed_hosts(data):
     if not isinstance(data, dict) or not isinstance(data.get('hosts'), list): raise ValueError('Expected hosts')
-    targets, candidates, raw_hosts, raw_seen = {}, [], [], set()
+    seen, hosts, raw_hosts, raw_seen = set(), [], [], set()
     dropped = 0
     for item in data['hosts']:
         if isinstance(item, dict):
@@ -85,18 +78,10 @@ def parsed_hosts(data):
                 # Invalid entries preserve state, but cannot establish an OS change.
                 raw_hosts.append({'ssh': alias, 'name': item.get('name') if isinstance(item.get('name'), str) else '', 'os': None, 'excluded': True})
         try:
-            validate_host(item, set())
-            targets.setdefault(item['ssh'], item)
-            candidates.append(item)
+            validate_host(item, seen)
+            hosts.append(item)
         except ValueError:
             dropped += 1
-    hosts, seen = [], set()
-    for host in candidates:
-        if host['ssh'] in seen or not valid_via(host, targets):
-            dropped += 1
-            continue
-        seen.add(host['ssh'])
-        hosts.append(host)
     # A valid duplicate wins over an earlier malformed entry with the same alias.
     state_hosts = [{'ssh': host['ssh'], 'name': host['name'], 'os': host.get('os', 'linux'),
                     'pending': host.get('pending') is True} for host in hosts]
@@ -132,7 +117,7 @@ def aliases_in_invalid_json(text):
     return [{'ssh': alias, 'name': '', 'os': None} for alias in aliases]
 
 
-def read_hosts_config():
+def read_hosts_config(*, include_via_warning=True):
     path = CONFIG / 'hosts.json'
     text = ''
     try:
@@ -140,8 +125,18 @@ def read_hosts_config():
         text = path.read_text()
         data = json.loads(text, parse_constant=invalid_constant)
         parsed, raw_hosts, dropped = parsed_hosts(data)
-        warning = f'Skipped {dropped} invalid host {"entry" if dropped == 1 else "entries"}' if dropped else None
-        return parsed, None, warning, raw_hosts
+        warnings = []
+        if dropped:
+            warnings.append(f'Skipped {dropped} invalid host {"entry" if dropped == 1 else "entries"}')
+        if include_via_warning:
+            hosts = {host['ssh']: host for host in parsed['hosts']}
+            for host in hosts.values():
+                if 'via' not in host:
+                    continue
+                hub = hosts.get(host['via'])
+                if not hub or 'os' in hub or hub.get('pending') or 'via' in hub:
+                    warnings.append(f'{host["name"]}: via host {host["via"]} unavailable. Using direct SSH.')
+        return parsed, None, ' '.join(warnings) or None, raw_hosts
     except FileNotFoundError as exc:
         if not os.path.lexists(path): return {'hosts': []}, None, None, []
         return {'hosts': []}, f'{path}: {exc}', None, []
@@ -165,8 +160,6 @@ def validate(kind, data):
         if not isinstance(data.get('hosts'), list): raise ValueError('Expected hosts')
         seen = set()
         for item in data['hosts']: validate_host(item, seen)
-        hosts = {item['ssh']: item for item in data['hosts']}
-        if any(not valid_via(item, hosts) for item in hosts.values()): raise ValueError('Invalid via host')
     elif kind == 'accounts':
         values = data.get('accounts')
         if not isinstance(values, list): raise ValueError('Expected accounts')
@@ -444,10 +437,11 @@ def write(kind, data, replace_invalid=False):
     target = CONFIG / (kind + '.json')
     if target.is_symlink():
         raise ValueError(f'{kind}.json is a symbolic link; not overwriting it')
-    current, error = read_config(kind)
-    if kind == 'hosts' and not error:
-        _current, _error, warning, _raw_hosts = read_hosts_config()
+    if kind == 'hosts':
+        current, error, warning, _raw_hosts = read_hosts_config(include_via_warning=False)
         if warning and replace_invalid is not True: raise ValueError(f'{warning}. Fix the file before saving, or explicitly replace it.')
+    else:
+        current, error = read_config(kind)
     if error and replace_invalid is not True:
         raise ValueError(f'{error}. Fix or move the file before saving, or explicitly replace it.')
     if kind == 'settings' and not error:

@@ -133,45 +133,44 @@ function Get-Rate($Old, $New) {
     return [Math]::Max(0.0, $value)
 }
 function Find-SshAncestor {
-    $process = $null; $collector = $null
+    $process = $null
     try {
         $data = Read-Category 'Process'
         $ids = $data['ID Process']; $parents = $data['Creating Process ID']
         if ($null -eq $ids -or $null -eq $parents) { return 'unknown' }
         $byId = @{}
         foreach ($datum in $ids.Values) {
-            $instance = [string]$datum.InstanceName
-            $parent = $parents[$instance]
-            if ($null -ne $parent) { $byId[[string]$datum.RawValue] = @{name=($instance -replace '#\d+$', ''); parent=[int]$parent.RawValue} }
+            $byId[[int]$datum.RawValue] = [string]$datum.InstanceName
         }
-        $parentId = $PID
-        while ($parentId -gt 0) {
-            $key = [string]$parentId
-            $entry = $byId[$key]
-            if ($null -eq $entry) { break }
-            # Reused parent PIDs can form a cycle in the snapshot.
-            $byId.Remove($key)
-            if ($parentId -ne $PID -and $entry.name -imatch '^sshd') {
-                try { $process = [Diagnostics.Process]::GetProcessById($parentId) }
-                catch [ArgumentException] { return 'gone' }
-                try { $ticks = $process.StartTime.ToUniversalTime().Ticks }
-                catch {
-                    if ($process.HasExited) { return 'gone' }
-                    return 'unknown'
-                }
-                $collector = [Diagnostics.Process]::GetCurrentProcess()
-                if ($ticks -gt $collector.StartTime.ToUniversalTime().Ticks) { return 'gone' }
+        $process = [Diagnostics.Process]::GetCurrentProcess()
+        $childTicks = $process.StartTime.ToUniversalTime().Ticks
+        $childId = $PID
+        $seen = @{}
+        while ($true) {
+            $instance = $byId[$childId]
+            if ($null -eq $instance) { return 'unknown' }
+            $parent = $parents[$instance]
+            if ($null -eq $parent) { return 'unknown' }
+            $parentId = [int]$parent.RawValue
+            $seen[$childId] = $true
+            if ($seen.ContainsKey($parentId)) { return 'unknown' }
+            if (-not $byId.ContainsKey($parentId)) { return 'gone' }
+
+            $process.Dispose()
+            $process = [Diagnostics.Process]::GetProcessById($parentId)
+            $ticks = $process.StartTime.ToUniversalTime().Ticks
+            if ($ticks -gt $childTicks) { return 'gone' }
+            if ($byId[$parentId] -imatch '^sshd') {
                 $script:sshdStartTicks = $ticks - ($ticks % 10000L)
                 $script:sshdPid = $parentId
                 return 'found'
             }
-            $parentId = $entry.parent
+            $childId = $parentId
+            $childTicks = $ticks
         }
-        return 'gone'
     } catch { return 'unknown' }
     finally {
         if ($null -ne $process) { $process.Dispose() }
-        if ($null -ne $collector) { $collector.Dispose() }
     }
 }
 function Read-Uptime {
@@ -739,10 +738,9 @@ $processError = $null
 $sampleIndex = 0
 $nextTick = 0L
 try {
-if ($hasOriginalCommand) {
-    $sshAncestor = Find-SshAncestor
-    if ($sshAncestor -eq 'gone') { exit 0 }
-}
+$sshAncestor = Find-SshAncestor
+if ($hasOriginalCommand -and $sshAncestor -eq 'gone') { exit 0 }
+$nextAncestorSearch = $clock.ElapsedMilliseconds + 10000L
 # The framework exposes physical memory without a synchronous CIM inventory.
 try {
     $null = [Reflection.Assembly]::LoadWithPartialName('Microsoft.VisualBasic')
@@ -767,11 +765,12 @@ while ($true) {
 }
 while ($clock.ElapsedMilliseconds -lt 86400000L) {
     $now = $clock.ElapsedMilliseconds
+    if ($sshAncestor -eq 'unknown' -and $now -ge $nextAncestorSearch) {
+        $sshAncestor = Find-SshAncestor
+        if ($hasOriginalCommand -and $sshAncestor -eq 'gone') { break }
+        $nextAncestorSearch = $clock.ElapsedMilliseconds + 10000L
+    }
     if ($now -ge $nextInventory) {
-        if ($hasOriginalCommand -and $sshAncestor -eq 'unknown') {
-            $sshAncestor = Find-SshAncestor
-            if ($sshAncestor -eq 'gone') { break }
-        }
         Refresh-Inventory
         $nextInventory = $clock.ElapsedMilliseconds + 60000L
     }
