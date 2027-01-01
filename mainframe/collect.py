@@ -6661,13 +6661,16 @@ def _shared_config_path():
     return os.path.join(config, "mainframe", "hosts.json")
 
 
-def _shared_ssh_argv(alias):
-    if not _shared_alias(alias):
-        raise ValueError("invalid SSH alias")
+def _shared_read_config(path):
     def invalid_constant(_value):
         raise ValueError("non-finite host value")
-    with open(_shared_config_path(), encoding="utf-8") as handle:
-        data = json.load(handle, parse_constant=invalid_constant)
+    with open(path, encoding="utf-8") as handle:
+        return json.load(handle, parse_constant=invalid_constant)
+
+
+def _shared_ssh_argv(alias, data):
+    if not _shared_alias(alias):
+        raise ValueError("invalid SSH alias")
     if not isinstance(data, dict) or not isinstance(data.get("hosts"), list):
         raise ValueError("invalid hosts.json")
     host = next((item for item in data["hosts"]
@@ -6752,7 +6755,7 @@ def _shared_holder(alias, snapshot, poller):
         pass
     config_path = _shared_config_path()
     config_marker = _shared_config_marker(config_path)
-    argv = _shared_ssh_argv(alias)
+    argv = _shared_ssh_argv(alias, _shared_read_config(config_path))
     now = time.monotonic()
     next_check = now + _SHARED_CONFIG_CHECK_S
     silent_at = now + _SHARED_FIRST_LINE_S
@@ -6778,11 +6781,18 @@ def _shared_holder(alias, snapshot, poller):
                     return 1
                 if now >= next_check:
                     next_check = now + _SHARED_CONFIG_CHECK_S
-                    marker = _shared_config_marker(config_path)
-                    if marker != config_marker:
-                        if _shared_ssh_argv(alias) != argv:
-                            return 0
-                        config_marker = marker
+                    try:
+                        marker = _shared_config_marker(config_path)
+                        changed = marker != config_marker
+                        if changed:
+                            config = _shared_read_config(config_path)
+                    except (OSError, ValueError, RecursionError):
+                        pass
+                    else:
+                        if changed:
+                            if _shared_ssh_argv(alias, config) != argv:
+                                return 0
+                            config_marker = marker
                 if not ready:
                     continue
                 chunk = os.read(source, 65536)

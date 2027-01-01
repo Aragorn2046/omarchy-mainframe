@@ -179,8 +179,9 @@ latest reading, it keeps sending readings to its own monitor.
 
 Mainframe [switches to direct SSH](../../README.md#monitor-your-other-machines) after two
 failed shared attempts. It retries the shared route with a wait that starts at
-10 minutes. A failed retry doubles the wait, up to 4 hours, only if the direct
-route gave an accepted reading since Mainframe switched to it.
+10 minutes. A failed retry resets the wait to 10 minutes. If the direct route gives
+an accepted reading within 60 seconds of the failure, Mainframe doubles the previous
+wait, up to 4 hours, counted from the failure.
 
 ## Metrics and limits
 

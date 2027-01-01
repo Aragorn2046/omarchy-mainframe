@@ -160,7 +160,7 @@ function Find-SshAncestor {
             $process = [Diagnostics.Process]::GetProcessById($parentId)
             $ticks = $process.StartTime.ToUniversalTime().Ticks
             if ($ticks -gt $childTicks) { return 'gone' }
-            if ($byId[$parentId] -imatch '^sshd') {
+            if ($byId[$parentId] -imatch '\Asshd(?:-session)?(?:#[0-9]+)?\z') {
                 $script:sshdStartTicks = $ticks - ($ticks % 10000L)
                 $script:sshdPid = $parentId
                 return 'found'
@@ -770,11 +770,11 @@ while ($clock.ElapsedMilliseconds -lt 86400000L) {
         if ($hasOriginalCommand -and $sshAncestor -eq 'gone') { break }
         $nextAncestorSearch = $clock.ElapsedMilliseconds + 10000L
     }
+    if (-not (Test-SshSession)) { break }
     if ($now -ge $nextInventory) {
         Refresh-Inventory
         $nextInventory = $clock.ElapsedMilliseconds + 60000L
     }
-    if (-not (Test-SshSession)) { break }
     $sampleIndex++
     $errors = @{}
     foreach ($key in $staticErrors.Keys) { $errors[$key] = $staticErrors[$key] }

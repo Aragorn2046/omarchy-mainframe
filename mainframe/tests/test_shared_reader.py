@@ -320,6 +320,38 @@ class SharedReaderTest(unittest.TestCase):
         self.assertEqual([proc.wait(timeout=2.5) for proc, _ in followers], [1, 1])
         self.assertFalse(Path(f"/proc/{self.started()[1][0]}").exists())
 
+    def test_unreadable_or_partial_config_keeps_ssh_until_valid_edit(self):
+        holder, output = self.reader("holder", CONFIG_CHECK_S=0.2, POLL_MS=50)
+        self.emit(b'{"before":true}\n')
+        self.until(lambda: output.stat().st_size > 0, "holder did not read from SSH")
+        old_ssh = self.started()[0]
+        follower, seen = self.reader("follower", CONFIG_CHECK_S=0.2, POLL_MS=50)
+        self.until(lambda: seen.stat().st_size > 0, "follower did not start")
+
+        self.config.unlink()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            holder.wait(timeout=0.45)
+        self.config.write_text("{")
+        stamp = self.config.stat().st_mtime_ns
+        with self.assertRaises(subprocess.TimeoutExpired):
+            holder.wait(timeout=0.45)
+        during = b'{"during":true}\n'
+        self.emit(during)
+        self.until(lambda: all(out.read_bytes().endswith(during) for out in (output, seen)),
+                   "readers did not forward SSH output during the partial edit")
+        self.assertEqual(self.started(), [old_ssh])
+
+        self.configure(dict(ATLAS, port=2200))
+        os.utime(self.config, ns=(stamp, stamp))
+        self.assertEqual(holder.wait(timeout=1.5), 0)
+        self.assertFalse(Path(f"/proc/{old_ssh[0]}").exists())
+        self.until(lambda: len(self.started()) == 2, "follower did not take over with new options")
+        self.assertIn("2200", self.started()[1][1])
+        after = b'{"after":true}\n'
+        self.emit(after)
+        self.until(lambda: seen.read_bytes().endswith(after), "follower did not read from the new stream")
+        self.assertIsNone(follower.poll())
+
     def test_new_holder_after_a_port_change_does_not_share_the_old_snapshot(self):
         holder, output = self.reader("holder", CONFIG_CHECK_S=0.2)
         before = b'{"before":true}\n'

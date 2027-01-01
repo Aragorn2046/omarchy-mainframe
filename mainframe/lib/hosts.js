@@ -14,6 +14,7 @@ var SHARED_SILENCE_MS = 20000;
 var SHARED_HEALTHY_MS = 60000;
 var SHARED_PAUSE_MS = 600000;
 var SHARED_MAX_PAUSE_MS = 14400000;
+var SHARED_DIRECT_CONFIRM_MS = 60000;
 var USER = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$/;
 var IDENTITY = /^(~\/|\/)[A-Za-z0-9._\/@+-]{1,255}$/;
 var CONNECTION_KEYS = ["os", "pending", "user", "port", "identity"];
@@ -453,6 +454,7 @@ function followClock(fleet, now) {
       if (shared.awaySince !== null) shared.awaySince -= step;
       if (shared.connectedSince !== null) shared.connectedSince -= step;
       if (shared.retryAt !== null) shared.retryAt -= step;
+      if (shared.failedRetry) shared.failedRetry.at -= step;
       if (shared.attempt) Object.keys(shared.attempt).forEach(function(key) {
         if (shared.attempt[key] !== null) shared.attempt[key] -= step;
       });
@@ -469,34 +471,33 @@ function sharedRoute(state, now, ended) {
     next.failures = 0;
     next.pause = SHARED_PAUSE_MS;
     next.retryAt = null;
-  }
-  var silent = attempt && (attempt.firstReading === null
-    ? now - attempt.startedAt >= SHARED_FIRST_LINE_MS
-    : now - attempt.lastReading >= SHARED_SILENCE_MS);
-  var failed = state.route === "shared" && attempt && (silent || (ended && !healthy));
-  if (failed) {
-    next.attempt = null;
-    next.failures += 1;
-    if (next.failures >= 2) {
-      if (next.failures > 2 && state.directReading) next.pause = Math.min(next.pause * 2, SHARED_MAX_PAUSE_MS);
-      next.retryAt = now + next.pause;
-    }
+    next.failedRetry = null;
   }
   if (state.hubInvalid || (state.awaySince !== null && now - state.awaySince >= VIA_AWAY_MS)) {
     next.hubFallback = true;
   } else if (state.connectedSince !== null && now - state.connectedSince >= SHARED_HEALTHY_MS) {
     next.hubFallback = false;
   }
+  var silent = attempt && (attempt.firstReading === null
+    ? now - attempt.startedAt >= SHARED_FIRST_LINE_MS
+    : now - attempt.lastReading >= SHARED_SILENCE_MS);
+  var failed = state.route === "shared" && attempt && (silent || (!healthy && (ended || next.hubFallback)));
+  if (failed) {
+    next.attempt = null;
+    next.failures += 1;
+    next.failedRetry = next.failures > 2 ? { at: now, previousPause: state.pause } : null;
+    next.pause = SHARED_PAUSE_MS;
+    if (next.failures >= 2) next.retryAt = now + next.pause;
+  }
   if (next.hubFallback || (next.retryAt !== null && now < next.retryAt)) next.route = "direct";
   else if (state.awaySince === null) next.route = "shared";
-  if (state.route !== "direct" && next.route === "direct") next.directReading = false;
 
   return { state: next, failed: !!failed };
 }
 
 function newSharedState(route) {
   return { route: route, connectedSince: null, awaySince: null, hubGeneration: null, hubFallback: false,
-    failures: 0, retryAt: null, pause: SHARED_PAUSE_MS, attempt: null, directReading: false };
+    failures: 0, retryAt: null, pause: SHARED_PAUSE_MS, attempt: null, failedRetry: null };
 }
 
 function updateShared(fleet, host, session, selected, now, ended) {
@@ -618,12 +619,18 @@ function noteSample(fleet, ssh, generation, sample, now) {
   session.lastGood = now;
   session.refused = false;
   session.lastError = "";
-  var attempt = session.shared && session.shared.attempt;
+  var shared = session.shared;
+  var attempt = shared && shared.attempt;
   if (attempt) {
     if (attempt.firstReading === null) attempt.firstReading = now;
     attempt.lastReading = now;
-  } else if (session.shared && session.shared.route === "direct") {
-    session.shared.directReading = true;
+  } else if (shared && shared.route === "direct" && shared.failedRetry) {
+    var failedRetry = shared.failedRetry;
+    if (now - failedRetry.at <= SHARED_DIRECT_CONFIRM_MS) {
+      shared.pause = Math.min(failedRetry.previousPause * 2, SHARED_MAX_PAUSE_MS);
+      shared.retryAt = failedRetry.at + shared.pause;
+    }
+    shared.failedRetry = null;
   }
   if (session.phase === "lingering") {
     // Still the background collector. The dot stays "connected".
