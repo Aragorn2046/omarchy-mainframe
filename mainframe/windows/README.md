@@ -154,6 +154,22 @@ with status 2 when run directly. With a PowerShell `DefaultShell` wrapper, the
 SSH exit status may be 1 instead.
 Disconnect to stop the collector. A stream also stops after 24 hours.
 
+### Share a stream
+
+On a Linux host such as `hub`, add `"share": true` to the Windows entry in its
+own `hosts.json`.
+
+```json
+{"name": "Atlas", "ssh": "atlas", "os": "windows", "share": true}
+```
+
+Other monitors can use that reader by setting `"via": "hub"` on their
+`atlas` entry and adding a Linux entry with `"ssh": "hub"`. Set one route
+per entry. The hub needs its own Windows entry and its own SSH key to reach
+`atlas`. Use the same login for readers sharing the hub. Keep direct SSH
+access on each monitor for fallback. The reader uses the Linux runtime
+directory from `XDG_RUNTIME_DIR` or `/run/user/<uid>`.
+
 ## Metrics and limits
 
 The collector reports CPU, memory, fixed disks, network interfaces, and the

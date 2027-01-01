@@ -225,6 +225,27 @@ machine list remains until the file is fixed. A missing file at startup shows th
 Optional `user`, `port`, and `identity` fields set the SSH login name, port, and private-key path
 for that host. `identity` must be an absolute path or start with `~/`. SSH expands the home path.
 
+For a Windows entry, set `"share": true` on a Linux monitor to share one Windows
+SSH stream across its Mainframe windows. To use that same stream from another
+monitor, add the Linux host and point the Windows entry at its SSH alias.
+
+```json
+{
+  "hosts": [
+    {"name": "Hub", "ssh": "hub"},
+    {"name": "Atlas", "ssh": "atlas", "os": "windows", "via": "hub"}
+  ]
+}
+```
+
+The hub needs its own Windows entry with SSH key access to `atlas`. Set
+`"share": true` there if Mainframe also runs on the hub. Use the same hub login
+for both paths. On the other monitor, use an active Linux entry for the hub.
+When the hub has been away for 30 seconds or two via attempts end without a
+sample, the monitor connects to Windows directly using its own SSH settings.
+It returns to the hub after 60 seconds of connection and a 10-minute cooldown
+after two failed attempts.
+
 When rolling back, older releases ignore `os`, `user`, `port`, `identity`, and `pending`. Before
 checking out an earlier release, remove the affected host entries or those keys from `hosts.json`.
 

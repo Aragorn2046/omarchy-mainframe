@@ -44,12 +44,18 @@ def valid_integer(value, minimum, maximum):
     return type(value) in (int, float) and minimum <= value <= maximum and math.isfinite(value) and value == int(value)
 
 
+def valid_ssh_alias(alias):
+    return isinstance(alias, str) and ALIAS.fullmatch(alias) is not None and not any(p.startswith('-') for p in alias.split('@'))
+
+
 def validate_host(item, seen):
     if not isinstance(item, dict) or not name_ok(item.get('name')): raise ValueError('Invalid machine name')
     alias = item.get('ssh')
-    if not isinstance(alias, str) or not ALIAS.fullmatch(alias) or any(p.startswith('-') for p in alias.split('@')) or alias in seen: raise ValueError('Invalid or duplicate SSH alias')
+    if not valid_ssh_alias(alias) or alias in seen: raise ValueError('Invalid or duplicate SSH alias')
     if 'os' in item and item['os'] != 'windows': raise ValueError('Invalid OS')
     if 'pending' in item and type(item['pending']) is not bool: raise ValueError('Invalid pending flag')
+    if 'share' in item and (item.get('os') != 'windows' or type(item['share']) is not bool): raise ValueError('Invalid share flag')
+    if 'via' in item and (item.get('os') != 'windows' or item.get('share') is True or not valid_ssh_alias(item['via'])): raise ValueError('Invalid via alias')
     if 'user' in item and (not isinstance(item['user'], str) or not USER.fullmatch(item['user'])): raise ValueError('Invalid SSH user')
     if 'port' in item and not valid_integer(item['port'], 1, 65535): raise ValueError('Invalid SSH port')
     if 'identity' in item and (not isinstance(item['identity'], str) or not IDENTITY.fullmatch(item['identity']) or '..' in item['identity'].split('/')): raise ValueError('Invalid SSH identity')
@@ -60,22 +66,37 @@ def validate_host(item, seen):
     seen.add(alias)
 
 
+def valid_via(item, hosts):
+    if 'via' not in item:
+        return True
+    hub = hosts.get(item['via'])
+    return bool(hub and 'os' not in hub and not hub.get('pending') and 'via' not in hub)
+
+
 def parsed_hosts(data):
     if not isinstance(data, dict) or not isinstance(data.get('hosts'), list): raise ValueError('Expected hosts')
-    seen, hosts, raw_hosts, raw_seen = set(), [], [], set()
+    targets, candidates, raw_hosts, raw_seen = {}, [], [], set()
     dropped = 0
     for item in data['hosts']:
         if isinstance(item, dict):
             alias = item.get('ssh')
-            if isinstance(alias, str) and ALIAS.fullmatch(alias) and not any(p.startswith('-') for p in alias.split('@')) and alias not in raw_seen:
+            if valid_ssh_alias(alias) and alias not in raw_seen:
                 raw_seen.add(alias)
                 # Invalid entries preserve state, but cannot establish an OS change.
                 raw_hosts.append({'ssh': alias, 'name': item.get('name') if isinstance(item.get('name'), str) else '', 'os': None, 'excluded': True})
         try:
-            validate_host(item, seen)
-            hosts.append(item)
+            validate_host(item, set())
+            targets.setdefault(item['ssh'], item)
+            candidates.append(item)
         except ValueError:
             dropped += 1
+    hosts, seen = [], set()
+    for host in candidates:
+        if host['ssh'] in seen or not valid_via(host, targets):
+            dropped += 1
+            continue
+        seen.add(host['ssh'])
+        hosts.append(host)
     # A valid duplicate wins over an earlier malformed entry with the same alias.
     state_hosts = [{'ssh': host['ssh'], 'name': host['name'], 'os': host.get('os', 'linux'),
                     'pending': host.get('pending') is True} for host in hosts]
@@ -106,7 +127,7 @@ def aliases_in_invalid_json(text):
             alias, index = decoder.raw_decode(text, end)
         except ValueError:
             continue
-        if isinstance(alias, str) and ALIAS.fullmatch(alias) and not any(part.startswith('-') for part in alias.split('@')):
+        if valid_ssh_alias(alias):
             aliases.add(alias)
     return [{'ssh': alias, 'name': '', 'os': None} for alias in aliases]
 
@@ -144,6 +165,8 @@ def validate(kind, data):
         if not isinstance(data.get('hosts'), list): raise ValueError('Expected hosts')
         seen = set()
         for item in data['hosts']: validate_host(item, seen)
+        hosts = {item['ssh']: item for item in data['hosts']}
+        if any(not valid_via(item, hosts) for item in hosts.values()): raise ValueError('Invalid via host')
     elif kind == 'accounts':
         values = data.get('accounts')
         if not isinstance(values, list): raise ValueError('Expected accounts')
@@ -839,7 +862,7 @@ def main():
                 except ValueError:
                     print(json.dumps({'status': 'invalid', 'field': key})); return 0
                 host[key] = value
-        try: validate('hosts', {'hosts': [host]})
+        try: validate_host(host, set())
         except ValueError:
             print(json.dumps({'status': 'invalid', 'field': 'alias'})); return 0
         argv = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15']

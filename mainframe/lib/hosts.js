@@ -8,8 +8,12 @@ var PENDING_RETRY_MS = 120000;
 var SLOW_MS = 5000;
 var UNREACHABLE_FAILURES = 3;
 var UNREACHABLE_MS = 180000;
+var VIA_AWAY_MS = 30000;
+var VIA_RETURN_MS = 60000;
+var VIA_COOLDOWN_MS = 600000;
 var USER = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$/;
 var IDENTITY = /^(~\/|\/)[A-Za-z0-9._\/@+-]{1,255}$/;
+var CONNECTION_KEYS = ["os", "pending", "user", "port", "identity"];
 
 function isArray(value) {
   return Object.prototype.toString.call(value) === "[object Array]";
@@ -49,6 +53,8 @@ function validAlias(alias) {
 function validOptions(host) {
   if (Object.prototype.hasOwnProperty.call(host, "os") && host.os !== "windows") return false;
   if (Object.prototype.hasOwnProperty.call(host, "pending") && typeof host.pending !== "boolean") return false;
+  if (Object.prototype.hasOwnProperty.call(host, "share") && (host.os !== "windows" || typeof host.share !== "boolean")) return false;
+  if (Object.prototype.hasOwnProperty.call(host, "via") && (host.os !== "windows" || host.share === true || !validAlias(host.via))) return false;
   if (Object.prototype.hasOwnProperty.call(host, "user") && (typeof host.user !== "string" || !USER.test(host.user) || /[\r\n\u2028\u2029]/.test(host.user))) return false;
   if (Object.prototype.hasOwnProperty.call(host, "port") && (typeof host.port !== "number" || !isFinite(host.port) || Math.floor(host.port) !== host.port || host.port < 1 || host.port > 65535)) return false;
   if (Object.prototype.hasOwnProperty.call(host, "identity") && (typeof host.identity !== "string" || !IDENTITY.test(host.identity) || /[\r\n\u2028\u2029]/.test(host.identity) || host.identity.split("/").indexOf("..") >= 0)) return false;
@@ -83,14 +89,32 @@ function sshArgv(alias, options) {
 // Puts that ssh in its own process group, then execs it. No shell.
 function sshCommand(alias, options) {
   var argv = sshArgv(alias, options);
-  if (!argv) return null;
-  var cmd = [
+  return argv ? processGroupCommand(argv) : null;
+}
+
+function processGroupCommand(argv) {
+  return [
     "python3", "-c",
     "import os,sys; os.setpgid(0,0); os.execvp(sys.argv[1], sys.argv[1:])"
-  ];
-  var i;
-  for (i = 0; i < argv.length; i++) cmd.push(argv[i]);
-  return cmd;
+  ].concat(argv);
+}
+
+function validVia(host) {
+  return !!host && host.os === undefined && host.pending !== true && host.via === undefined;
+}
+
+function streamCommand(job, collectorPath) {
+  var host = job.host;
+  if (!host || job.ssh !== host.ssh || !validAlias(job.ssh) || !validOptions(host)) return null;
+  if (job.via) {
+    if (job.via.ssh !== host.via || !validVia(job.via)) return null;
+    var argv = sshArgv(job.via);
+    if (!argv) return null;
+    return processGroupCommand(argv.slice(0, -1).concat(["--shared", job.ssh]));
+  }
+  if (host.share === true)
+    return processGroupCommand(["python3", "-u", collectorPath, "--shared", job.ssh]);
+  return sshCommand(job.ssh, host);
 }
 
 // Keep checking the original process group after its leader has exited.
@@ -123,6 +147,7 @@ function parseHosts(text, missing) {
     return { ok: false, hosts: [], hint: true };
   }
   var hosts = [];
+  var targets = Object.create(null);
   var seen = Object.create(null);
   var rawAliases = Object.create(null);
   var dropped = 0;
@@ -136,17 +161,25 @@ function parseHosts(text, missing) {
     var name = typeof item.name === "string" ? item.name : "";
     var ssh = typeof item.ssh === "string" ? item.ssh : "";
     if (validAlias(ssh)) rawAliases[ssh] = true;
-    if (!validName(name) || !validAlias(ssh) || !validOptions(item) || seen[ssh]) {
+    if (!validName(name) || !validAlias(ssh) || !validOptions(item)) {
       dropped += 1;
       continue;
     }
-    seen[ssh] = true;
     var host = { name: name, ssh: ssh };
-    ["os", "pending", "user", "port", "identity", "agentCap", "agentAccounts"].forEach(function(key) {
+    CONNECTION_KEYS.concat(["agentCap", "agentAccounts", "share", "via"]).forEach(function(key) {
       if (Object.prototype.hasOwnProperty.call(item, key)) host[key] = item[key];
     });
+    if (!targets[ssh]) targets[ssh] = host;
     hosts.push(host);
   }
+  hosts = hosts.filter(function(host) {
+    if (seen[host.ssh] || (host.via !== undefined && !validVia(targets[host.via]))) {
+      dropped += 1;
+      return false;
+    }
+    seen[host.ssh] = true;
+    return true;
+  });
   var hint = hosts.length === 0 && dropped > 0;
   return { ok: true, hosts: hosts, rawAliases: rawAliases, hint: hint, warning: dropped ? "Skipped " + dropped + " invalid host " + (dropped === 1 ? "entry" : "entries") : "" };
 }
@@ -277,13 +310,23 @@ function applyConfig(fleet, parsed, now) {
     keep[next[i].ssh] = true;
     var before = oldHosts[next[i].ssh];
     var existing = fleet.sessions && fleet.sessions[next[i].ssh];
-    if (before && existing && ["os", "user", "port", "identity", "pending"].some(function(key) { return before[key] !== next[i][key]; })) {
+    var connectionChanged = before && CONNECTION_KEYS.some(function(key) { return before[key] !== next[i][key]; });
+    var routeChanged = before && (before.via !== next[i].via || (before.share === true) !== (next[i].share === true));
+    var oldHub = before && oldHosts[before.via];
+    var newHub = next[i].via && next.find(function(host) { return host.ssh === next[i].via; });
+    var hubChanged = oldHub && newHub && existing && existing.viaState && existing.viaState.route === "via"
+      && CONNECTION_KEYS.some(function(key) { return oldHub[key] !== newHub[key]; });
+    if (existing && routeChanged) delete existing.viaState;
+    if (existing && (connectionChanged || routeChanged || hubChanged)) {
       var wasRunning = ["connecting", "connected", "lingering"].indexOf(existing.phase) >= 0;
       var lingerUntil = existing.phase === "lingering" ? existing.lingerUntil : 0;
       stopSession(existing);
-      existing.samples = 0; existing.wsl = false; existing.os = "";
-      existing.lastGood = 0; existing.failures = 0; existing.refused = false;
-      delete existing.agentsSupported;
+      existing.failures = 0; existing.refused = false;
+      if (connectionChanged) {
+        existing.samples = 0; existing.wsl = false; existing.os = "";
+        existing.lastGood = 0;
+        delete existing.agentsSupported;
+      }
       if (wasRunning) {
         beginConnect(existing, now || 0);
         if (lingerUntil && !fleet.overview && !(fleet.activeSelected !== false && selectedSsh === next[i].ssh)) {
@@ -305,6 +348,7 @@ function applyConfig(fleet, parsed, now) {
       sessions[ssh].wsl = false; sessions[ssh].os = ""; sessions[ssh].error = "";
       sessions[ssh].lastError = ""; sessions[ssh].failures = 0;
       sessions[ssh].lastGood = 0; sessions[ssh].refused = false;
+      delete sessions[ssh].viaState;
     }
   }
   Object.keys(fleet.activated || {}).forEach(function(alias) { if (!keep[alias]) delete fleet.activated[alias]; });
@@ -337,6 +381,7 @@ function beginConnect(session, now) {
   session.lingerUntil = 0;
   session.retryAt = 0;
   session.error = "";
+  if (session.viaState) session.viaState.sampled = false;
 }
 
 function selectIndex(fleet, index, now) {
@@ -401,7 +446,62 @@ function followClock(fleet, now) {
   Object.keys(fleet.sessions || {}).forEach(function(ssh) {
     var session = fleet.sessions[ssh];
     if (session.lastGood) session.lastGood -= step;
+    var via = session.viaState;
+    if (via) {
+      if (via.awaySince !== null) via.awaySince -= step;
+      if (via.connectedSince !== null) via.connectedSince -= step;
+      if (via.cooldownUntil) via.cooldownUntil -= step;
+    }
   });
+}
+
+function viaRoute(state, now, hubIdle) {
+  if (state.cooldownUntil > now) return "direct";
+  if (hubIdle) return state.route === "waiting" || state.cooldownUntil > 0 ? "via" : state.route;
+  var connected = state.connectedSince !== null;
+  if (state.route === "via" || state.route === "waiting") {
+    if (connected) return "via";
+    return now - state.awaySince >= VIA_AWAY_MS ? "direct" : state.route;
+  }
+  return connected && now - state.connectedSince >= VIA_RETURN_MS ? "via" : "direct";
+}
+
+function updateVia(fleet, host, session, selected, now) {
+  if (!host.via || (!session.viaState && session.phase === "idle")) return;
+  var hub = fleet.sessions[host.via];
+  var hubIdle = hub && hub.phase === "idle";
+  var online = hub && (hub.phase === "connected" || hub.phase === "lingering")
+    && hub.lastGood && !reachState(hub, now);
+  var state = session.viaState;
+  if (!state) {
+    state = { route: "waiting", connectedSince: null, awaySince: null, hubGeneration: null,
+      failures: 0, cooldownUntil: 0, sampled: false };
+    session.viaState = state;
+  }
+  if (hubIdle) {
+    state.connectedSince = null;
+    state.awaySince = null;
+  } else if (online) {
+    if (state.connectedSince === null || state.hubGeneration !== hub.generation) state.connectedSince = now;
+    state.awaySince = null;
+    state.hubGeneration = hub.generation;
+  } else {
+    state.connectedSince = null;
+    if (state.awaySince === null) state.awaySince = now;
+  }
+  var route = viaRoute(state, now, hubIdle);
+  if (route === "via") state.cooldownUntil = 0;
+  if (route === state.route) return;
+  state.route = route;
+  var lingerUntil = session.phase === "lingering" ? session.lingerUntil : 0;
+  if (!selected && !lingerUntil) return;
+  session.failures = 0;
+  session.refused = false;
+  beginConnect(session, now);
+  if (lingerUntil) {
+    session.phase = "lingering";
+    session.lingerUntil = lingerUntil;
+  }
 }
 
 function tick(fleet, now) {
@@ -422,6 +522,7 @@ function tick(fleet, now) {
     if (selected && (session.phase === "unreachable" || session.phase === "error") && session.retryAt && now >= session.retryAt) {
       beginConnect(session, now);
     }
+    updateVia(fleet, hosts[i], session, selected, now);
   }
   if (fleet.overviewLinger && !fleet.overview) {
     var lingering = false;
@@ -480,6 +581,10 @@ function noteSample(fleet, ssh, generation, sample, now) {
   session.lastGood = now;
   session.refused = false;
   session.lastError = "";
+  if (session.viaState && session.viaState.route === "via") {
+    session.viaState.sampled = true;
+    session.viaState.failures = 0;
+  }
   if (session.phase === "lingering") {
     // Still the background collector. The dot stays "connected".
     return true;
@@ -495,6 +600,14 @@ function noteExit(fleet, ssh, generation, code, line, now) {
   if (!session) return fleet;
   if (!(fleet.hosts || []).some(function(host) { return host.ssh === ssh; })) return fleet;
   if (Number(generation) !== Number(session.generation)) return fleet;
+  var via = session.viaState;
+  if (via && via.route === "via" && !via.sampled) {
+    via.failures += 1;
+    if (via.failures >= 2) {
+      via.cooldownUntil = now + VIA_COOLDOWN_MS;
+      via.failures = 0;
+    }
+  }
   var clean = sanitizeError(line);
   if (!clean) clean = session.error || "";
   session.failures = (session.failures || 0) + 1;
@@ -600,12 +713,22 @@ function desired(fleet) {
     var session = fleet.sessions[hosts[i].ssh];
     if (!session) continue;
     if (session.phase === "connecting" || session.phase === "connected" || session.phase === "lingering") {
-      out.push({
+      var job = {
         ssh: hosts[i].ssh,
         name: hosts[i].name,
         generation: session.generation,
         host: hosts[i]
-      });
+      };
+      if (job.host.via) {
+        var state = session.viaState;
+        if (!state || state.route === "waiting") continue;
+        if (state.route === "via") {
+          job.via = hosts.find(function(host) { return host.ssh === job.host.via; });
+          var hub = fleet.sessions[job.host.via];
+          job.defer = state.connectedSince === null && (!hub || hub.phase !== "idle");
+        }
+      }
+      out.push(job);
     }
   }
   if (fleet.overview || fleet.overviewLinger) return out;
@@ -714,6 +837,8 @@ var api = {
   setActivated: setActivated,
   sshArgv: sshArgv,
   sshCommand: sshCommand,
+  streamCommand: streamCommand,
+  viaRoute: viaRoute,
   groupCleanupCommand: groupCleanupCommand,
   parseHosts: parseHosts,
   sanitizeError: sanitizeError,
