@@ -225,6 +225,37 @@ machine list remains until the file is fixed. A missing file at startup shows th
 Optional `user`, `port`, and `identity` fields set the SSH login name, port, and private-key path
 for that host. `identity` must be an absolute path or start with `~/`. SSH expands the home path.
 
+For a Windows entry, set `"share": true` on a Linux monitor to share one Windows
+SSH stream across its Mainframe windows. To use that same stream from another
+monitor, add the Linux host and point the Windows entry at its SSH alias.
+
+```json
+{
+  "hosts": [
+    {"name": "Hub", "ssh": "hub"},
+    {"name": "Atlas", "ssh": "atlas", "os": "windows", "via": "hub"}
+  ]
+}
+```
+
+The hub needs its own Windows entry with SSH key access to `atlas`. Set
+`"share": true` there if Mainframe also runs on the hub. Use the same hub login
+for both paths. On the other monitor, use an active Linux entry for the hub.
+If the hub entry is missing, pending, or unsuitable, Settings shows a warning
+and the Windows tab uses its own SSH settings.
+
+Both shared routes fail after 30 seconds without a first accepted reading,
+20 seconds without another accepted reading, or an exit before 60 seconds of
+readings. After two failures, Mainframe goes direct and tries the shared route
+once after 10 minutes. A failed retry doubles the previous wait, up to 4 hours,
+if the direct route gave an accepted reading in the 60 seconds before the retry
+began. Otherwise the wait returns to 10 minutes. The wait starts at the failure.
+A shared stream that gives 60 seconds of readings resets the wait and the failure count.
+
+When the hub is away for 30 seconds, Mainframe goes direct. It can return once
+the hub has been connected for 60 seconds and the retry wait has ended.
+An idle hub leaves the route as it is.
+
 When rolling back, older releases ignore `os`, `user`, `port`, `identity`, and `pending`. Before
 checking out an earlier release, remove the affected host entries or those keys from `hosts.json`.
 

@@ -40,7 +40,12 @@ test('JavaScript and Python skip the same invalid host entries', () => {
     {name:'Broken',ssh:'retry',port:0}, {name:'Fixed',ssh:'retry',port:22.0},
     {name:'Bad',ssh:'-x'}, {name:'No',ssh:'good',pending:1},
     {name:'😀'.repeat(13),ssh:'long'}, {name:'Okay',ssh:'third',agentCap:2.0},
-    {name:'Bad map',ssh:'fourth',agentAccounts:{'/home/a':'bad\n'}}, null];
+    {name:'Bad map',ssh:'fourth',agentAccounts:{'/home/a':'bad\n'}}, null,
+    {name:'Hub',ssh:'hub'}, {name:'Atlas',ssh:'atlas',os:'windows',via:'hub'},
+    {name:'Desk',ssh:'desk',os:'windows',share:true},
+    {name:'Wrong hub',ssh:'wrong-hub',os:'windows',via:'atlas'},
+    {name:'Direct',ssh:'wrong-hub',os:'windows'},
+    {name:'Both routes',ssh:'both',os:'windows',share:true,via:'hub'}];
   const input = JSON.stringify({hosts:entries});
   const result = spawnSync('python3', ['-c',
     'import importlib.util,json,sys; s=importlib.util.spec_from_file_location("cfg",sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); p,raw,n=m.parsed_hosts(json.loads(sys.argv[2])); print(json.dumps({"aliases":[h["ssh"] for h in p["hosts"]],"dropped":n}))',

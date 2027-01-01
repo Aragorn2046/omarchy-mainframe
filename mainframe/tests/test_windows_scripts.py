@@ -215,14 +215,55 @@ class WindowsScriptTests(unittest.TestCase):
                 self.assertRegex(line, r"-OperationTimeoutSec\s+(?:2|5)\b")
         ancestor = function_body(self.collect, "Find-SshAncestor")
         for token in ("Read-Category 'Process'", "$data['ID Process']", "$data['Creating Process ID']",
-                      "-replace '#\\d+$'", "$parentId = $entry.parent", "$depth -le 5", "-imatch '^sshd'",
+                      "while ($true)",
                       "[Diagnostics.Process]::GetProcessById($parentId)", "$process.StartTime"):
             self.assertIn(token, ancestor)
+        pattern = re.search(r"-imatch '([^']+)'", ancestor)[1]
+        name_check = re.compile(pattern.replace(r"\z", r"\Z"), re.IGNORECASE)
+        for name in ("sshd", "SSHD-session", "sshd#1", "sshd_1234", "sshd-session#2", "sshd-session_5678"):
+            self.assertRegex(name, name_check)
+        for name in ("notsshd", "sshd_", "sshd_abc", "sshd_123#4", "sshd_1234\n"):
+            self.assertNotRegex(name, name_check)
         check = function_body(self.collect, "Test-SshSession")
         self.assertIn("[Diagnostics.Process]::GetProcessById($sshdPid)", check)
         self.assertIn("$process.StartTime", check)
         self.assertIn("-eq $sshdStartTicks", check)
         self.assertIn("if (-not (Test-SshSession)) { break }", self.collect)
+
+    def test_ssh_ancestor_distinguishes_found_gone_and_unknown(self):
+        ancestor = " ".join(function_body(self.collect, "Find-SshAncestor").split())
+        self.assertTrue(ancestor.startswith("$process = $null try {"))
+        self.assertIn("if ($null -eq $ids -or $null -eq $parents) { return 'unknown' }", ancestor)
+        self.assertIn('foreach ($datum in $ids.Values) { $byId[[int]$datum.RawValue] = [string]$datum.InstanceName }', ancestor)
+        self.assertIn("if ($null -eq $instance) { return 'unknown' }", ancestor)
+        self.assertIn("if ($null -eq $parent) { return 'unknown' }", ancestor)
+        self.assertIn("if ($seen.ContainsKey($parentId)) { return 'unknown' }", ancestor)
+        self.assertIn("if (-not $byId.ContainsKey($parentId)) { return 'gone' }", ancestor)
+        reused = "if ($ticks -gt $childTicks) { return 'gone' }"
+        self.assertLess(ancestor.index('while ($true)'), ancestor.index(reused))
+        self.assertLess(ancestor.index(reused), ancestor.index("-imatch"))
+        self.assertIn("$script:sshdPid = $parentId return 'found'", ancestor)
+        self.assertIn("$childId = $parentId $childTicks = $ticks } } catch { return 'unknown' }", ancestor)
+        self.assertEqual(ancestor.count("return 'gone'"), 2)
+
+    def test_ssh_stream_exits_cleanly_if_ancestor_is_gone_at_startup(self):
+        stream = self.collect.split("$nextTick = 0L\ntry {\n", 1)[1]
+        self.assertTrue(" ".join(stream.split()).startswith(
+            "$sshAncestor = Find-SshAncestor if ($hasOriginalCommand -and $sshAncestor -eq 'gone') { exit 0 }"))
+        for token in ("TotalPhysicalMemory", "Poll-Gpu", "Refresh-Static", "Refresh-Inventory", "Send-Json $sample"):
+            self.assertLess(stream.index("exit 0"), stream.index(token))
+        self.assertTrue(stream.endswith("} finally { Stop-Gpu }\nexit 0\n"))
+
+    def test_ssh_stream_retries_unknown_ancestor_every_ten_seconds(self):
+        loop = self.collect.split("while ($clock.ElapsedMilliseconds -lt 86400000L)", 1)[1]
+        self.assertIn("if ($sshAncestor -eq 'unknown' -and $now -ge $nextAncestorSearch) { "
+                      "$sshAncestor = Find-SshAncestor "
+                      "if ($hasOriginalCommand -and $sshAncestor -eq 'gone') { break } "
+                      "$nextAncestorSearch = $clock.ElapsedMilliseconds + 10000L }", " ".join(loop.split()))
+        self.assertLess(loop.index("$now -ge $nextAncestorSearch"), loop.index("$now -ge $nextInventory"))
+        self.assertLess(loop.index("if ($hasOriginalCommand -and $sshAncestor -eq 'gone')"), loop.index("Send-Json $sample"))
+        self.assertLess(loop.index("if (-not (Test-SshSession))"), loop.index("Refresh-Inventory"))
+        self.assertEqual(self.collect.count("$sshAncestor = Find-SshAncestor"), 2)
 
     def test_collector_limits_optional_probes(self):
         self.assertIn("$nextInventory = $clock.ElapsedMilliseconds + 60000L", self.collect)
@@ -517,12 +558,12 @@ class WindowsScriptTests(unittest.TestCase):
         self.assertIn("sensors = $(if (Test-Hwinfo) { 'hwinfo' } else { 'none' })", status)
         self.assertIn("exit 0", status)
         self.assertNotIn("Read-Category", status)
-        self.assertLess(self.collect.index("if ($selected -eq 'status')"), self.collect.index("Refresh-Inventory\nFind-SshAncestor"))
+        self.assertLess(self.collect.index("if ($selected -eq 'status')"), self.collect.index("$sshAncestor = Find-SshAncestor"))
 
     def test_inventory_and_static_data_are_ready_for_first_sample(self):
         initial = self.collect.split("# Read cheap inventory before the first sample", 1)[1]
         before_loop = initial.split("while ($clock.ElapsedMilliseconds -lt 86400000L)", 1)[0]
-        for token in ("Refresh-Static", "Refresh-Inventory", "Find-SshAncestor", "60000L"):
+        for token in ("Refresh-Static", "Refresh-Inventory", "60000L"):
             self.assertIn(token, before_loop)
         loop = initial.split("while ($clock.ElapsedMilliseconds -lt 86400000L)", 1)[1]
         self.assertLess(loop.index("Read-PageFileUsage"), loop.index("$sample['mem'] = Read-Memory"))

@@ -1044,7 +1044,7 @@ ShellRoot {
     }
     var fake = smokeMode ? String(Quickshell.env("MAINFRAME_SMOKE_FAKE_REMOTE") || "") : ""
     var cmd = fake === "1" || fake === "windows"
-      ? ["python3", "-u", Quickshell.shellDir + (fake === "windows" ? "/tests/fake-remote-windows.py" : "/tests/fake-remote.py")] : Hosts.sshCommand(job.ssh, job.host)
+      ? ["python3", "-u", Quickshell.shellDir + (fake === "windows" ? "/tests/fake-remote-windows.py" : "/tests/fake-remote.py")] : Hosts.streamCommand(job, Quickshell.shellDir + "/collect.py")
     if (!cmd) {
       Hosts.noteExit(fleet, job.ssh, job.generation, 1, "bad alias", Date.now())
       refreshChrome()
@@ -1059,7 +1059,8 @@ ShellRoot {
       token: slotToken,
       gen: job.generation,
       ssh: job.ssh,
-      windows: job.host && job.host.os === "windows",
+      shared: job.shared === true,
+      sendSource: job.host.os !== "windows" || !!job.via,
       index: index,
       stopping: false,
       err: "",
@@ -1073,6 +1074,7 @@ ShellRoot {
     bindSlot(index, mark)
     proc.stdinEnabled = true
     proc.command = copy
+    if (mark.shared) Hosts.noteSharedStart(fleet, mark.ssh, mark.gen, Date.now())
     proc.running = true
   }
 
@@ -1094,6 +1096,7 @@ ShellRoot {
       if (!job || job.generation !== gen) stopSlot(i, false)
     }
     for (j = 0; j < want.length; j++) {
+      if (want[j].defer) continue
       if (slotMatches(want[j].ssh, want[j].generation)) continue
       if (slotBusy(want[j].ssh)) continue
       var free = freeSlot()
@@ -1118,7 +1121,7 @@ ShellRoot {
       startGroupCleanup(mark)
       return
     }
-    if (mark.windows) { proc.stdinEnabled = false; return }
+    if (!mark.sendSource) { proc.stdinEnabled = false; return }
     var src = ""
     try {
       src = collectorSource.text()

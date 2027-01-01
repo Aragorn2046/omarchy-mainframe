@@ -44,12 +44,18 @@ def valid_integer(value, minimum, maximum):
     return type(value) in (int, float) and minimum <= value <= maximum and math.isfinite(value) and value == int(value)
 
 
+def valid_ssh_alias(alias):
+    return isinstance(alias, str) and ALIAS.fullmatch(alias) is not None and not any(p.startswith('-') for p in alias.split('@'))
+
+
 def validate_host(item, seen):
     if not isinstance(item, dict) or not name_ok(item.get('name')): raise ValueError('Invalid machine name')
     alias = item.get('ssh')
-    if not isinstance(alias, str) or not ALIAS.fullmatch(alias) or any(p.startswith('-') for p in alias.split('@')) or alias in seen: raise ValueError('Invalid or duplicate SSH alias')
+    if not valid_ssh_alias(alias) or alias in seen: raise ValueError('Invalid or duplicate SSH alias')
     if 'os' in item and item['os'] != 'windows': raise ValueError('Invalid OS')
     if 'pending' in item and type(item['pending']) is not bool: raise ValueError('Invalid pending flag')
+    if 'share' in item and (item.get('os') != 'windows' or type(item['share']) is not bool): raise ValueError('Invalid share flag')
+    if 'via' in item and (item.get('os') != 'windows' or item.get('share') is True or not valid_ssh_alias(item['via'])): raise ValueError('Invalid via alias')
     if 'user' in item and (not isinstance(item['user'], str) or not USER.fullmatch(item['user'])): raise ValueError('Invalid SSH user')
     if 'port' in item and not valid_integer(item['port'], 1, 65535): raise ValueError('Invalid SSH port')
     if 'identity' in item and (not isinstance(item['identity'], str) or not IDENTITY.fullmatch(item['identity']) or '..' in item['identity'].split('/')): raise ValueError('Invalid SSH identity')
@@ -67,7 +73,7 @@ def parsed_hosts(data):
     for item in data['hosts']:
         if isinstance(item, dict):
             alias = item.get('ssh')
-            if isinstance(alias, str) and ALIAS.fullmatch(alias) and not any(p.startswith('-') for p in alias.split('@')) and alias not in raw_seen:
+            if valid_ssh_alias(alias) and alias not in raw_seen:
                 raw_seen.add(alias)
                 # Invalid entries preserve state, but cannot establish an OS change.
                 raw_hosts.append({'ssh': alias, 'name': item.get('name') if isinstance(item.get('name'), str) else '', 'os': None, 'excluded': True})
@@ -106,12 +112,12 @@ def aliases_in_invalid_json(text):
             alias, index = decoder.raw_decode(text, end)
         except ValueError:
             continue
-        if isinstance(alias, str) and ALIAS.fullmatch(alias) and not any(part.startswith('-') for part in alias.split('@')):
+        if valid_ssh_alias(alias):
             aliases.add(alias)
     return [{'ssh': alias, 'name': '', 'os': None} for alias in aliases]
 
 
-def read_hosts_config():
+def read_hosts_config(*, include_via_warning=True):
     path = CONFIG / 'hosts.json'
     text = ''
     try:
@@ -119,8 +125,18 @@ def read_hosts_config():
         text = path.read_text()
         data = json.loads(text, parse_constant=invalid_constant)
         parsed, raw_hosts, dropped = parsed_hosts(data)
-        warning = f'Skipped {dropped} invalid host {"entry" if dropped == 1 else "entries"}' if dropped else None
-        return parsed, None, warning, raw_hosts
+        warnings = []
+        if dropped:
+            warnings.append(f'Skipped {dropped} invalid host {"entry" if dropped == 1 else "entries"}')
+        if include_via_warning:
+            hosts = {host['ssh']: host for host in parsed['hosts']}
+            for host in hosts.values():
+                if 'via' not in host:
+                    continue
+                hub = hosts.get(host['via'])
+                if not hub or 'os' in hub or hub.get('pending') or 'via' in hub:
+                    warnings.append(f'{host["name"]}: via host {host["via"]} unavailable. Using direct SSH.')
+        return parsed, None, ' '.join(warnings) or None, raw_hosts
     except FileNotFoundError as exc:
         if not os.path.lexists(path): return {'hosts': []}, None, None, []
         return {'hosts': []}, f'{path}: {exc}', None, []
@@ -421,10 +437,11 @@ def write(kind, data, replace_invalid=False):
     target = CONFIG / (kind + '.json')
     if target.is_symlink():
         raise ValueError(f'{kind}.json is a symbolic link; not overwriting it')
-    current, error = read_config(kind)
-    if kind == 'hosts' and not error:
-        _current, _error, warning, _raw_hosts = read_hosts_config()
+    if kind == 'hosts':
+        current, error, warning, _raw_hosts = read_hosts_config(include_via_warning=False)
         if warning and replace_invalid is not True: raise ValueError(f'{warning}. Fix the file before saving, or explicitly replace it.')
+    else:
+        current, error = read_config(kind)
     if error and replace_invalid is not True:
         raise ValueError(f'{error}. Fix or move the file before saving, or explicitly replace it.')
     if kind == 'settings' and not error:
@@ -839,7 +856,7 @@ def main():
                 except ValueError:
                     print(json.dumps({'status': 'invalid', 'field': key})); return 0
                 host[key] = value
-        try: validate('hosts', {'hosts': [host]})
+        try: validate_host(host, set())
         except ValueError:
             print(json.dumps({'status': 'invalid', 'field': 'alias'})); return 0
         argv = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15']

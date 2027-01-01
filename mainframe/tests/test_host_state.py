@@ -45,6 +45,23 @@ class HostStateTests(unittest.TestCase):
                     config.validate('hosts', {'hosts': [{**self.hosts[0], field: value}]})
         config.validate('hosts', {'hosts': [self.hosts[0], {'name': 'pC', 'ssh': 'other'}]})
 
+    def test_unavailable_via_warns_without_blocking_save(self):
+        windows = {**self.hosts[0], 'via': 'hub'}
+        hub = {'name': 'Hub', 'ssh': 'hub'}
+        path = self.conf / 'hosts.json'
+        with patch.object(config, 'CONFIG', self.conf):
+            for target in (None, {**hub, 'pending': True}, {**hub, 'os': 'windows'},
+                           {**hub, 'os': 'windows', 'via': 'pc'}):
+                with self.subTest(target=target):
+                    data = {'hosts': [windows] + ([target] if target else [])}
+                    path.write_text(json.dumps(data))
+                    loaded = json.loads(self.cli('read').stdout)
+                    self.assertEqual(loaded['hosts'], data)
+                    self.assertIn('PC: via host hub unavailable', loaded['warnings']['hosts'])
+                    saved = {'hosts': [{**windows, 'name': 'Renamed'}, *data['hosts'][1:]]}
+                    config.write('hosts', saved)
+                    self.assertEqual(json.loads(path.read_text()), saved)
+
     def test_activate_atomic_private_and_corrupt_recovery(self):
         self.state.mkdir(parents=True)
         path = self.state / 'activated-hosts.json'

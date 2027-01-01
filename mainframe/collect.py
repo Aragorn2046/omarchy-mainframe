@@ -14,6 +14,8 @@ os and kernel, samples once a second, and includes the process table every
 write failure, or when the parent pid becomes 1, it kills every tracked
 child process group and exits.
 
+--shared ALIAS shares one Windows SSH stream among local readers.
+
 --once prints one sample (with a process sweep) and exits. --jev-once prints
 one optional Jev decision summary and exits. --selftest runs the pure checks.
 """
@@ -52,6 +54,7 @@ _MMC_PART = re.compile(r"^(mmcblk\d+)p\d+$")
 _MMC_DISK = re.compile(r"^mmcblk\d+$")
 _GENERIC_DISK = re.compile(r"^(sd[a-z]+|vd[a-z]+|xvd[a-z]+|hd[a-z]+)$")
 _GENERIC_PART = re.compile(r"^(sd[a-z]+|vd[a-z]+|xvd[a-z]+|hd[a-z]+)\d+$")
+_JSON_LINE_LIMIT = 2 * 1024 * 1024
 
 
 def read_text(path):
@@ -3627,7 +3630,7 @@ def collect_linux(include_procs):
 # Transcript usage is indexed on each machine; only token counts leave it.
 _USAGE_FIELDS = ('input', 'output', 'cache_read', 'cache_write_5m', 'cache_write_1h', 'cached_input')
 _USAGE_LIMIT = 1024 * 1024 * 1024
-_USAGE_LINE_LIMIT = 2 * 1024 * 1024
+_USAGE_LINE_LIMIT = _JSON_LINE_LIMIT
 _USAGE_JSON_DEPTH_LIMIT = 128
 _USAGE_CHECKPOINT_BYTES = 64 * 1024 * 1024
 _USAGE_SEEN_LIMIT = 200000
@@ -6432,8 +6435,8 @@ def selftest():
     return 0
 
 
-def arm_parent_death():
-    """SIGTERM when the parent dies, and exit if the parent is already gone.
+def arm_parent_death(ppid=None, sig=signal.SIGTERM):
+    """Signal us when the parent dies, and exit if the parent is already gone.
 
     The check closes the race where the parent exits between the prctl and
     the return: the new ppid would never deliver the death signal.
@@ -6446,11 +6449,14 @@ def arm_parent_death():
     ]
     libc.prctl.restype = ctypes.c_int
     pr_set_pdeathsig = 1
-    ppid = os.getppid()
-    if libc.prctl(pr_set_pdeathsig, ctypes.c_ulong(signal.SIGTERM), 0, 0, 0) != 0:
+    if ppid is None:
+        ppid = os.getppid()
+    if libc.prctl(pr_set_pdeathsig, ctypes.c_ulong(sig), 0, 0, 0) != 0:
         raise OSError("could not arm parent death signal")
     if os.getppid() != ppid:
-        _die_term(signal.SIGTERM, None)
+        if sig == signal.SIGTERM:
+            _die_term(sig, None)
+        os._exit(128 + sig)
 
 
 def _die_term(_signum, _frame):
@@ -6592,7 +6598,315 @@ def _serve():
     return 0
 
 
+_SHARED_POLL_MS = 250
+_SHARED_STDOUT_STALL_MS = 3000
+_SHARED_FIRST_LINE_S = 30
+_SHARED_SILENCE_S = 15
+_SHARED_CONFIG_CHECK_S = 5
+_SHARED_EOF_WAIT_S = 2
+_SHARED_ALIAS = re.compile(r"[A-Za-z0-9._@-]{1,64}")
+_SHARED_USER = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._-]{0,63}")
+_SHARED_IDENTITY = re.compile(r"(~/|/)[A-Za-z0-9._/@+-]{1,255}")
+_SHARED_ACCOUNT = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def _shared_alias(alias):
+    return (isinstance(alias, str) and _SHARED_ALIAS.fullmatch(alias) is not None
+            and all(not part.startswith("-") for part in alias.split("@")))
+
+
+def _shared_integer(value, minimum, maximum):
+    return type(value) in (int, float) and minimum <= value <= maximum and value == int(value)
+
+
+def _shared_host_options(host):
+    name = host.get("name")
+    if not isinstance(name, str) or not 1 <= len(name.encode("utf-16-le", "surrogatepass")) // 2 <= 24:
+        return False
+    if any(ord(char) < 32 or ord(char) == 127 for char in name):
+        return False
+    if "os" in host and host["os"] != "windows":
+        return False
+    if "pending" in host and type(host["pending"]) is not bool:
+        return False
+    if "share" in host and (host.get("os") != "windows" or type(host["share"]) is not bool):
+        return False
+    if "via" in host and (host.get("os") != "windows" or host.get("share") is True
+                          or not _shared_alias(host["via"])):
+        return False
+    if "user" in host and (not isinstance(host["user"], str) or not _SHARED_USER.fullmatch(host["user"])):
+        return False
+    if "identity" in host:
+        identity = host["identity"]
+        if not isinstance(identity, str) or not _SHARED_IDENTITY.fullmatch(identity) or ".." in identity.split("/"):
+            return False
+    if "port" in host and not _shared_integer(host["port"], 1, 65535):
+        return False
+    if "agentCap" in host and not _shared_integer(host["agentCap"], 0, 999):
+        return False
+    if "agentAccounts" in host:
+        accounts = host["agentAccounts"]
+        if not isinstance(accounts, dict) or len(accounts) > 32:
+            return False
+        if any(not key.startswith(("/", "~/")) or "\0" in key
+               or len(key.encode("utf-16-le", "surrogatepass")) // 2 > 200
+               or not isinstance(value, str) or not _SHARED_ACCOUNT.fullmatch(value)
+               for key, value in accounts.items()):
+            return False
+    return True
+
+
+def _shared_config_path():
+    config = os.environ.get("XDG_CONFIG_HOME", "").strip() or os.path.expanduser("~/.config")
+    return os.path.join(config, "mainframe", "hosts.json")
+
+
+def _shared_read_config(path):
+    def invalid_constant(_value):
+        raise ValueError("non-finite host value")
+    with open(path, encoding="utf-8") as handle:
+        return json.load(handle, parse_constant=invalid_constant)
+
+
+def _shared_ssh_argv(alias, data):
+    if not _shared_alias(alias):
+        raise ValueError("invalid SSH alias")
+    if not isinstance(data, dict) or not isinstance(data.get("hosts"), list):
+        raise ValueError("invalid hosts.json")
+    host = next((item for item in data["hosts"]
+                 if isinstance(item, dict) and item.get("ssh") == alias and _shared_host_options(item)), None)
+    if not host or host.get("os") != "windows":
+        raise ValueError("SSH alias must match a Windows entry in hosts.json")
+    argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
+            "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
+            "-o", "ControlMaster=no", "-o", "ControlPath=none"]
+    if "port" in host:
+        argv.extend(("-p", str(int(host["port"]))))
+    if "user" in host:
+        argv.extend(("-l", host["user"]))
+    if "identity" in host:
+        argv.extend(("-i", host["identity"], "-o", "IdentitiesOnly=yes"))
+    return argv + ["--", alias, "mainframe", "stream"]
+
+
+def _shared_runtime():
+    if not sys.platform.startswith("linux"):
+        raise ValueError("shared collection requires Linux")
+    uid = os.geteuid()
+    base = os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % uid
+    info = os.stat(base) if os.path.isabs(base) else None
+    if not info or not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_mode & 0o022:
+        raise ValueError("shared collection requires a private runtime directory")
+    directory = os.path.join(base, "omarchy-mainframe")
+    try:
+        os.mkdir(directory, 0o700)
+    except FileExistsError:
+        pass
+    info = os.lstat(directory)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o700:
+        raise ValueError("unsafe shared collection directory")
+    return directory
+
+
+class _SharedStdoutStalled(TimeoutError):
+    pass
+
+
+class _SharedReaderSilent(Exception):
+    pass
+
+
+def _shared_write(data, deadline=None):
+    if deadline is None:
+        deadline = time.monotonic() + _SHARED_STDOUT_STALL_MS / 1000
+    fd = sys.stdout.fileno()
+    poller = select.poll()
+    poller.register(fd, select.POLLOUT)
+    remaining = memoryview(data)
+    while remaining:
+        remaining_ms = math.ceil((deadline - time.monotonic()) * 1000)
+        if remaining_ms <= 0:
+            raise _SharedStdoutStalled
+        ready = poller.poll(remaining_ms)
+        if not ready or time.monotonic() >= deadline:
+            raise _SharedStdoutStalled
+        if not ready[0][1] & select.POLLOUT:
+            raise BrokenPipeError
+        # A writable pipe accepts PIPE_BUF bytes without changing inherited flags.
+        # See pipe(7): https://man7.org/linux/man-pages/man7/pipe.7.html
+        written = os.write(fd, remaining[:select.PIPE_BUF])
+        remaining = remaining[written:]
+
+
+def _shared_save(path, line):
+    temporary = path + ".tmp"
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        os.fchmod(fd, 0o600)
+        handle.write(line)
+    os.replace(temporary, path)
+
+
+def _shared_config_marker(path):
+    info = os.stat(path)
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _shared_holder(alias, snapshot, poller):
+    try:
+        os.unlink(snapshot)
+    except FileNotFoundError:
+        pass
+    config_path = _shared_config_path()
+    config_marker = _shared_config_marker(config_path)
+    argv = _shared_ssh_argv(alias, _shared_read_config(config_path))
+    now = time.monotonic()
+    next_check = now + _SHARED_CONFIG_CHECK_S
+    silent_at = now + _SHARED_FIRST_LINE_S
+    warned = False
+    parent = os.getpid()
+    with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          start_new_session=True,
+                          preexec_fn=lambda: arm_parent_death(parent, signal.SIGKILL)) as proc:
+        _track_child(proc)
+        try:
+            source = proc.stdout.fileno()
+            poller.register(source, select.POLLIN)
+            partial = bytearray()
+            deadline = None
+            while True:
+                wait_ms = math.ceil((silent_at - time.monotonic()) * 1000)
+                ready = poller.poll(max(0, min(_SHARED_POLL_MS, wait_ms)))
+                if any(fd == sys.stdout.fileno() for fd, _ in ready):
+                    return 0
+                now = time.monotonic()
+                if now >= silent_at:
+                    raise _SharedReaderSilent
+                if now >= next_check:
+                    next_check = now + _SHARED_CONFIG_CHECK_S
+                    try:
+                        marker = _shared_config_marker(config_path)
+                        changed = marker != config_marker
+                        if changed:
+                            config = _shared_read_config(config_path)
+                    except (OSError, ValueError, RecursionError):
+                        pass
+                    else:
+                        if changed:
+                            if _shared_ssh_argv(alias, config) != argv:
+                                return 0
+                            config_marker = marker
+                if not ready:
+                    continue
+                chunk = os.read(source, 65536)
+                if not chunk:
+                    eof_deadline = time.monotonic() + _SHARED_EOF_WAIT_S
+                    if partial:
+                        _shared_write(partial, min(eof_deadline, time.monotonic() + _SHARED_STDOUT_STALL_MS / 1000))
+                    try:
+                        code = proc.wait(timeout=max(0, eof_deadline - time.monotonic()))
+                    except subprocess.TimeoutExpired:
+                        return 1
+                    return code if code >= 0 else 128 - code
+                pieces = chunk.split(b"\n")
+                for piece in pieces[:-1]:
+                    silent_at = time.monotonic() + _SHARED_SILENCE_S
+                    line = piece + b"\n"
+                    if partial is not None:
+                        partial.extend(line)
+                        line = partial
+                        if len(line) <= _JSON_LINE_LIMIT:
+                            try:
+                                _shared_save(snapshot, line)
+                            except OSError as exc:
+                                if not warned:
+                                    print("mainframe shared: cannot save snapshot: %s" % exc, file=sys.stderr)
+                                    warned = True
+                    _shared_write(line, deadline)
+                    partial = bytearray()
+                    deadline = None
+                tail = pieces[-1]
+                if partial is None:
+                    _shared_write(tail, deadline)
+                else:
+                    partial.extend(tail)
+                    if len(partial) >= _JSON_LINE_LIMIT:
+                        deadline = time.monotonic() + _SHARED_STDOUT_STALL_MS / 1000
+                        _shared_write(partial, deadline)
+                        partial = None
+        finally:
+            _stop_group(proc)
+
+
+def _shared_follow(alias, snapshot, lock, started):
+    poller = select.poll()
+    # A pipe reports POLLERR when its reader closes, even without a write.
+    # See poll(2): https://man7.org/linux/man-pages/man2/poll.2.html
+    poller.register(sys.stdout.fileno(), 0)
+    last_seen = None
+    silent_at = started + _SHARED_FIRST_LINE_S
+    next_lock = 0
+    while not poller.poll(0):
+        now = time.monotonic()
+        if now >= min(next_lock, silent_at):
+            next_lock = now + 1
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if now >= silent_at:
+                    raise _SharedReaderSilent
+            else:
+                return _shared_holder(alias, snapshot, poller)
+        try:
+            fd = os.open(snapshot, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            pass
+        else:
+            with os.fdopen(fd, "rb") as handle:
+                info = os.fstat(fd)
+                marker = (info.st_ino, info.st_mtime_ns)
+                if (marker != last_seen and stat.S_ISREG(info.st_mode)
+                        and 0 < info.st_size <= _JSON_LINE_LIMIT):
+                    fresh = last_seen is not None or info.st_mtime_ns >= time.time_ns() - 5_000_000_000
+                    last_seen = marker
+                    if fresh:
+                        silent_at = time.monotonic() + _SHARED_SILENCE_S
+                        _shared_write(handle.read(_JSON_LINE_LIMIT))
+        wait_ms = math.ceil((silent_at - time.monotonic()) * 1000)
+        if poller.poll(max(0, min(_SHARED_POLL_MS, wait_ms))):
+            break
+    return 0
+
+
+def serve_shared(alias):
+    started = time.monotonic()
+    try:
+        if not _shared_alias(alias):
+            raise ValueError("invalid SSH alias")
+        key = hashlib.sha256(alias.encode("ascii")).hexdigest()
+        stem = os.path.join(_shared_runtime(), "v2-" + key)
+        install_remote_signals()
+        lock = os.open(stem + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        with os.fdopen(lock, "rb"):
+            if not stat.S_ISREG(os.fstat(lock).st_mode):
+                raise ValueError("invalid shared collection lock")
+            return _shared_follow(alias, stem + ".jsonl", lock, started)
+    except (BrokenPipeError, _SharedStdoutStalled):
+        return 0
+    except _SharedReaderSilent:
+        print("shared reader is silent", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as exc:
+        print("mainframe shared: %s" % exc, file=sys.stderr)
+        return 1
+
+
 def _main():
+    if sys.argv[1:2] == ["--shared"]:
+        if len(sys.argv) != 3:
+            print("usage: collect.py --shared ALIAS", file=sys.stderr)
+            return 2
+        return serve_shared(sys.argv[2])
     if "--temp-sensors" in sys.argv:
         print(json.dumps(diagnostic_temperature_sensors(), allow_nan=False))
         return 0

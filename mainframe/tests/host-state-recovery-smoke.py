@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -83,9 +84,64 @@ def real_windows():
             raise AssertionError('real sample view incomplete: ' + json.dumps(view))
 
 
+def via_fallback():
+    with tempfile.TemporaryDirectory(prefix='mainframe-via-') as tmp:
+        root = Path(tmp)
+        config = root / 'config' / 'mainframe'
+        config.mkdir(parents=True)
+        (config / 'hosts.json').write_text(json.dumps({'hosts': [
+            {'name': 'Atlas', 'ssh': 'atlas', 'os': 'windows', 'via': 'hub'},
+            {'name': 'Hub', 'ssh': 'hub'}]}))
+        ssh = root / 'ssh'
+        ssh.write_text(f'#!{sys.executable}\n' + r"""
+import json, os, sys, time
+from pathlib import Path
+
+root = Path(os.environ['HOME'])
+alias, *command = sys.argv[sys.argv.index('--') + 1:]
+if alias == 'hub':
+    source = sys.stdin.read()
+    if not source.startswith('_SCRIPT_SOURCE = ') or 'def serve_shared(' not in source:
+        sys.exit('missing collector source')
+    if command == ['exec', 'python3', '-u', '-', '--shared', 'atlas']:
+        with (root / 'starts').open('a') as log:
+            print('via', file=log)
+        sys.exit(255)
+    if command != ['exec', 'python3', '-u', '-', '--remote']:
+        sys.exit('unexpected hub command')
+    while True:
+        print('{"os":"linux"}', flush=True)
+        time.sleep(0.5)
+if alias != 'atlas' or command != ['mainframe', 'stream']:
+    sys.exit('unexpected direct command')
+with (root / 'starts').open('a') as log:
+    print('direct', file=log)
+sample = json.loads(Path(os.environ['WINDOWS_SAMPLE']).read_text())
+while True:
+    print(json.dumps(sample, separators=(',', ':')), flush=True)
+    sample['t_ms'] += 1000
+    sample['mono_ms'] += 1000
+    time.sleep(0.5)
+""")
+        ssh.chmod(0o700)
+        env = environment(root, MAINFRAME_SMOKE_MS='37000',
+                          PATH=f'{root}:{os.environ["PATH"]}',
+                          WINDOWS_SAMPLE=str(ROOT / 'mainframe/tests/fixtures/windows-sample.json'))
+        for key in ('MAINFRAME_SMOKE_NO_REMOTE', 'MAINFRAME_SMOKE_FAKE_REMOTE'):
+            env.pop(key, None)
+        result = subprocess.run(['qs', '-p', str(ROOT / 'mainframe')], env=env,
+                                capture_output=True, text=True, timeout=50)
+        log = result.stdout + result.stderr
+        starts = root / 'starts'
+        if (result.returncode or not starts.exists() or starts.read_text().splitlines() != ['via', 'via', 'direct']
+                or not re.search(r'TAB index=2 status=connected .*name="Atlas"', log)):
+            raise AssertionError('via fallback did not connect directly\n' + log[-5000:])
+
+
 recovery('entry')
 recovery('os')
 recovery('malformed')
 recovery('missing')
 real_windows()
-print('host state recovery: invalid OS, malformed and missing files repaired; real Windows samples rendered')
+via_fallback()
+print('host state recovery: invalid OS, malformed and missing files repaired; real Windows samples rendered; via fell back to direct')
